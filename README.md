@@ -9,7 +9,7 @@ No Excel, no LibreOffice, no COM, no headless anything - just the crate.
 
 ```toml
 [dependencies]
-excelerate = "0.16"
+excelerate = "0.17"
 ```
 
 ```rust,no_run

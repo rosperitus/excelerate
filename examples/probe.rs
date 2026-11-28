@@ -469,6 +469,10 @@ fn data(sheet: &mut Worksheet) -> Fallible {
 /// One question per workbook, so a rejected part cannot take an innocent one
 /// with it: Excel dropped the whole drawing of `probe-objects`, and the
 /// shapes in it were never the question.
+#[expect(
+    clippy::too_many_lines,
+    reason = "a flat list of probe files; splitting it would only scatter them"
+)]
 fn isolated(dir: &str) -> Fallible {
     let frame = Anchor::TwoCell {
         from: Marker {
@@ -531,6 +535,7 @@ fn isolated(dir: &str) -> Fallible {
             sheet: None,
             formula: formula.to_owned(),
             hidden: true,
+            comment: None,
         });
     }
     excelerate::writer::xlsx::write_xlsx(&book, format!("{dir}/probe-cx-2-имена.xlsx"))?;

@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.17.0
+
+### Fixed
+
+- Pivot refresh of a report read from a file with a multi-part date
+  grouping no longer drops the level fields (years, quarters) from its axes
+  on the next write; level fields read from a file are written with
+  `databaseField="0"`.
+- A calculated field whose formula calls a function stops only the reports
+  that show it, not every report on the cache.
+- The pivot cache reader no longer takes a `<fieldGroup>`'s `groupItems` for
+  shared items after an empty `<sharedItems/>`; the items of a grouped field's
+  page filter are read off its `groupItems`.
+
+### Added
+
+- Pivot caches: calculated fields (`CacheField::formula`, arithmetic over
+  the row's other fields, aggregated by the values area and grouped by
+  distinct values on an axis) and grouping (`CacheField::grouping`): date
+  parts laid out as senior-first levels with subtotals, or spans of numbers
+  with the rest group; read from and written to xlsx. `edit::eval_pivot_formula`
+  computes one formula against a row of field values. `PivotCaptions` grew
+  the level captions (`years`, `quarters`, `months`, `days`, `quarter`,
+  `other`).
+
+- Public `Engine::on_stored_results()` for renderers and other consumers that
+  evaluate expressions against displayed cell values without recalculating
+  their formula dependencies. Cells without stored results are still evaluated.
+- Defined names keep the name manager's note: `DefinedName::comment`, the
+  `comment` attribute in xlsx.
+- Charts: the number format of data labels (`DataLabels::number_format`,
+  `DataLabel::number_format`, `c:numFmt`) and the font of all the chart's
+  text (`Chart::text`, a `ChartFont` from `c:chartSpace/c:txPr`), read,
+  written and compared with what was read.
+
+### Changed
+
+- New public fields on `DefinedName`, `DataLabels`, `DataLabel`, `Chart`,
+  `ChartMarkup` and `CacheField`: struct literals of them need the new
+  fields. `CacheField` is no longer `Eq` (number grouping bounds are `f64`).
+
 ## 0.16.0
 
 ### Added

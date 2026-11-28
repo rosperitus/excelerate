@@ -178,7 +178,7 @@ fn rewrite_drawing(book: &mut Spreadsheet, path: &str, charts: &[ChartEx], takes
             Some(anchor) => reanchor(&text, anchor),
             None => text,
         };
-        splices.push((object.span.clone(), text));
+        splices.push((object.span, text));
     }
 
     let mut added: Vec<(String, String)> = Vec::new();

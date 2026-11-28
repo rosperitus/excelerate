@@ -518,12 +518,11 @@ impl<'a> Reader<'a> {
                 }
                 record::PALETTE => {
                     let count = usize::from(u16_at(record.data, 0)).min(56);
-                    for slot in 0..count {
+                    for (slot, entry) in self.palette.iter_mut().enumerate().take(count) {
                         // Each entry is red, green, blue and an unused byte.
                         let bytes = record.data.get(2 + slot * 4..5 + slot * 4);
                         if let Some(&[r, g, b]) = bytes {
-                            self.palette[slot] =
-                                (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
+                            *entry = (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
                         }
                     }
                 }
@@ -1061,6 +1060,7 @@ impl<'a> Reader<'a> {
                 sheet: sheet.checked_sub(1).map(usize::from),
                 formula,
                 hidden: flags & 0x01 != 0,
+                comment: None,
             });
         }
     }
