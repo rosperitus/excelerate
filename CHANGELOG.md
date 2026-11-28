@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.17.0
 
 ### Fixed
 
@@ -28,6 +28,18 @@
 - Public `Engine::on_stored_results()` for renderers and other consumers that
   evaluate expressions against displayed cell values without recalculating
   their formula dependencies. Cells without stored results are still evaluated.
+- Defined names keep the name manager's note: `DefinedName::comment`, the
+  `comment` attribute in xlsx.
+- Charts: the number format of data labels (`DataLabels::number_format`,
+  `DataLabel::number_format`, `c:numFmt`) and the font of all the chart's
+  text (`Chart::text`, a `ChartFont` from `c:chartSpace/c:txPr`), read,
+  written and compared with what was read.
+
+### Changed
+
+- New public fields on `DefinedName`, `DataLabels`, `DataLabel`, `Chart`,
+  `ChartMarkup` and `CacheField`: struct literals of them need the new
+  fields. `CacheField` is no longer `Eq` (number grouping bounds are `f64`).
 
 ## 0.16.0
 
