@@ -367,7 +367,9 @@ grand totals), and `Spreadsheet::pivot_caches` the data they read
 (`PivotCache`: source sheet and range, or a name, and the columns).
 
 A cache field may compute its values (`CacheField::formula`: arithmetic over
-the other fields of the same row, no functions, as Excel's calculated fields)
+the other fields of the same row; Excel's calculated fields may also call
+functions, which are not computed, so a report showing such a field is
+refused)
 and may group them (`CacheField::grouping`): date parts - years, quarters,
 months, days, senior levels first - or spans of numbers, values past the
 range falling into the rest group. A file spells a multi-part grouping the

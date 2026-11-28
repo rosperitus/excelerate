@@ -1,7 +1,11 @@
 //! Date and number grouping and calculated fields of a pivot cache: the
 //! model, the reader/writer and the report they lay out.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::cast_possible_truncation)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::cast_possible_truncation
+)]
 
 use std::io::Cursor;
 
@@ -393,4 +397,103 @@ fn a_multi_part_group_round_trips_and_lays_out_again() {
         after, before,
         "the report lays out the same after a round trip ({levels} level fields, base parts {base:?})"
     );
+}
+
+/// The book written and read back.
+fn round_trip(book: &Spreadsheet) -> Spreadsheet {
+    let mut bytes = Vec::new();
+    write_xlsx_to(book, Cursor::new(&mut bytes)).unwrap();
+    excelerate::reader::xlsx::read_xlsx_from(Cursor::new(bytes)).unwrap()
+}
+
+#[test]
+fn a_read_group_keeps_its_level_fields_on_the_axis_through_another_refresh() {
+    let mut book = dated_book(Grouping {
+        parts: vec![DatePart::Years, DatePart::Months],
+        range: None,
+        parent: None,
+    });
+    let range = refresh_pivot(&mut book, 1, 0, &PivotCaptions::default()).unwrap();
+    let before = grid(&book, 1, range);
+    // The file spells the years as a level field beside the base: the
+    // refresh of what was read must keep it on the rows, or the next file
+    // lists the months alone.
+    let mut back = round_trip(&book);
+    let rows = back.sheet(1).unwrap().pivot_tables[0].row_fields.clone();
+    assert_eq!(rows.len(), 2, "the level field and the base: {rows:?}");
+    refresh_pivot(&mut back, 1, 0, &PivotCaptions::default()).unwrap();
+    assert_eq!(back.sheet(1).unwrap().pivot_tables[0].row_fields, rows);
+    let mut again = round_trip(&back);
+    assert_eq!(again.sheet(1).unwrap().pivot_tables[0].row_fields, rows);
+    let range = refresh_pivot(&mut again, 1, 0, &PivotCaptions::default()).unwrap();
+    assert_eq!(grid(&again, 1, range), before);
+}
+
+#[test]
+fn a_formula_with_functions_only_stops_the_report_that_shows_it() {
+    let mut book = dated_book(Grouping {
+        parts: vec![DatePart::Years],
+        range: None,
+        parent: None,
+    });
+    book.pivot_caches[0].fields.push(CacheField {
+        name: "Bonus".into(),
+        formula: Some("IF(Сумма>20,Сумма,0)".into()),
+        ..CacheField::default()
+    });
+    refresh_pivot(&mut book, 1, 0, &PivotCaptions::default())
+        .expect("a report without the field lays out");
+    let table = &mut book.sheet_mut(1).unwrap().pivot_tables[0];
+    table.data_fields.push(DataField {
+        field: 3,
+        ..DataField::default()
+    });
+    assert!(refresh_pivot(&mut book, 1, 0, &PivotCaptions::default()).is_err());
+}
+
+#[test]
+fn group_items_are_not_read_as_shared_items() {
+    use std::io::{Read, Write};
+
+    let book = dated_book(Grouping {
+        parts: vec![DatePart::Years, DatePart::Months],
+        range: None,
+        parent: None,
+    });
+    let mut bytes = Vec::new();
+    write_xlsx_to(&book, Cursor::new(&mut bytes)).unwrap();
+    // As Excel writes them: an empty `<sharedItems/>` before a level field
+    // whose `<fieldGroup>` lists its items.
+    let mut source = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..source.len() {
+        let mut part = source.by_index(i).unwrap();
+        let name = part.name().to_owned();
+        let mut data = Vec::new();
+        part.read_to_end(&mut data).unwrap();
+        if name.starts_with("xl/pivotCache/pivotCacheDefinition") {
+            let text = String::from_utf8(data).unwrap();
+            let patched = text
+                .replace(
+                    r#"<cacheField name="Сумма"><sharedItems containsBlank="1"><m/></sharedItems>"#,
+                    r#"<cacheField name="Сумма"><sharedItems/>"#,
+                )
+                .replace(
+                    r#"groupBy="years"/></fieldGroup>"#,
+                    r#"groupBy="years"/><groupItems count="2"><s v="2024"/><s v="2025"/></groupItems></fieldGroup>"#,
+                );
+            assert_ne!(patched, text);
+            data = patched.into_bytes();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(&data).unwrap();
+    }
+    let bytes = out.finish().unwrap().into_inner();
+    let back = excelerate::reader::xlsx::read_xlsx_from(Cursor::new(bytes)).unwrap();
+    for field in &back.pivot_caches[0].fields {
+        if field.name != "Дата" {
+            assert!(field.shared_items.is_empty(), "{field:?}");
+        }
+    }
 }

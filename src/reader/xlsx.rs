@@ -1207,6 +1207,9 @@ fn read_pivot_cache<R: Read + Seek>(
     // Shared items belong to the field being read; they are only listed when
     // the cache was saved with its data.
     let mut in_shared = false;
+    // Inside `<groupItems>`: a grouped field's report items count these,
+    // not its shared items.
+    let mut in_group = false;
     // The `base` of the `<fieldGroup>` being read: the field whose values
     // the grouping derives its levels from.
     let mut group_base = None;
@@ -1223,6 +1226,10 @@ fn read_pivot_cache<R: Read + Seek>(
                 "cacheField" => {
                     raw.push(Vec::new());
                     group_base = None;
+                    // An empty `<sharedItems/>` never closes: the flags end
+                    // with the field.
+                    in_shared = false;
+                    in_group = false;
                     out.fields.push(CacheField {
                         name: attr(e, "name").unwrap_or_default(),
                         number_format: attr(e, "numFmtId").and_then(|v| v.parse().ok()),
@@ -1233,6 +1240,13 @@ fn read_pivot_cache<R: Read + Seek>(
                 }
                 "fieldGroup" => {
                     group_base = attr(e, "base").and_then(|v| v.parse().ok());
+                    in_shared = false;
+                }
+                "groupItems" => {
+                    in_group = true;
+                    if let Some(list) = raw.last_mut() {
+                        list.clear();
+                    }
                 }
                 "rangePr" => {
                     let own = u32::try_from(out.fields.len().saturating_sub(1)).ok();
@@ -1244,8 +1258,14 @@ fn read_pivot_cache<R: Read + Seek>(
                 // Inside `<sharedItems>` the tag says the type and `v` the
                 // value: `s` text, `n` number, `b` boolean, `d` date, `m` a
                 // blank, which has no value at all. A `fieldGroup`'s
-                // `groupItems` spell their items the same way; they stay
-                // unread - the group's labels come from the settings.
+                // `groupItems` spell their items the same way: they are what
+                // the report's item indexes count, but not the field's
+                // values - the group's labels come from the settings.
+                "s" | "n" | "b" | "d" | "e" | "m" if in_group => {
+                    if let Some(list) = raw.last_mut() {
+                        list.push(attr(e, "v"));
+                    }
+                }
                 "s" | "n" | "b" | "d" | "e" | "m" if in_shared => {
                     let value = attr(e, "v");
                     if let (Some(field), Some(value)) = (out.fields.last_mut(), &value) {
@@ -1258,6 +1278,7 @@ fn read_pivot_cache<R: Read + Seek>(
                 _ => {}
             },
             Ok(Event::End(e)) if e.local_name().as_ref() == "sharedItems" => in_shared = false,
+            Ok(Event::End(e)) if e.local_name().as_ref() == "groupItems" => in_group = false,
             Ok(Event::Eof) => break,
             Err(e) => return Err(Error::Xlsx(format!("{path}: {e}"))),
             _ => {}

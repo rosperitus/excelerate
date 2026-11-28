@@ -345,7 +345,9 @@ pub struct CacheField {
     /// `+`, `-`, `*`, `/`, parentheses, numbers - over the other fields'
     /// values of the same row, named as the cache names them. A name with a
     /// space or a quote stands in apostrophes, `''` inside for the quote
-    /// itself. No functions.
+    /// itself. Excel allows worksheet functions here too; this crate does
+    /// not compute them, and refuses to lay out a report that shows such a
+    /// field.
     pub formula: Option<String>,
     /// How the field's values are grouped for the report, when they are.
     pub grouping: Option<Grouping>,

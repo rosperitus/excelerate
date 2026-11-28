@@ -22,8 +22,8 @@
 //! A **calculated field** works on any axis: in the values area it is
 //! aggregated by [`Subtotal`]'s functions over the values its formula makes
 //! of each row, on the other axes it groups by its distinct computed
-//! values. The formula - arithmetic over the other fields of the same row,
-//! without functions - is [`CacheField::formula`], and
+//! values. The formula - arithmetic over the other fields of the same row;
+//! functions are not computed - is [`CacheField::formula`], and
 //! [`eval_pivot_formula`] evaluates one for the application.
 //!
 //! A **grouped** field spreads over the axis: a date grouping ([`Grouping`])
@@ -213,7 +213,7 @@ fn columns_to_read(
         .chain(&def.page_fields)
         .filter_map(|&x| usize::try_from(x).ok())
         .collect();
-    let mut read: Vec<usize> = on_axis
+    let used: Vec<usize> = on_axis
         .iter()
         .copied()
         .chain(
@@ -221,14 +221,27 @@ fn columns_to_read(
                 .iter()
                 .filter_map(|d| usize::try_from(d.field).ok()),
         )
+        .collect();
+    let mut read: Vec<usize> = used
+        .iter()
+        .copied()
         .filter(|&f| !cache_fields.get(f).is_some_and(is_computed))
         .collect();
     // A formula's inputs are read even when no axis asks for them.
-    for field in cache_fields {
+    for (i, field) in cache_fields.iter().enumerate() {
         let Some(text) = field.formula.as_deref() else {
             continue;
         };
-        let terms = Terms::parse(text).ok_or_else(|| bad(formula_error(field)))?;
+        // ponytail: functions in a calculated field (`IF`, `SUM`) are not
+        // computed; a report that does not show the field does not need
+        // them, so only one that does is refused. A field that only feeds
+        // a shown one comes out blank; compute functions when files need it.
+        let Some(terms) = Terms::parse(text) else {
+            if used.contains(&i) {
+                return Err(bad(formula_error(field)));
+            }
+            continue;
+        };
         for name in terms.names() {
             if let Some(at) = column_of(name, cache_fields)
                 && at < count
@@ -354,7 +367,7 @@ pub fn refresh_pivot(
     // points at it. For the layout they fold back into the base, which
     // lays every level out as one multi-part grouping; the axis then lists
     // the base once.
-    fold_groupings(&mut def, &mut cache_fields);
+    let folded = fold_groupings(&mut def, &mut cache_fields);
     normalise(&mut def, &names, &cache_fields, captions);
     let (on_axis, read) = columns_to_read(&def, &cache_fields, count)?;
     let mut data = records(src, source, width, &read)?;
@@ -428,6 +441,7 @@ pub fn refresh_pivot(
             ws.set(at, value);
         }
     }
+    unfold(&mut def, &folded);
     ws.pivot_tables[table] = def;
     Ok(area)
 }
@@ -958,7 +972,15 @@ fn records(
 /// it and every reference to a level field - on the axes, and the field a
 /// page filter sits on - comes back to the base. The level fields stay in
 /// the cache: the file spells them back out on write.
-fn fold_groupings(def: &mut PivotTable, fields: &mut [CacheField]) {
+///
+/// Returns what [`unfold`] needs: the rows, columns and page filters as they
+/// were, and the level fields it folded, each with its base.
+fn fold_groupings(def: &mut PivotTable, fields: &mut [CacheField]) -> Folded {
+    let original = [
+        def.row_fields.clone(),
+        def.column_fields.clone(),
+        def.page_fields.clone(),
+    ];
     // The part each level field carries, by the base field it points at.
     let levels: Vec<(usize, usize, DatePart)> = fields
         .iter()
@@ -971,7 +993,7 @@ fn fold_groupings(def: &mut PivotTable, fields: &mut [CacheField]) {
         })
         .collect();
     if levels.is_empty() {
-        return;
+        return (original, Vec::new());
     }
     for (_, base, part) in &levels {
         let Some(grouping) = fields
@@ -1030,6 +1052,54 @@ fn fold_groupings(def: &mut PivotTable, fields: &mut [CacheField]) {
         if let Some(slot) = def.fields.get_mut(*base_index) {
             slot.page_item = item;
         }
+    }
+    let folded = levels.into_iter().map(|(i, base, _)| (i, base)).collect();
+    (original, folded)
+}
+
+/// The axes before [`fold_groupings`] and the level fields it folded.
+type Folded = ([Vec<i32>; 3], Vec<(usize, usize)>);
+
+/// Undoes [`fold_groupings`] on the axes of the definition that is kept: the
+/// cache still spells the grouping as a level field per coarser part, so
+/// every base the fold left on a list stands again for the entries of that
+/// list it came from, in their order.
+fn unfold(def: &mut PivotTable, (original, folded): &Folded) {
+    if folded.is_empty() {
+        return;
+    }
+    let base_of = |x: i32| {
+        usize::try_from(x)
+            .ok()
+            .and_then(|at| folded.iter().find(|(level, _)| *level == at))
+            .and_then(|&(_, base)| i32::try_from(base).ok())
+            .unwrap_or(x)
+    };
+    let lists = [
+        (&mut def.row_fields, PivotAxis::Row),
+        (&mut def.column_fields, PivotAxis::Column),
+        (&mut def.page_fields, PivotAxis::Page),
+    ];
+    for ((list, axis), original) in lists.into_iter().zip(original) {
+        let mut out = Vec::with_capacity(original.len());
+        for &x in list.iter() {
+            let from: Vec<i32> = original
+                .iter()
+                .copied()
+                .filter(|&o| o != VALUES && base_of(o) == x)
+                .collect();
+            if from.is_empty() {
+                out.push(x);
+            } else {
+                out.extend(from);
+            }
+        }
+        for &x in &out {
+            if let Some(field) = usize::try_from(x).ok().and_then(|f| def.fields.get_mut(f)) {
+                field.axis = axis;
+            }
+        }
+        *list = out;
     }
 }
 

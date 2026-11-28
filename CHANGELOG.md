@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Fixed
+
+- Pivot refresh of a report read from a file with a multi-part date
+  grouping no longer drops the level fields (years, quarters) from its axes
+  on the next write; level fields read from a file are written with
+  `databaseField="0"`.
+- A calculated field whose formula calls a function stops only the reports
+  that show it, not every report on the cache.
+- The pivot cache reader no longer takes a `<fieldGroup>`'s `groupItems` for
+  shared items after an empty `<sharedItems/>`; the items of a grouped field's
+  page filter are read off its `groupItems`.
+
 ### Added
 
 - Pivot caches: calculated fields (`CacheField::formula`, arithmetic over

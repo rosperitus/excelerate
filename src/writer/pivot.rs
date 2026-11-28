@@ -222,7 +222,9 @@ fn render_cache(cache: &PivotCache) -> String {
         if let Some(formula) = &field.formula {
             let _ = write!(s, r#" formula="{}""#, escape(formula));
         }
-        if fields.generated[i] {
+        // A level field, generated here or read from a file, has no column
+        // in the source.
+        if fields.generated[i] || field.grouping.as_ref().is_some_and(|g| g.parent.is_some()) {
             let _ = write!(s, r#" databaseField="0""#);
         }
         s.push('>');
