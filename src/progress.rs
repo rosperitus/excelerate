@@ -110,6 +110,10 @@ pub struct Options<'a> {
     /// engine has anywhere to put them.
     #[cfg(feature = "formulas")]
     functions: Option<&'a CustomFunctions>,
+    /// Whether a formula on a circular reference keeps the value it holds,
+    /// as Excel leaves it, rather than computing `#REF!`.
+    #[cfg(feature = "formulas")]
+    keep_circular: bool,
     /// Ties the lifetime to the struct in a build without the engine, where
     /// the field above is not there to do it.
     #[cfg(not(feature = "formulas"))]
@@ -193,6 +197,28 @@ impl<'a> Options<'a> {
     #[must_use]
     pub const fn functions(&self) -> Option<&'a CustomFunctions> {
         self.functions
+    }
+
+    /// Leaves the formulas on a circular reference with the value they hold,
+    /// 0 when they hold none or hold an error, the way Excel leaves them when
+    /// iteration is off; formulas reading the cycle are computed from those.
+    /// Without this a recalculation answers them `#REF!`, which shows the
+    /// cycle where a 0 would pass for a result. A workbook that iterates
+    /// (`eval::set_iteration`) steps its cycles either way.
+    #[cfg(feature = "formulas")]
+    #[must_use]
+    pub fn keeping_circular_values(self) -> Self {
+        Self {
+            keep_circular: true,
+            ..self
+        }
+    }
+
+    /// Whether [`Options::keeping_circular_values`] was asked for.
+    #[cfg(feature = "formulas")]
+    #[must_use]
+    pub const fn keeps_circular_values(&self) -> bool {
+        self.keep_circular
     }
 
     /// Reports one step. Costs nothing when no callback was given.

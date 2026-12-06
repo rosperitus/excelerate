@@ -199,6 +199,35 @@ cycle, `#VALUE!` for an oversized range) rather than a stack overflow. A chain
 of formulas reading formulas has no limit of its own: past a hundred links the
 engine sets the deepest cell aside, computes it from the top and carries on.
 
+### Circular references
+
+A workbook saved with iterative calculation on (File - Options - Formulas -
+Enable iterative calculation, `iterate="1"` on `<calcPr>`) gets its cycles
+stepped the way Excel steps them instead of `#REF!`. Each round computes every
+formula on a cycle; a cell met again while it is being computed answers what it
+held after the round before, and the first round starts from the results
+stored in the file. Rounds stop once no value moves by more than Maximum
+Change (`iterateDelta`, 0.001 by default) or after Maximum Iterations
+(`iterateCount`, 100 by default, at most 32,767). A cycle that never settles,
+`=A1+1` in `A1`, therefore moves on by a hundred on every `recalculate`, as it
+does on every F9 in Excel. xlsx (`<calcPr>`), xls (`ITERATION`,
+`CALCCOUNT`, `DELTA`) and ODS (`<table:iteration>`) carry the setting both
+ways;
+`eval::set_iteration(&mut book, Some(SeekLimits::default()))` turns it on for
+any book, `eval::iteration(&book)` reads it.
+
+With iteration off a cycle computes `#REF!`, so it shows. Excel leaves the
+cells of a cycle as they are instead, 0 for a new one, and computes what reads
+them from that; `Options::new().keeping_circular_values()` does the same for a
+caller that wants Excel's numbers rather than the warning.
+
+`Dependencies::of(&book).circular()` lists the formula cells on a cycle, as
+Excel's Formulas - Error Checking - Circular References does: a formula that
+only reads a cycle is not on it. A cycle through `INDIRECT` of a text put
+together at evaluation time is not in that list, since nothing shows it before
+the formula runs; with iteration on it is still stepped, at the price of
+stepping every formula of the pass on each round.
+
 ## Goal Seek
 
 `what_if::goal_seek` finds the value of an input cell that makes a formula

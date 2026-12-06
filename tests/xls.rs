@@ -403,3 +403,26 @@ fn the_zoom_survives_a_round_trip() {
     book.sheet_mut(0).unwrap().view.zoom_scale = Some(80);
     assert_eq!(rewrite(&book).sheets()[0].view.zoom_scale, Some(80));
 }
+
+#[test]
+fn iteration_of_circular_references_survives_a_round_trip() {
+    use excelerate::formula::eval::{iteration, set_iteration};
+    use excelerate::formula::what_if::SeekLimits;
+    let mut book = Spreadsheet::empty();
+    let mut sheet = excelerate::model::Worksheet::new("One").unwrap();
+    sheet.set(CellRef::parse("A1").unwrap(), 1.0);
+    book.add_sheet(sheet).unwrap();
+    book.add_sheet(excelerate::model::Worksheet::new("Two").unwrap())
+        .unwrap();
+    assert_eq!(iteration(&rewrite(&book)), None);
+
+    let limits = SeekLimits {
+        max_iterations: 250,
+        tolerance: 0.000_5,
+    };
+    set_iteration(&mut book, Some(limits));
+    let back = rewrite(&book);
+    assert_eq!(iteration(&back), Some(limits));
+    // Read from the first sheet only, not once per sheet.
+    assert_eq!(back.calculation_properties.len(), 3);
+}

@@ -353,6 +353,9 @@ class Book {
   recalculateCell(sheet: number, address: string): boolean;
   recalculateFrom(sheet: number, address: string): number;
   recalculateFromMany(sheet: number, addresses: string[]): number;
+  circularReferences(): CircularCell[];               // { sheet, address } on each cycle
+  setIteration(settings: IterationSettings | null): void; // { maxIterations?, tolerance? }
+  iteration(): IterationSettings | null;
   goalSeek(sheet: number, set: string, target: number, changing: string, options?: GoalSeekOptions): GoalSeekResult;
 
   // Functions of your own, for names no built-in claims
@@ -440,6 +443,13 @@ missing sheet, a truncated package.
   evaluated, a range as a grid. A built-in name stays the built-in's, an
   unregistered one reads `#NAME?`, and a function that throws gives
   `#VALUE!` rather than an exception out of the formula.
+- **Circular references.** A formula that reads itself through others
+  computes `#REF!`; `book.circularReferences()` lists them as
+  `[{ sheet, address }]`. `book.setIteration({ maxIterations: 100, tolerance:
+  0.001 })` turns on Excel's iterative calculation, so `recalculate()` steps
+  each cycle until it settles; `setIteration(null)` turns it off, and
+  `iteration()` says what is set. The setting is saved with the workbook, and
+  a file saved with it on iterates as it is.
 - **Progress.** `Book.read`, `toXlsx` and `recalculate` take a callback last;
   it gets `{ stage, done, total, what, fraction }` per sheet, part or formula.
   `total` is `null` while a read has not reached the workbook part yet.

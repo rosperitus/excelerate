@@ -156,6 +156,9 @@ struct Plan {
     links: Links,
     /// Where in the globals each `BOUNDSHEET` keeps its sheet's position.
     boundsheet_offsets: Vec<usize>,
+    /// Maximum Iterations and Maximum Change, when the workbook iterates its
+    /// circular references.
+    iteration: Option<(u16, f64)>,
 }
 
 impl Plan {
@@ -183,6 +186,7 @@ impl Plan {
                     .collect(),
             ),
             boundsheet_offsets: Vec::new(),
+            iteration: super::iteration(book),
         };
         for style in book.styles.all() {
             plan.font_of.push(plan_font(&mut plan.fonts, &style.font));
@@ -552,6 +556,13 @@ fn substream(sheet: &Worksheet, index: usize, plan: &Plan) -> Vec<u8> {
     dimension.extend_from_slice(&u16::try_from(first_col).unwrap_or(0).to_le_bytes());
     dimension.extend_from_slice(&u16::try_from(last_col).unwrap_or(0).to_le_bytes());
     dimension.extend_from_slice(&0u16.to_le_bytes());
+    // The calculation settings, which Excel repeats in every sheet: only
+    // iteration is written, the rest is Excel's default when left out.
+    if let Some((count, delta)) = plan.iteration {
+        record(&mut out, 0x000C, &count.to_le_bytes()); // CALCCOUNT
+        record(&mut out, 0x0011, &1u16.to_le_bytes()); // ITERATION
+        record(&mut out, 0x0010, &delta.to_le_bytes()); // DELTA
+    }
     outline_records(&mut out, sheet);
 
     record(&mut out, 0x0200, &dimension);

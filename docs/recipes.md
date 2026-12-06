@@ -363,6 +363,41 @@ recalculate_from(&mut book, &[(0, b4)]);             // what reads B4, not B4
 `recalculate_cell` answers "compute this one". `recalculate_from` answers "I
 have changed this one" and leaves it alone, computing the formulas that read it.
 
+## Find circular references, and compute them anyway
+
+A formula that reads itself through other formulas computes `#REF!`. To list
+them, as Excel's Formulas - Error Checking - Circular References does:
+
+```rust
+use excelerate::formula::eval::{Dependencies, recalculate, set_iteration};
+use excelerate::formula::what_if::SeekLimits;
+use excelerate::progress::Options;
+# use excelerate::at;
+# use excelerate::model::{CellValue, Spreadsheet, Worksheet};
+# let mut book = Spreadsheet::empty();
+# let mut sheet = Worksheet::new("Sheet1")?;
+# let formula = |f: &str| CellValue::Formula { formula: f.to_owned(), cached: None };
+# sheet.set(at!("A1"), formula("A2/2+1"));
+# sheet.set(at!("A2"), formula("A1/2+1"));
+# book.add_sheet(sheet)?;
+
+for (sheet, cell) in Dependencies::of(&book).circular() {
+    println!("sheet {sheet}, {cell} is on a cycle");
+}
+
+// A model built to iterate - interest on a balance that includes it - needs
+// Excel's iterative calculation: 100 rounds, until nothing moves by 0.001.
+set_iteration(&mut book, Some(SeekLimits::default()));
+recalculate(&mut book, None, &Options::default());
+# assert_eq!(Dependencies::of(&book).circular().len(), 2);
+# Ok::<(), excelerate::Error>(())
+```
+
+The setting is saved with the workbook (xlsx, xls and ODS), and a book saved
+with it on iterates without being asked. To have the cells of a cycle keep
+their values the way Excel leaves them with iteration off, rather than show
+`#REF!`, recalculate with `Options::new().keeping_circular_values()`.
+
 ## Read a BIFF5 export that comes out as mojibake
 
 BIFF5 text is bytes, and the page is in the file. Some files have no `CODEPAGE`

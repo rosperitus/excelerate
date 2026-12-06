@@ -3,7 +3,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use excelerate::coordinate::CellRef;
-use excelerate::formula::eval::{recalculate, recalculate_cell, recalculate_from};
+use excelerate::formula::eval::{
+    Dependencies, iteration, recalculate, recalculate_cell, recalculate_from, set_iteration,
+};
+use excelerate::formula::what_if::SeekLimits;
 use excelerate::model::{Attachment, CellValue, OpaquePart, Spreadsheet, Worksheet};
 use excelerate::progress::Options;
 use excelerate::reader::xlsx::read_xlsx_from;
@@ -756,4 +759,176 @@ fn reference_of_resolves_single_cells_through_names_and_index() {
     );
     assert_eq!(of("CHOOSE(2,A1,$B$7)"), Some((None, range("B7"))));
     assert_eq!(engine.area_of(origin, &parse("Section").unwrap()), None);
+}
+
+/// A book with two cycles: `A1`/`A2` settle at 2, `B1` counts itself up, and
+/// `C1` reads the first cycle from outside it.
+fn circular(iterate: Option<(u32, f64)>) -> Spreadsheet {
+    let mut book = Spreadsheet::empty();
+    let mut sheet = Worksheet::new("Loop").unwrap();
+    sheet.set(at("A1"), formula("A2/2+1"));
+    sheet.set(at("A2"), formula("A1/2+1"));
+    sheet.set(at("B1"), formula("B1+1"));
+    sheet.set(at("C1"), formula("A1*10"));
+    book.add_sheet(sheet).unwrap();
+    if let Some((count, delta)) = iterate {
+        set_iteration(
+            &mut book,
+            Some(SeekLimits {
+                max_iterations: count,
+                tolerance: delta,
+            }),
+        );
+    }
+    book
+}
+
+#[test]
+fn a_cycle_is_an_error_unless_the_book_asks_for_iteration() {
+    let mut book = circular(None);
+    recalculate(&mut book, None, &Options::default());
+    let cell = |a: &str| book.sheet(0).unwrap().get(at(a)).unwrap().value.clone();
+    assert!(
+        matches!(cell("A1"), CellValue::Formula { cached: Some(v), .. } if matches!(*v, CellValue::Error(_)))
+    );
+}
+
+#[test]
+fn iteration_steps_a_cycle_until_it_settles_or_the_rounds_run_out() {
+    let mut book = circular(Some((100, 0.000_001)));
+    recalculate(&mut book, None, &Options::default());
+    assert!((cached(&book, 0, "A1").unwrap() - 2.0).abs() < 1e-5);
+    assert!((cached(&book, 0, "A2").unwrap() - 2.0).abs() < 1e-5);
+    assert!((cached(&book, 0, "C1").unwrap() - 20.0).abs() < 1e-4);
+    // A cycle that never settles uses every round, one step each, as in Excel.
+    assert_eq!(cached(&book, 0, "B1"), Some(100.0));
+    // The next pass starts from what this one stored.
+    recalculate(&mut book, None, &Options::default());
+    assert_eq!(cached(&book, 0, "B1"), Some(200.0));
+
+    // Turned on after a pass without it left `#REF!` on the cycle, iteration
+    // starts from 0 rather than from that error.
+    let mut book = circular(None);
+    recalculate(&mut book, None, &Options::default());
+    set_iteration(&mut book, Some(SeekLimits::default()));
+    recalculate(&mut book, None, &Options::default());
+    assert!((cached(&book, 0, "A1").unwrap() - 2.0).abs() < 1e-2);
+
+    // An edit steps only what it reached, from the stored values.
+    let mut book = circular(Some((10, 0.001)));
+    recalculate(&mut book, None, &Options::default());
+    book.sheet_mut(0).unwrap().set(at("D1"), 1.0);
+    book.sheet_mut(0)
+        .unwrap()
+        .set(at("A2"), formula("A1/2+D1+1"));
+    recalculate_from(&mut book, &[(0, at("A2"))]);
+    assert!((cached(&book, 0, "A1").unwrap() - 8.0 / 3.0).abs() < 1e-3);
+    assert_eq!(cached(&book, 0, "B1"), Some(10.0));
+}
+
+#[test]
+fn iteration_steps_a_cycle_longer_than_a_chain_fits_on_the_stack() {
+    let mut book = Spreadsheet::empty();
+    let mut sheet = Worksheet::new("Ring").unwrap();
+    sheet.set(at("A1"), formula("A300/2+1"));
+    for row in 2..=300 {
+        sheet.set(at(&format!("A{row}")), formula(&format!("A{}", row - 1)));
+    }
+    book.add_sheet(sheet).unwrap();
+    book.calculation_properties = vec![("iterate".to_owned(), "1".to_owned())];
+    recalculate(&mut book, None, &Options::default());
+    for row in [1, 150, 300] {
+        assert!((cached(&book, 0, &format!("A{row}")).unwrap() - 2.0).abs() < 0.01);
+    }
+}
+
+#[test]
+fn the_cells_on_a_cycle_are_listed_and_not_the_ones_reading_it() {
+    assert_eq!(Dependencies::of(&book()).circular(), []);
+    let mut book = circular(None);
+    // D1 reads the cycle and E1 reads D1: both outside it.
+    book.sheet_mut(0).unwrap().set(at("D1"), formula("C1+1"));
+    book.sheet_mut(0).unwrap().set(at("E1"), formula("D1+B1"));
+    let cells = Dependencies::of(&book).circular();
+    assert_eq!(cells, [(0, at("A1")), (0, at("B1")), (0, at("A2"))]);
+
+    assert_eq!(iteration(&book), None);
+    set_iteration(
+        &mut book,
+        Some(SeekLimits {
+            max_iterations: 7,
+            tolerance: 0.5,
+        }),
+    );
+    let limits = iteration(&book).unwrap();
+    assert_eq!((limits.max_iterations, limits.tolerance), (7, 0.5));
+    set_iteration(&mut book, None);
+    assert_eq!(iteration(&book), None);
+    assert_eq!(book.calculation_properties, []);
+}
+
+#[test]
+fn iteration_reaches_a_cycle_the_index_cannot_see() {
+    // `A1` reads `A2` through a text put together at evaluation time.
+    let mut book = Spreadsheet::empty();
+    let mut sheet = Worksheet::new("Hidden").unwrap();
+    sheet.set(at("A1"), formula("INDIRECT(\"A\"&\"2\")/2+1"));
+    sheet.set(at("A2"), formula("A1/2+1"));
+    sheet.set(at("B1"), formula("A2*10"));
+    book.add_sheet(sheet).unwrap();
+    assert_eq!(Dependencies::of(&book).circular(), []);
+    set_iteration(&mut book, Some(SeekLimits::default()));
+    recalculate(&mut book, None, &Options::default());
+    assert!((cached(&book, 0, "A1").unwrap() - 2.0).abs() < 1e-2);
+    assert!((cached(&book, 0, "A2").unwrap() - 2.0).abs() < 1e-2);
+    assert!((cached(&book, 0, "B1").unwrap() - 20.0).abs() < 1e-1);
+}
+
+#[test]
+fn a_hidden_cycle_is_stepped_in_a_pass_large_enough_for_threads() {
+    // The same hidden cycle as above beside twenty-four thousand formulas,
+    // enough for a pass on several threads, and one formula far down reading
+    // it.
+    let mut book = Spreadsheet::empty();
+    let mut sheet = Worksheet::new("Wide").unwrap();
+    sheet.set(at("A1"), formula("INDIRECT(\"A\"&\"2\")/2+1"));
+    sheet.set(at("A2"), formula("A1/2+1"));
+    for row in 1..=24_000 {
+        sheet.set(at(&format!("C{row}")), formula(&format!("{row}*2")));
+    }
+    sheet.set(at("D1"), formula("A2*10+C24000"));
+    book.add_sheet(sheet).unwrap();
+    set_iteration(&mut book, Some(SeekLimits::default()));
+    recalculate(&mut book, None, &Options::default());
+    assert!((cached(&book, 0, "A1").unwrap() - 2.0).abs() < 1e-2);
+    assert!((cached(&book, 0, "D1").unwrap() - 48_020.0).abs() < 1e-1);
+    assert_eq!(cached(&book, 0, "C24000"), Some(48_000.0));
+}
+
+#[test]
+fn a_cycle_can_keep_its_values_as_excel_leaves_them() {
+    let options = Options::new().keeping_circular_values();
+    let mut book = circular(None);
+    recalculate(&mut book, None, &options);
+    // Never computed: 0, as Excel shows a new circular formula. What reads
+    // the cycle is computed from that.
+    assert_eq!(cached(&book, 0, "A1"), Some(0.0));
+    assert_eq!(cached(&book, 0, "B1"), Some(0.0));
+    assert_eq!(cached(&book, 0, "C1"), Some(0.0));
+
+    // A value held from before stays: F9 does not move a cycle.
+    let mut book = circular(Some((100, 0.000_001)));
+    recalculate(&mut book, None, &options);
+    set_iteration(&mut book, None);
+    recalculate(&mut book, None, &options);
+    assert!((cached(&book, 0, "A1").unwrap() - 2.0).abs() < 1e-5);
+    assert_eq!(cached(&book, 0, "B1"), Some(100.0));
+    assert!((cached(&book, 0, "C1").unwrap() - 20.0).abs() < 1e-4);
+
+    // And by default the cycle still shows.
+    recalculate(&mut book, None, &Options::default());
+    assert!(matches!(
+        book.sheet(0).unwrap().get(at("A1")).unwrap().value,
+        CellValue::Formula { cached: Some(ref v), .. } if matches!(**v, CellValue::Error(_))
+    ));
 }

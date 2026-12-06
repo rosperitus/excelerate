@@ -154,6 +154,8 @@ most of what they do writes.
 | `recalculateCell(sheet, address)` | recompute one formula and store its result |
 | `recalculateFrom(sheet, address)` | recompute what one edit reached |
 | `recalculateFromMany(sheet, addresses)` | same, for a batch of edits |
+| `circularReferences()` | the formula cells on a circular reference, `{ sheet, address }` |
+| `setIteration({ maxIterations?, tolerance? } or null)` / `iteration()` | Excel's iterative calculation: step cycles instead of `#REF!` |
 | `registerFunction(name, fn)` / `unregisterFunction` / `registeredFunctions()` | functions of your own for names no built-in claims |
 | `toXlsx(onProgress?)` / `toOds()` / `toXls()` | the workbook as bytes |
 | `toHtml(sheet?, fragment?)` / `toCsv(sheet, options?)` | the workbook as text |

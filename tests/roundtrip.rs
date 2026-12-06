@@ -1991,3 +1991,33 @@ fn form_controls_without_parts_are_written_and_read_back() {
     // Written again, the controls come from the VML that now holds them.
     assert_eq!(cycle(&back).sheets()[0].controls, book.sheets()[0].controls);
 }
+
+#[test]
+fn iteration_of_circular_references_survives_every_format_that_says_it() {
+    use excelerate::formula::eval::{iteration, set_iteration};
+    use excelerate::formula::what_if::SeekLimits;
+    let mut book = Spreadsheet::empty();
+    book.add_sheet(Worksheet::new("One").unwrap()).unwrap();
+    let limits = SeekLimits {
+        max_iterations: 250,
+        tolerance: 0.000_5,
+    };
+    set_iteration(&mut book, Some(limits));
+
+    let mut xlsx = Vec::new();
+    write_xlsx_to(&book, Cursor::new(&mut xlsx)).unwrap();
+    let back = read_xlsx_from(Cursor::new(xlsx)).unwrap();
+    assert_eq!(iteration(&back), Some(limits), "xlsx");
+
+    let mut ods = Vec::new();
+    excelerate::writer::ods::write_ods_to(&book, Cursor::new(&mut ods)).unwrap();
+    let back = excelerate::reader::ods::read_ods_from(Cursor::new(ods)).unwrap();
+    assert_eq!(iteration(&back), Some(limits), "ods");
+
+    // Off is the default everywhere, and nothing is written for it.
+    set_iteration(&mut book, None);
+    let mut ods = Vec::new();
+    excelerate::writer::ods::write_ods_to(&book, Cursor::new(&mut ods)).unwrap();
+    let back = excelerate::reader::ods::read_ods_from(Cursor::new(ods)).unwrap();
+    assert_eq!(iteration(&back), None, "ods, off");
+}

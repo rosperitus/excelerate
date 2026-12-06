@@ -74,6 +74,25 @@ means something private is a workbook nobody else can read, so registering `SUM`
 does not take the name. An unregistered name answers `#NAME?`, which is exactly
 what Excel shows with macros switched off.
 
+## Circular references, the way Excel leaves them
+
+With iteration off, a formula on a circular reference computes `#REF!`, so the
+cycle shows. Excel leaves such cells holding what they held - 0 for a new one -
+and computes whatever reads them from that. A caller after Excel's numbers asks
+for the same:
+
+```rust
+use excelerate::formula::eval::recalculate;
+use excelerate::progress::Options;
+# let mut book = excelerate::model::Spreadsheet::empty();
+
+recalculate(&mut book, None, &Options::new().keeping_circular_values());
+```
+
+It changes nothing for a workbook that iterates its cycles
+(`eval::set_iteration`, or `iterate` saved in the file); see
+[formulas](formulas.md#circular-references).
+
 ## Reading a package that expands past the cap
 
 `MAX_UNCOMPRESSED_SIZE` is 512 MB, and it is there to stop a zip bomb. Real

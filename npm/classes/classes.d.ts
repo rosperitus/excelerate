@@ -136,10 +136,11 @@ type SheetQueryName =
 /** Every `Book` method without a sheet is a `Workbook` method, chaining the same way. */
 type BookActionName =
   | "moveSheet" | "protectWorkbook" | "registerFunction" | "setDefinedName"
-  | "setDocumentProperties" | "setTableFilter" | "sortTable" | "unprotectWorkbook";
+  | "setDocumentProperties" | "setIteration" | "setTableFilter" | "sortTable"
+  | "unprotectWorkbook";
 type BookQueryName =
-  | "activeSheet" | "definedNames" | "documentProperties" | "externalBooks"
-  | "registeredFunctions" | "removeDefinedName" | "sheetIndex" | "sheetNames"
+  | "activeSheet" | "circularReferences" | "definedNames" | "documentProperties"
+  | "externalBooks" | "iteration" | "registeredFunctions" | "removeDefinedName" | "sheetIndex" | "sheetNames"
   | "toOds" | "toXls" | "unregisterFunction" | "workbookProtection";
 
 type SheetActions = {

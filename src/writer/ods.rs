@@ -214,6 +214,12 @@ fn content(book: &Spreadsheet) -> String {
     out.push_str("</office:automatic-styles>");
 
     out.push_str("<office:body><office:spreadsheet>");
+    if let Some((steps, difference)) = super::iteration(book) {
+        let _ = write!(
+            out,
+            r#"<table:calculation-settings><table:iteration table:status="enable" table:steps="{steps}" table:minimum-difference="{difference}"/></table:calculation-settings>"#
+        );
+    }
     for (index, sheet) in book.sheets().iter().enumerate() {
         table(book, sheet, index, &fonts, &mut out);
     }

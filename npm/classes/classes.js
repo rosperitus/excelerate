@@ -38,11 +38,12 @@ function build(Book) {
   ];
   const BOOK_ACTIONS = [
     "moveSheet", "protectWorkbook", "registerFunction", "setDefinedName",
-    "setDocumentProperties", "setTableFilter", "sortTable", "unprotectWorkbook",
+    "setDocumentProperties", "setIteration", "setTableFilter", "sortTable",
+    "unprotectWorkbook",
   ];
   const BOOK_QUERIES = [
-    "activeSheet", "definedNames", "documentProperties", "externalBooks",
-    "registeredFunctions", "removeDefinedName", "sheetIndex", "sheetNames",
+    "activeSheet", "circularReferences", "definedNames", "documentProperties",
+    "externalBooks", "iteration", "registeredFunctions", "removeDefinedName", "sheetIndex", "sheetNames",
     "toOds", "toXls", "unregisterFunction", "workbookProtection",
   ];
 
