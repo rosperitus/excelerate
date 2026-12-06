@@ -1498,8 +1498,11 @@ fn pass<'t>(
 }
 
 /// Whether the workbook asks for circular references to be iterated
-/// (`iterate` of `<calcPr>`), and with what limits.
-fn iteration(book: &Spreadsheet) -> Option<SeekLimits> {
+/// (`iterate` of `<calcPr>`), and with what limits: Maximum Iterations and
+/// Maximum Change, Excel's defaults (100 and 0.001) where the file names
+/// none. `None` when iteration is off, and a cycle computes `#REF!`.
+#[must_use]
+pub fn iteration(book: &Spreadsheet) -> Option<SeekLimits> {
     // Excel accepts no more than this for Maximum Iterations; a file asking
     // for four billion rounds of a cycle that never settles would hold the
     // pass for hours.
@@ -1517,11 +1520,27 @@ fn iteration(book: &Spreadsheet) -> Option<SeekLimits> {
     })
 }
 
+/// Turns iteration of circular references on with these limits, or off with
+/// `None`: Excel's File - Options - Formulas - Enable iterative calculation.
+/// Written to `<calcPr>`, so the setting travels with the workbook.
+pub fn set_iteration(book: &mut Spreadsheet, limits: Option<SeekLimits>) {
+    let settings = &mut book.calculation_properties;
+    settings.retain(|(k, _)| !matches!(k.as_str(), "iterate" | "iterateCount" | "iterateDelta"));
+    if let Some(limits) = limits {
+        settings.extend([
+            ("iterate".to_owned(), "1".to_owned()),
+            ("iterateCount".to_owned(), limits.max_iterations.to_string()),
+            ("iterateDelta".to_owned(), limits.tolerance.to_string()),
+        ]);
+    }
+}
+
 /// Steps the formulas on a cycle the way Excel does with iteration on: each
 /// round computes them all, a cell met again while it is being computed
 /// answering what it held after the round before, until no value moves by
 /// more than Maximum Change or Maximum Iterations is used up. The first round
-/// starts from the results stored in the file, an empty one counting as 0.
+/// starts from the results stored in the file, an empty one or an error
+/// counting as 0.
 ///
 /// `done` holds the formulas the pass already finished, which every round
 /// reads rather than computing them again.
@@ -1540,11 +1559,14 @@ fn iterate(
     let mut previous: HashMap<(usize, CellRef), Value> = cells
         .iter()
         .map(|&(sheet, at)| {
+            // An error stored there starts from empty instead: it is most
+            // likely the `#REF!` a pass without iteration left on the cycle,
+            // where Excel keeps 0, and an error would go round for good.
             let value = match book.sheet(sheet).and_then(|s| s.get(at)).map(|c| &c.value) {
                 Some(CellValue::Formula {
                     cached: Some(cached),
                     ..
-                }) => stored_value(cached),
+                }) if !matches!(**cached, CellValue::Error(_)) => stored_value(cached),
                 _ => Value::Blank,
             };
             ((sheet, at), value)
@@ -2287,6 +2309,53 @@ impl Dependencies {
             .filter(|i| !placed.contains(i))
             .collect();
         (levels, tail)
+    }
+
+    /// The formula cells that sit on a circular reference, as Excel lists them
+    /// under Formulas - Error Checking - Circular References: each one reads,
+    /// through other formulas, itself. A formula that only reads a cycle is
+    /// not on it.
+    ///
+    /// Only cycles the formulas spell out are seen; one built at evaluation
+    /// time, through `INDIRECT` of a text put together from pieces, is not.
+    #[must_use]
+    pub fn circular(&self) -> Vec<(usize, CellRef)> {
+        let all: Vec<usize> = (0..self.formulas.len()).collect();
+        let (_, tail) = self.levels(&all);
+        // What no wave could take is the cycles and whatever reads them.
+        // Peeling off, again and again, the formulas nothing left reads
+        // takes away the readers and leaves the cycles.
+        let graph = self.graph(&tail);
+        let mut read_by: HashMap<usize, usize> = tail
+            .iter()
+            .map(|&i| {
+                let n = graph.member_of[i]
+                    .iter()
+                    .map(|&id| graph.readers[id].len())
+                    .sum();
+                (i, n)
+            })
+            .collect();
+        let mut free: Vec<usize> = tail.iter().copied().filter(|i| read_by[i] == 0).collect();
+        while let Some(r) = free.pop() {
+            for &id in &graph.reads[r] {
+                for &m in &graph.members[id] {
+                    if let Some(n) = read_by.get_mut(&m) {
+                        *n -= 1;
+                        if *n == 0 {
+                            free.push(m);
+                        }
+                    }
+                }
+            }
+        }
+        let mut cells: Vec<(usize, CellRef)> = tail
+            .into_iter()
+            .filter(|i| read_by[i] > 0)
+            .map(|i| (self.formulas[i].sheet, self.formulas[i].at))
+            .collect();
+        cells.sort_unstable_by_key(|&(sheet, at)| (sheet, at.row, at.col));
+        cells
     }
 
     /// Recomputes every formula that reads one of `changed`, directly or

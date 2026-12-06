@@ -353,6 +353,9 @@ class Book {
   recalculateCell(sheet: number, address: string): boolean;
   recalculateFrom(sheet: number, address: string): number;
   recalculateFromMany(sheet: number, addresses: string[]): number;
+  circularReferences(): CircularCell[];               // { sheet, address } on each cycle
+  setIteration(settings: IterationSettings | null): void; // { maxIterations?, tolerance? }
+  iteration(): IterationSettings | null;
   goalSeek(sheet: number, set: string, target: number, changing: string, options?: GoalSeekOptions): GoalSeekResult;
 
   // Functions of your own, for names no built-in claims

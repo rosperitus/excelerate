@@ -261,6 +261,18 @@ export interface GoalSeekOptions {
   maxIterations?: number;
   tolerance?: number;
 }
+/** Excel's iterative calculation, as `iteration` returns it and `setIteration` takes it. */
+export interface IterationSettings {
+  /** Maximum Iterations: the most rounds a cycle is stepped. */
+  maxIterations?: number;
+  /** Maximum Change: rounds stop once no value moves by more. */
+  tolerance?: number;
+}
+/** A formula cell on a circular reference, as `circularReferences` lists it. */
+export interface CircularCell {
+  sheet: number;
+  address: string;
+}
 /** How `goalSeek` ended. */
 export interface GoalSeekResult {
   /** The value left in the changing cell: the best one tried. */

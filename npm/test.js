@@ -952,6 +952,36 @@ test("goal seek", () => {
   assert.ok(Math.abs(sheet.goalSeek("B1", 9, "A1").value - 3) < 1e-3);
 });
 
+test("circular references: listed, and iterated when asked", () => {
+  const { Workbook } = require("excelerate");
+  const book = new Book();
+  book.setRange(0, "A1", [["=A2/2+1"], ["=A1/2+1"], ["=A1*10"]]);
+  assert.deepStrictEqual(book.circularReferences(), [
+    { sheet: 0, address: "A1" },
+    { sheet: 0, address: "A2" },
+  ]);
+  assert.strictEqual(book.iteration(), null);
+  book.recalculate();
+  assert.strictEqual(book.get(0, "A1"), "#REF!");
+
+  book.setIteration({ tolerance: 1e-9 });
+  assert.deepStrictEqual(book.iteration(), { maxIterations: 100, tolerance: 1e-9 });
+  book.recalculate();
+  assert.ok(Math.abs(book.get(0, "A1") - 2) < 1e-6);
+  assert.ok(Math.abs(book.get(0, "A3") - 20) < 1e-5);
+  assert.throws(() => book.setIteration({ maxIterations: 40000 }), /32767/);
+
+  // The setting is saved with the workbook.
+  const back = Book.read(book.toXlsx());
+  assert.deepStrictEqual(back.iteration(), { maxIterations: 100, tolerance: 1e-9 });
+  back.setIteration(null);
+  assert.strictEqual(back.iteration(), null);
+
+  const workbook = new Workbook();
+  assert.strictEqual(workbook.setIteration({}), workbook);
+  assert.deepStrictEqual(workbook.circularReferences(), []);
+});
+
 test("data validation rules, checked", () => {
   const book = new Book();
   book.setRange(0, "E1", [["Red"], ["Green"]]);

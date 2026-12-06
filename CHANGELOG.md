@@ -8,6 +8,10 @@
   its circular references stepped as in Excel (`iterateCount` rounds at most,
   until no value moves by more than `iterateDelta`, starting from the stored
   results) by `recalculate` and `recalculate_from`, instead of `#REF!`.
+  `eval::iteration` and `eval::set_iteration` read and set it; in JS,
+  `iteration()` and `setIteration({ maxIterations, tolerance } | null)`.
+- `Dependencies::circular`: the formula cells on a circular reference, as
+  Excel's Error Checking lists them; in JS, `circularReferences()`.
 
 ## 0.17.0
 

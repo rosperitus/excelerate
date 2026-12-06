@@ -3,7 +3,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use excelerate::coordinate::CellRef;
-use excelerate::formula::eval::{recalculate, recalculate_cell, recalculate_from};
+use excelerate::formula::eval::{
+    Dependencies, iteration, recalculate, recalculate_cell, recalculate_from, set_iteration,
+};
+use excelerate::formula::what_if::SeekLimits;
 use excelerate::model::{Attachment, CellValue, OpaquePart, Spreadsheet, Worksheet};
 use excelerate::progress::Options;
 use excelerate::reader::xlsx::read_xlsx_from;
@@ -760,7 +763,7 @@ fn reference_of_resolves_single_cells_through_names_and_index() {
 
 /// A book with two cycles: `A1`/`A2` settle at 2, `B1` counts itself up, and
 /// `C1` reads the first cycle from outside it.
-fn circular(iterate: Option<(&str, &str)>) -> Spreadsheet {
+fn circular(iterate: Option<(u32, f64)>) -> Spreadsheet {
     let mut book = Spreadsheet::empty();
     let mut sheet = Worksheet::new("Loop").unwrap();
     sheet.set(at("A1"), formula("A2/2+1"));
@@ -769,11 +772,13 @@ fn circular(iterate: Option<(&str, &str)>) -> Spreadsheet {
     sheet.set(at("C1"), formula("A1*10"));
     book.add_sheet(sheet).unwrap();
     if let Some((count, delta)) = iterate {
-        book.calculation_properties = vec![
-            ("iterate".to_owned(), "1".to_owned()),
-            ("iterateCount".to_owned(), count.to_owned()),
-            ("iterateDelta".to_owned(), delta.to_owned()),
-        ];
+        set_iteration(
+            &mut book,
+            Some(SeekLimits {
+                max_iterations: count,
+                tolerance: delta,
+            }),
+        );
     }
     book
 }
@@ -790,7 +795,7 @@ fn a_cycle_is_an_error_unless_the_book_asks_for_iteration() {
 
 #[test]
 fn iteration_steps_a_cycle_until_it_settles_or_the_rounds_run_out() {
-    let mut book = circular(Some(("100", "0.000001")));
+    let mut book = circular(Some((100, 0.000_001)));
     recalculate(&mut book, None, &Options::default());
     assert!((cached(&book, 0, "A1").unwrap() - 2.0).abs() < 1e-5);
     assert!((cached(&book, 0, "A2").unwrap() - 2.0).abs() < 1e-5);
@@ -801,8 +806,16 @@ fn iteration_steps_a_cycle_until_it_settles_or_the_rounds_run_out() {
     recalculate(&mut book, None, &Options::default());
     assert_eq!(cached(&book, 0, "B1"), Some(200.0));
 
+    // Turned on after a pass without it left `#REF!` on the cycle, iteration
+    // starts from 0 rather than from that error.
+    let mut book = circular(None);
+    recalculate(&mut book, None, &Options::default());
+    set_iteration(&mut book, Some(SeekLimits::default()));
+    recalculate(&mut book, None, &Options::default());
+    assert!((cached(&book, 0, "A1").unwrap() - 2.0).abs() < 1e-2);
+
     // An edit steps only what it reached, from the stored values.
-    let mut book = circular(Some(("10", "0.001")));
+    let mut book = circular(Some((10, 0.001)));
     recalculate(&mut book, None, &Options::default());
     book.sheet_mut(0).unwrap().set(at("D1"), 1.0);
     book.sheet_mut(0)
@@ -827,4 +840,29 @@ fn iteration_steps_a_cycle_longer_than_a_chain_fits_on_the_stack() {
     for row in [1, 150, 300] {
         assert!((cached(&book, 0, &format!("A{row}")).unwrap() - 2.0).abs() < 0.01);
     }
+}
+
+#[test]
+fn the_cells_on_a_cycle_are_listed_and_not_the_ones_reading_it() {
+    assert_eq!(Dependencies::of(&book()).circular(), []);
+    let mut book = circular(None);
+    // D1 reads the cycle and E1 reads D1: both outside it.
+    book.sheet_mut(0).unwrap().set(at("D1"), formula("C1+1"));
+    book.sheet_mut(0).unwrap().set(at("E1"), formula("D1+B1"));
+    let cells = Dependencies::of(&book).circular();
+    assert_eq!(cells, [(0, at("A1")), (0, at("B1")), (0, at("A2"))]);
+
+    assert_eq!(iteration(&book), None);
+    set_iteration(
+        &mut book,
+        Some(SeekLimits {
+            max_iterations: 7,
+            tolerance: 0.5,
+        }),
+    );
+    let limits = iteration(&book).unwrap();
+    assert_eq!((limits.max_iterations, limits.tolerance), (7, 0.5));
+    set_iteration(&mut book, None);
+    assert_eq!(iteration(&book), None);
+    assert_eq!(book.calculation_properties, []);
 }

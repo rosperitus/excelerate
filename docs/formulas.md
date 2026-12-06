@@ -211,7 +211,12 @@ Change (`iterateDelta`, 0.001 by default) or after Maximum Iterations
 (`iterateCount`, 100 by default, at most 32,767). A cycle that never settles,
 `=A1+1` in `A1`, therefore moves on by a hundred on every `recalculate`, as it
 does on every F9 in Excel. Only xlsx carries the setting through to the engine;
-set it on any book with `book.calculation_properties`.
+`eval::set_iteration(&mut book, Some(SeekLimits::default()))` turns it on for
+any book, `eval::iteration(&book)` reads it.
+
+`Dependencies::of(&book).circular()` lists the formula cells on a cycle, as
+Excel's Formulas - Error Checking - Circular References does: a formula that
+only reads a cycle is not on it.
 
 ## Goal Seek
 

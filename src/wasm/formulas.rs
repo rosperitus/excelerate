@@ -73,29 +73,11 @@ impl Book {
         changing: &str,
         #[wasm_bindgen(unchecked_optional_param_type = "GoalSeekOptions")] options: &JsValue,
     ) -> Result<JsValue, JsError> {
-        use super::convert::{field, object};
+        use super::convert::object;
         use crate::formula::what_if::{SeekLimits, goal_seek_with};
         let set = CellRef::parse(set).map_err(js)?;
         let changing = CellRef::parse(changing).map_err(js)?;
-        let mut limits = SeekLimits::of(&self.workbook);
-        if let Some(n) = field(options, "maxIterations").and_then(|v| v.as_f64()) {
-            if !(n.fract() == 0.0 && n >= 1.0 && n <= f64::from(u32::MAX)) {
-                return Err(JsError::new("maxIterations is a whole number from 1"));
-            }
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "checked whole and in range just above"
-            )]
-            let n = n as u32;
-            limits.max_iterations = n;
-        }
-        if let Some(t) = field(options, "tolerance").and_then(|v| v.as_f64()) {
-            if !(t.is_finite() && t > 0.0) {
-                return Err(JsError::new("tolerance is a number above 0"));
-            }
-            limits.tolerance = t;
-        }
+        let limits = limits_from(options, SeekLimits::of(&self.workbook), u32::MAX)?;
         let functions = crate::progress::Options::new().with_functions(&self.custom);
         let found = goal_seek_with(
             &mut self.workbook,
@@ -281,6 +263,105 @@ impl Book {
             .collect::<Result<Vec<_>, _>>()?;
         self.recalculate_changed(sheet, &cells)
     }
+}
+
+#[wasm_bindgen]
+impl Book {
+    /// The formula cells on a circular reference, as Excel lists them under
+    /// Formulas - Error Checking - Circular References: each one reads itself
+    /// through other formulas. A formula that only reads a cycle is not
+    /// listed. Without iteration (`setIteration`) these cells compute `#REF!`.
+    ///
+    /// ```js
+    /// for (const { sheet, address } of book.circularReferences()) console.log(sheet, address);
+    /// ```
+    #[wasm_bindgen(js_name = circularReferences, unchecked_return_type = "CircularCell[]")]
+    pub fn circular_references(&mut self) -> JsValue {
+        use super::convert::{count, list, object};
+        let deps = self
+            .deps
+            .get_or_insert_with(|| Dependencies::of(&self.workbook));
+        list(deps.circular(), |(sheet, at)| {
+            object(&[
+                ("sheet", count(sheet)),
+                ("address", JsValue::from_str(&at.to_string())),
+            ])
+        })
+    }
+
+    /// Whether circular references are iterated, Excel's Enable iterative
+    /// calculation, and with what limits; `null` when they are not.
+    #[wasm_bindgen(unchecked_return_type = "IterationSettings | null")]
+    #[must_use]
+    pub fn iteration(&self) -> JsValue {
+        crate::formula::eval::iteration(&self.workbook).map_or(JsValue::NULL, |limits| {
+            super::convert::object(&[
+                ("maxIterations", JsValue::from(limits.max_iterations)),
+                ("tolerance", JsValue::from_f64(limits.tolerance)),
+            ])
+        })
+    }
+
+    /// Turns iteration of circular references on, or off with `null`. Left
+    /// out, `maxIterations` is 100 (at most 32,767, as in Excel) and
+    /// `tolerance`, Excel's Maximum Change, 0.001. The setting is saved with
+    /// the workbook and used by `recalculate` and `recalculateFrom`.
+    ///
+    /// ```js
+    /// book.setIteration({ maxIterations: 1000, tolerance: 1e-6 });
+    /// book.recalculate();
+    /// ```
+    #[wasm_bindgen(js_name = setIteration)]
+    pub fn set_iteration(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "IterationSettings | null")] settings: &JsValue,
+    ) -> Result<(), JsError> {
+        use crate::formula::what_if::SeekLimits;
+        // Excel takes no more for Maximum Iterations.
+        const MAX_ITERATIONS: u32 = 32_767;
+        let limits = if settings.is_null() || settings.is_undefined() {
+            None
+        } else {
+            Some(limits_from(
+                settings,
+                SeekLimits::default(),
+                MAX_ITERATIONS,
+            )?)
+        };
+        crate::formula::eval::set_iteration(&mut self.workbook, limits);
+        Ok(())
+    }
+}
+
+/// `maxIterations` and `tolerance` of a JS object over `base`, what it leaves
+/// out keeping `base`'s.
+fn limits_from(
+    options: &JsValue,
+    mut base: crate::formula::what_if::SeekLimits,
+    most: u32,
+) -> Result<crate::formula::what_if::SeekLimits, JsError> {
+    use super::convert::field;
+    if let Some(n) = field(options, "maxIterations").and_then(|v| v.as_f64()) {
+        if !(n.fract() == 0.0 && n >= 1.0 && n <= f64::from(most)) {
+            return Err(JsError::new(&format!(
+                "maxIterations is a whole number from 1 to {most}"
+            )));
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "checked whole and in range just above"
+        )]
+        let n = n as u32;
+        base.max_iterations = n;
+    }
+    if let Some(t) = field(options, "tolerance").and_then(|v| v.as_f64()) {
+        if !(t.is_finite() && t > 0.0) {
+            return Err(JsError::new("tolerance is a number above 0"));
+        }
+        base.tolerance = t;
+    }
+    Ok(base)
 }
 
 impl Book {
