@@ -127,6 +127,9 @@ pub struct Engine<'a> {
     /// Whether a cell was met while it was still being computed: a cycle,
     /// one the index could not see when it is met outside the pass's tail.
     circular: bool,
+    /// Whether a cell met again while it is being computed answers what it
+    /// holds rather than `#REF!` ([`Options::keeping_circular_values`]).
+    keep_circular: bool,
 }
 
 /// The results of a parallel pass, one slot per formula of the index, which
@@ -230,6 +233,7 @@ impl<'a> Engine<'a> {
             stale: None,
             previous: None,
             circular: false,
+            keep_circular: false,
         }
     }
 
@@ -721,11 +725,14 @@ impl<'a> Engine<'a> {
                             .circular
                             .store(true, std::sync::atomic::Ordering::Relaxed);
                     }
-                    return self
-                        .previous
-                        .and_then(|previous| previous.get(&(sheet, at)))
-                        .cloned()
-                        .unwrap_or(Value::Error(CellError::Ref));
+                    if let Some(value) = self.previous.and_then(|p| p.get(&(sheet, at))) {
+                        return value.clone();
+                    }
+                    return if self.keep_circular {
+                        held(self.book, sheet, at)
+                    } else {
+                        Value::Error(CellError::Ref)
+                    };
                 }
                 if self.running.len() > MAX_CHAIN_DEPTH {
                     self.running.remove(&(sheet, at));
@@ -1465,6 +1472,7 @@ fn pass<'t>(
         None => Engine::new(book),
     };
     engine.stale = stale;
+    engine.keep_circular = options.keeps_circular_values();
     let mut results = Vec::with_capacity(nodes.len());
     let total = nodes.len();
     let mut done = 0;
@@ -1494,7 +1502,22 @@ fn pass<'t>(
         }
     }
     let Some(limits) = limits else {
+        // Excel leaves the cells of a cycle as they are; what reads them is
+        // computed from that.
+        let kept: HashSet<usize> = if options.keeps_circular_values() {
+            deps.on_cycle(&tail).into_iter().collect()
+        } else {
+            HashSet::new()
+        };
         for &i in &tail {
+            let Node { sheet, at, .. } = deps.formulas[i];
+            if kept.contains(&i) {
+                let value = held(book, sheet, at);
+                engine.remember(sheet, at, &value);
+                results.push((sheet, at, value));
+            }
+        }
+        for &i in tail.iter().filter(|i| !kept.contains(i)) {
             compute(&mut engine, i, &mut results);
         }
         return results;
@@ -1590,19 +1613,7 @@ fn iterate(
         .collect();
     let mut previous: HashMap<(usize, CellRef), Value> = cells
         .iter()
-        .map(|&(sheet, at)| {
-            // An error stored there starts from empty instead: it is most
-            // likely the `#REF!` a pass without iteration left on the cycle,
-            // where Excel keeps 0, and an error would go round for good.
-            let value = match book.sheet(sheet).and_then(|s| s.get(at)).map(|c| &c.value) {
-                Some(CellValue::Formula {
-                    cached: Some(cached),
-                    ..
-                }) if !matches!(**cached, CellValue::Error(_)) => stored_value(cached),
-                _ => Value::Blank,
-            };
-            ((sheet, at), value)
-        })
+        .map(|&(sheet, at)| ((sheet, at), held(book, sheet, at)))
         .collect();
     for _ in 0..limits.max_iterations {
         let current: HashMap<(usize, CellRef), Value> = {
@@ -1630,6 +1641,22 @@ fn iterate(
         .iter()
         .map(|&(sheet, at)| (sheet, at, previous[&(sheet, at)].clone()))
         .collect()
+}
+
+/// What a formula cell on a cycle holds, to start iterating from or to be
+/// left with: its stored result, or 0 when it has none.
+///
+/// An error stored there counts as none: it is most likely the `#REF!` a pass
+/// without iteration left on the cycle, where Excel keeps 0, and an error
+/// would go round the cycle for good.
+fn held(book: &Spreadsheet, sheet: usize, at: CellRef) -> Value {
+    match book.sheet(sheet).and_then(|s| s.get(at)).map(|c| &c.value) {
+        Some(CellValue::Formula {
+            cached: Some(cached),
+            ..
+        }) if !matches!(**cached, CellValue::Error(_) | CellValue::Empty) => stored_value(cached),
+        _ => Value::Number(0.0),
+    }
 }
 
 /// Whether a cell moved by no more than `tolerance` in a round: numbers by
@@ -1815,10 +1842,12 @@ fn parallel<'t>(
     let done = AtomicUsize::new(0);
     let barrier = Barrier::new(threads);
     let total = indexed.len();
+    let keep_circular = options.keeps_circular_values();
     let work = |main: bool, report: &dyn Fn(usize)| {
         let mut engine = Engine::new(book);
         engine.shared = Some(shared);
         engine.stale = stale;
+        engine.keep_circular = keep_circular;
         for (level, wave) in levels.iter().enumerate() {
             let large = wave.len() >= MIN_WAVE;
             if !large && !main {
@@ -2354,10 +2383,21 @@ impl Dependencies {
     pub fn circular(&self) -> Vec<(usize, CellRef)> {
         let all: Vec<usize> = (0..self.formulas.len()).collect();
         let (_, tail) = self.levels(&all);
-        // What no wave could take is the cycles and whatever reads them.
-        // Peeling off, again and again, the formulas nothing left reads
-        // takes away the readers and leaves the cycles.
-        let graph = self.graph(&tail);
+        let mut cells: Vec<(usize, CellRef)> = self
+            .on_cycle(&tail)
+            .into_iter()
+            .map(|i| (self.formulas[i].sheet, self.formulas[i].at))
+            .collect();
+        cells.sort_unstable_by_key(|&(sheet, at)| (sheet, at.row, at.col));
+        cells
+    }
+
+    /// The formulas of a pass's tail - what no wave could take, the cycles
+    /// and whatever reads them - that are on a cycle themselves. Peeling off,
+    /// again and again, the formulas nothing left reads takes away the
+    /// readers and leaves the cycles.
+    fn on_cycle(&self, tail: &[usize]) -> Vec<usize> {
+        let graph = self.graph(tail);
         let mut read_by: HashMap<usize, usize> = tail
             .iter()
             .map(|&i| {
@@ -2381,13 +2421,7 @@ impl Dependencies {
                 }
             }
         }
-        let mut cells: Vec<(usize, CellRef)> = tail
-            .into_iter()
-            .filter(|i| read_by[i] > 0)
-            .map(|i| (self.formulas[i].sheet, self.formulas[i].at))
-            .collect();
-        cells.sort_unstable_by_key(|&(sheet, at)| (sheet, at.row, at.col));
-        cells
+        tail.iter().copied().filter(|i| read_by[i] > 0).collect()
     }
 
     /// Recomputes every formula that reads one of `changed`, directly or

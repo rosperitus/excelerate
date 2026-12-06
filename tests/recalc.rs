@@ -904,3 +904,31 @@ fn a_hidden_cycle_is_stepped_in_a_pass_large_enough_for_threads() {
     assert!((cached(&book, 0, "D1").unwrap() - 48_020.0).abs() < 1e-1);
     assert_eq!(cached(&book, 0, "C24000"), Some(48_000.0));
 }
+
+#[test]
+fn a_cycle_can_keep_its_values_as_excel_leaves_them() {
+    let options = Options::new().keeping_circular_values();
+    let mut book = circular(None);
+    recalculate(&mut book, None, &options);
+    // Never computed: 0, as Excel shows a new circular formula. What reads
+    // the cycle is computed from that.
+    assert_eq!(cached(&book, 0, "A1"), Some(0.0));
+    assert_eq!(cached(&book, 0, "B1"), Some(0.0));
+    assert_eq!(cached(&book, 0, "C1"), Some(0.0));
+
+    // A value held from before stays: F9 does not move a cycle.
+    let mut book = circular(Some((100, 0.000_001)));
+    recalculate(&mut book, None, &options);
+    set_iteration(&mut book, None);
+    recalculate(&mut book, None, &options);
+    assert!((cached(&book, 0, "A1").unwrap() - 2.0).abs() < 1e-5);
+    assert_eq!(cached(&book, 0, "B1"), Some(100.0));
+    assert!((cached(&book, 0, "C1").unwrap() - 20.0).abs() < 1e-4);
+
+    // And by default the cycle still shows.
+    recalculate(&mut book, None, &Options::default());
+    assert!(matches!(
+        book.sheet(0).unwrap().get(at("A1")).unwrap().value,
+        CellValue::Formula { cached: Some(ref v), .. } if matches!(**v, CellValue::Error(_))
+    ));
+}

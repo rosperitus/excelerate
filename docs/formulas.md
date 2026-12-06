@@ -216,6 +216,11 @@ ways;
 `eval::set_iteration(&mut book, Some(SeekLimits::default()))` turns it on for
 any book, `eval::iteration(&book)` reads it.
 
+With iteration off a cycle computes `#REF!`, so it shows. Excel leaves the
+cells of a cycle as they are instead, 0 for a new one, and computes what reads
+them from that; `Options::new().keeping_circular_values()` does the same for a
+caller that wants Excel's numbers rather than the warning.
+
 `Dependencies::of(&book).circular()` lists the formula cells on a cycle, as
 Excel's Formulas - Error Checking - Circular References does: a formula that
 only reads a cycle is not on it. A cycle through `INDIRECT` of a text put

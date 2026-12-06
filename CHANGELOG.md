@@ -15,6 +15,9 @@
 - xls and ODS read and write the iteration setting (`ITERATION`,
   `CALCCOUNT`, `DELTA`; `<table:iteration>`), so it survives a conversion
   between any two of xlsx, xls and ODS.
+- `Options::keeping_circular_values`: with iteration off, the formulas on a
+  cycle keep the value they hold (0 when none), as Excel leaves them, rather
+  than computing `#REF!`. Off by default.
 - With iteration on, a cycle through a reference built at evaluation time
   (`INDIRECT` of a text put together from pieces) is stepped too, instead of
   leaving `#REF!` in what reads it.
