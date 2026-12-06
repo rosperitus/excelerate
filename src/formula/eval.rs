@@ -12,6 +12,7 @@ use crate::formula::custom::CustomFunctions;
 use crate::formula::functions;
 use crate::formula::parser::{BinaryOp, Expr, Structured, TablePart, UnaryOp, parse};
 use crate::formula::value::{Value, compare};
+use crate::formula::what_if::SeekLimits;
 use crate::model::{CellValue, Spreadsheet};
 use crate::progress::{Options, Stage};
 use std::collections::{HashMap, HashSet};
@@ -118,6 +119,11 @@ pub struct Engine<'a> {
     /// with the result stored beside it, which is what makes an edit cost the
     /// formulas it touched rather than everything above them as well.
     stale: Option<&'a HashSet<(usize, CellRef)>>,
+    /// What each formula on a cycle worked out to on the previous round of
+    /// an iterative pass. Set, a cell read while it is still being computed
+    /// answers this instead of `#REF!`, which is how Excel steps a circular
+    /// reference when iteration is on.
+    previous: Option<&'a HashMap<(usize, CellRef), Value>>,
 }
 
 /// The results of a parallel pass, one slot per formula of the index, which
@@ -217,6 +223,7 @@ impl<'a> Engine<'a> {
             array_cells: None,
             shared: None,
             stale: None,
+            previous: None,
         }
     }
 
@@ -702,7 +709,11 @@ impl<'a> Engine<'a> {
                 // use than a silent zero.
                 if self.waiting.contains(&(sheet, at)) || !self.running.insert((sheet, at)) {
                     self.cycle_hits += 1;
-                    return Value::Error(CellError::Ref);
+                    return self
+                        .previous
+                        .and_then(|previous| previous.get(&(sheet, at)))
+                        .cloned()
+                        .unwrap_or(Value::Error(CellError::Ref));
                 }
                 if self.running.len() > MAX_CHAIN_DEPTH {
                     self.running.remove(&(sheet, at));
@@ -1421,6 +1432,7 @@ fn pass<'t>(
     options: &Options<'_>,
 ) -> Vec<(usize, CellRef, Value)> {
     let (levels, tail) = deps.levels(nodes);
+    let limits = iteration(book);
     let threads = workers(nodes.len(), options);
     let shared = (threads > 1).then(|| Shared {
         slots: nodes
@@ -1463,15 +1475,119 @@ fn pass<'t>(
                 results.push((deps.formulas[i].sheet, deps.formulas[i].at, value.clone()));
             }
         }
-        for &i in &tail {
-            compute(&mut engine, i, &mut results);
-        }
     } else {
-        for i in levels.into_iter().flatten().chain(tail) {
+        for i in levels.into_iter().flatten() {
             compute(&mut engine, i, &mut results);
         }
     }
+    let Some(limits) = limits else {
+        for &i in &tail {
+            compute(&mut engine, i, &mut results);
+        }
+        return results;
+    };
+    if !tail.is_empty() {
+        let cells: Vec<(usize, CellRef)> = tail
+            .iter()
+            .map(|&i| (deps.formulas[i].sheet, deps.formulas[i].at))
+            .collect();
+        let finished = iterate(book, &results, &cells, stale, limits, options);
+        results.extend(finished);
+    }
     results
+}
+
+/// Whether the workbook asks for circular references to be iterated
+/// (`iterate` of `<calcPr>`), and with what limits.
+fn iteration(book: &Spreadsheet) -> Option<SeekLimits> {
+    // Excel accepts no more than this for Maximum Iterations; a file asking
+    // for four billion rounds of a cycle that never settles would hold the
+    // pass for hours.
+    const MAX_ITERATIONS: u32 = 32_767;
+    let on = book
+        .calculation_properties
+        .iter()
+        .any(|(k, v)| k == "iterate" && matches!(v.as_str(), "1" | "true"));
+    on.then(|| {
+        let limits = SeekLimits::of(book);
+        SeekLimits {
+            max_iterations: limits.max_iterations.min(MAX_ITERATIONS),
+            ..limits
+        }
+    })
+}
+
+/// Steps the formulas on a cycle the way Excel does with iteration on: each
+/// round computes them all, a cell met again while it is being computed
+/// answering what it held after the round before, until no value moves by
+/// more than Maximum Change or Maximum Iterations is used up. The first round
+/// starts from the results stored in the file, an empty one counting as 0.
+///
+/// `done` holds the formulas the pass already finished, which every round
+/// reads rather than computing them again.
+fn iterate(
+    book: &Spreadsheet,
+    done: &[(usize, CellRef, Value)],
+    cells: &[(usize, CellRef)],
+    stale: Option<&HashSet<(usize, CellRef)>>,
+    limits: SeekLimits,
+    options: &Options<'_>,
+) -> Vec<(usize, CellRef, Value)> {
+    let base: HashMap<(usize, CellRef), Value> = done
+        .iter()
+        .map(|(sheet, at, value)| ((*sheet, *at), value.clone()))
+        .collect();
+    let mut previous: HashMap<(usize, CellRef), Value> = cells
+        .iter()
+        .map(|&(sheet, at)| {
+            let value = match book.sheet(sheet).and_then(|s| s.get(at)).map(|c| &c.value) {
+                Some(CellValue::Formula {
+                    cached: Some(cached),
+                    ..
+                }) => stored_value(cached),
+                _ => Value::Blank,
+            };
+            ((sheet, at), value)
+        })
+        .collect();
+    for _ in 0..limits.max_iterations {
+        let current: HashMap<(usize, CellRef), Value> = {
+            let mut engine = match options.functions() {
+                Some(custom) => Engine::with_functions(book, custom),
+                None => Engine::new(book),
+            };
+            engine.stale = stale;
+            engine.cache.clone_from(&base);
+            engine.previous = Some(&previous);
+            cells
+                .iter()
+                .map(|&(sheet, at)| ((sheet, at), engine.spilled(sheet, at)))
+                .collect()
+        };
+        let settled = current
+            .iter()
+            .all(|(cell, value)| settles(&previous[cell], value, limits.tolerance));
+        previous = current;
+        if settled {
+            break;
+        }
+    }
+    cells
+        .iter()
+        .map(|&(sheet, at)| (sheet, at, previous[&(sheet, at)].clone()))
+        .collect()
+}
+
+/// Whether a cell moved by no more than `tolerance` in a round: numbers by
+/// their difference, anything else by not changing at all.
+fn settles(before: &Value, after: &Value, tolerance: f64) -> bool {
+    match (before, after) {
+        (Value::Number(a), Value::Number(b)) => (a - b).abs() <= tolerance,
+        // An empty cell reads as 0, so a cell going from nothing to a number
+        // moved by that number.
+        (Value::Blank, Value::Number(b)) => b.abs() <= tolerance,
+        _ => before == after,
+    }
 }
 
 /// Writes what a pass worked out into the cells' caches, and answers how many

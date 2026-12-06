@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Iterative calculation: a workbook whose `<calcPr>` has `iterate="1"` gets
+  its circular references stepped as in Excel (`iterateCount` rounds at most,
+  until no value moves by more than `iterateDelta`, starting from the stored
+  results) by `recalculate` and `recalculate_from`, instead of `#REF!`.
+
 ## 0.17.0
 
 ### Fixed

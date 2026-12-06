@@ -757,3 +757,74 @@ fn reference_of_resolves_single_cells_through_names_and_index() {
     assert_eq!(of("CHOOSE(2,A1,$B$7)"), Some((None, range("B7"))));
     assert_eq!(engine.area_of(origin, &parse("Section").unwrap()), None);
 }
+
+/// A book with two cycles: `A1`/`A2` settle at 2, `B1` counts itself up, and
+/// `C1` reads the first cycle from outside it.
+fn circular(iterate: Option<(&str, &str)>) -> Spreadsheet {
+    let mut book = Spreadsheet::empty();
+    let mut sheet = Worksheet::new("Loop").unwrap();
+    sheet.set(at("A1"), formula("A2/2+1"));
+    sheet.set(at("A2"), formula("A1/2+1"));
+    sheet.set(at("B1"), formula("B1+1"));
+    sheet.set(at("C1"), formula("A1*10"));
+    book.add_sheet(sheet).unwrap();
+    if let Some((count, delta)) = iterate {
+        book.calculation_properties = vec![
+            ("iterate".to_owned(), "1".to_owned()),
+            ("iterateCount".to_owned(), count.to_owned()),
+            ("iterateDelta".to_owned(), delta.to_owned()),
+        ];
+    }
+    book
+}
+
+#[test]
+fn a_cycle_is_an_error_unless_the_book_asks_for_iteration() {
+    let mut book = circular(None);
+    recalculate(&mut book, None, &Options::default());
+    let cell = |a: &str| book.sheet(0).unwrap().get(at(a)).unwrap().value.clone();
+    assert!(
+        matches!(cell("A1"), CellValue::Formula { cached: Some(v), .. } if matches!(*v, CellValue::Error(_)))
+    );
+}
+
+#[test]
+fn iteration_steps_a_cycle_until_it_settles_or_the_rounds_run_out() {
+    let mut book = circular(Some(("100", "0.000001")));
+    recalculate(&mut book, None, &Options::default());
+    assert!((cached(&book, 0, "A1").unwrap() - 2.0).abs() < 1e-5);
+    assert!((cached(&book, 0, "A2").unwrap() - 2.0).abs() < 1e-5);
+    assert!((cached(&book, 0, "C1").unwrap() - 20.0).abs() < 1e-4);
+    // A cycle that never settles uses every round, one step each, as in Excel.
+    assert_eq!(cached(&book, 0, "B1"), Some(100.0));
+    // The next pass starts from what this one stored.
+    recalculate(&mut book, None, &Options::default());
+    assert_eq!(cached(&book, 0, "B1"), Some(200.0));
+
+    // An edit steps only what it reached, from the stored values.
+    let mut book = circular(Some(("10", "0.001")));
+    recalculate(&mut book, None, &Options::default());
+    book.sheet_mut(0).unwrap().set(at("D1"), 1.0);
+    book.sheet_mut(0)
+        .unwrap()
+        .set(at("A2"), formula("A1/2+D1+1"));
+    recalculate_from(&mut book, &[(0, at("A2"))]);
+    assert!((cached(&book, 0, "A1").unwrap() - 8.0 / 3.0).abs() < 1e-3);
+    assert_eq!(cached(&book, 0, "B1"), Some(10.0));
+}
+
+#[test]
+fn iteration_steps_a_cycle_longer_than_a_chain_fits_on_the_stack() {
+    let mut book = Spreadsheet::empty();
+    let mut sheet = Worksheet::new("Ring").unwrap();
+    sheet.set(at("A1"), formula("A300/2+1"));
+    for row in 2..=300 {
+        sheet.set(at(&format!("A{row}")), formula(&format!("A{}", row - 1)));
+    }
+    book.add_sheet(sheet).unwrap();
+    book.calculation_properties = vec![("iterate".to_owned(), "1".to_owned())];
+    recalculate(&mut book, None, &Options::default());
+    for row in [1, 150, 300] {
+        assert!((cached(&book, 0, &format!("A{row}")).unwrap() - 2.0).abs() < 0.01);
+    }
+}

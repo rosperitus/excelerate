@@ -199,6 +199,20 @@ cycle, `#VALUE!` for an oversized range) rather than a stack overflow. A chain
 of formulas reading formulas has no limit of its own: past a hundred links the
 engine sets the deepest cell aside, computes it from the top and carries on.
 
+### Circular references
+
+A workbook saved with iterative calculation on (File - Options - Formulas -
+Enable iterative calculation, `iterate="1"` on `<calcPr>`) gets its cycles
+stepped the way Excel steps them instead of `#REF!`. Each round computes every
+formula on a cycle; a cell met again while it is being computed answers what it
+held after the round before, and the first round starts from the results
+stored in the file. Rounds stop once no value moves by more than Maximum
+Change (`iterateDelta`, 0.001 by default) or after Maximum Iterations
+(`iterateCount`, 100 by default, at most 32,767). A cycle that never settles,
+`=A1+1` in `A1`, therefore moves on by a hundred on every `recalculate`, as it
+does on every F9 in Excel. Only xlsx carries the setting through to the engine;
+set it on any book with `book.calculation_properties`.
+
 ## Goal Seek
 
 `what_if::goal_seek` finds the value of an input cell that makes a formula
