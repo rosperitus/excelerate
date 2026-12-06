@@ -211,7 +211,28 @@ impl ContentReader {
     }
 
     fn start(&mut self, name: &str, e: &quick_xml::events::BytesStart<'_>) {
+        if name == "iteration" {
+            self.iteration(e);
+            return;
+        }
         let _ = self.start_grid(name, e) || self.start_style(name, e) || self.start_text(name, e);
+    }
+
+    /// `<table:iteration>` of the calculation settings: whether circular
+    /// references are iterated, and how far. Its steps and minimum difference
+    /// default to 100 and 0.001, which are Excel's too.
+    fn iteration(&mut self, e: &quick_xml::events::BytesStart<'_>) {
+        if attr(e, "status").as_deref() != Some("enable") {
+            return;
+        }
+        let settings = &mut self.book.calculation_properties;
+        settings.push(("iterate".to_owned(), "1".to_owned()));
+        if let Some(steps) = attr(e, "steps").and_then(|v| v.parse::<u32>().ok()) {
+            settings.push(("iterateCount".to_owned(), steps.to_string()));
+        }
+        if let Some(d) = attr(e, "minimum-difference").and_then(|v| v.parse::<f64>().ok()) {
+            settings.push(("iterateDelta".to_owned(), d.to_string()));
+        }
     }
 
     /// Sheets, columns, rows and cells: the grid itself.

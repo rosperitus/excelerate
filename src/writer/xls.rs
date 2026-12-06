@@ -186,7 +186,7 @@ impl Plan {
                     .collect(),
             ),
             boundsheet_offsets: Vec::new(),
-            iteration: iteration(book),
+            iteration: super::iteration(book),
         };
         for style in book.styles.all() {
             plan.font_of.push(plan_font(&mut plan.fonts, &style.font));
@@ -526,31 +526,6 @@ fn outline_records(out: &mut Vec<u8>, sheet: &Worksheet) {
         wsbool |= 0x100;
     }
     record(out, 0x0081, &wsbool.to_le_bytes());
-}
-
-/// Whether the workbook iterates circular references (`iterate` of
-/// `<calcPr>`), with Maximum Iterations - at most what the record holds, and
-/// Excel's own ceiling - and Maximum Change; Excel's 100 and 0.001 where the
-/// workbook names none.
-fn iteration(book: &Spreadsheet) -> Option<(u16, f64)> {
-    let get = |key: &str| {
-        book.calculation_properties
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.as_str())
-    };
-    if !matches!(get("iterate"), Some("1" | "true")) {
-        return None;
-    }
-    let count = get("iterateCount")
-        .and_then(|v| v.parse::<u16>().ok())
-        .filter(|&n| n > 0)
-        .map_or(100, |n| n.min(32_767));
-    let delta = get("iterateDelta")
-        .and_then(|v| v.parse::<f64>().ok())
-        .filter(|d| d.is_finite() && *d > 0.0)
-        .unwrap_or(0.001);
-    Some((count, delta))
 }
 
 /// One sheet substream.

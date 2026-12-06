@@ -22,3 +22,29 @@ pub use html::{HtmlOptions, write_html, write_html_to};
 pub use ods::{write_ods, write_ods_to};
 pub use xls::{write_xls, write_xls_to};
 pub use xlsx::{write_xlsx, write_xlsx_to};
+
+/// Whether the workbook iterates circular references (`iterate` of
+/// `<calcPr>`), with Maximum Iterations - no more than Excel's ceiling, which
+/// also fits the two bytes xls has for it - and Maximum Change; Excel's 100
+/// and 0.001 where the workbook names none. For the formats that spell the
+/// setting their own way.
+pub(crate) fn iteration(book: &crate::model::Spreadsheet) -> Option<(u16, f64)> {
+    let get = |key: &str| {
+        book.calculation_properties
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    };
+    if !matches!(get("iterate"), Some("1" | "true")) {
+        return None;
+    }
+    let count = get("iterateCount")
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|&n| n > 0)
+        .map_or(100, |n| u16::try_from(n.min(32_767)).unwrap_or(32_767));
+    let delta = get("iterateDelta")
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .unwrap_or(0.001);
+    Some((count, delta))
+}

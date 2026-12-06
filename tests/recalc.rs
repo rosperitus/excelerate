@@ -883,3 +883,24 @@ fn iteration_reaches_a_cycle_the_index_cannot_see() {
     assert!((cached(&book, 0, "A2").unwrap() - 2.0).abs() < 1e-2);
     assert!((cached(&book, 0, "B1").unwrap() - 20.0).abs() < 1e-1);
 }
+
+#[test]
+fn a_hidden_cycle_is_stepped_in_a_pass_large_enough_for_threads() {
+    // The same hidden cycle as above beside twenty-four thousand formulas,
+    // enough for a pass on several threads, and one formula far down reading
+    // it.
+    let mut book = Spreadsheet::empty();
+    let mut sheet = Worksheet::new("Wide").unwrap();
+    sheet.set(at("A1"), formula("INDIRECT(\"A\"&\"2\")/2+1"));
+    sheet.set(at("A2"), formula("A1/2+1"));
+    for row in 1..=24_000 {
+        sheet.set(at(&format!("C{row}")), formula(&format!("{row}*2")));
+    }
+    sheet.set(at("D1"), formula("A2*10+C24000"));
+    book.add_sheet(sheet).unwrap();
+    set_iteration(&mut book, Some(SeekLimits::default()));
+    recalculate(&mut book, None, &Options::default());
+    assert!((cached(&book, 0, "A1").unwrap() - 2.0).abs() < 1e-2);
+    assert!((cached(&book, 0, "D1").unwrap() - 48_020.0).abs() < 1e-1);
+    assert_eq!(cached(&book, 0, "C24000"), Some(48_000.0));
+}

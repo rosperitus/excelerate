@@ -210,8 +210,9 @@ stored in the file. Rounds stop once no value moves by more than Maximum
 Change (`iterateDelta`, 0.001 by default) or after Maximum Iterations
 (`iterateCount`, 100 by default, at most 32,767). A cycle that never settles,
 `=A1+1` in `A1`, therefore moves on by a hundred on every `recalculate`, as it
-does on every F9 in Excel. xlsx (`<calcPr>`) and xls (`ITERATION`,
-`CALCCOUNT`, `DELTA`) carry the setting both ways;
+does on every F9 in Excel. xlsx (`<calcPr>`), xls (`ITERATION`,
+`CALCCOUNT`, `DELTA`) and ODS (`<table:iteration>`) carry the setting both
+ways;
 `eval::set_iteration(&mut book, Some(SeekLimits::default()))` turns it on for
 any book, `eval::iteration(&book)` reads it.
 
