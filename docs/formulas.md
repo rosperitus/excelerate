@@ -210,13 +210,17 @@ stored in the file. Rounds stop once no value moves by more than Maximum
 Change (`iterateDelta`, 0.001 by default) or after Maximum Iterations
 (`iterateCount`, 100 by default, at most 32,767). A cycle that never settles,
 `=A1+1` in `A1`, therefore moves on by a hundred on every `recalculate`, as it
-does on every F9 in Excel. Only xlsx carries the setting through to the engine;
+does on every F9 in Excel. xlsx (`<calcPr>`) and xls (`ITERATION`,
+`CALCCOUNT`, `DELTA`) carry the setting both ways;
 `eval::set_iteration(&mut book, Some(SeekLimits::default()))` turns it on for
 any book, `eval::iteration(&book)` reads it.
 
 `Dependencies::of(&book).circular()` lists the formula cells on a cycle, as
 Excel's Formulas - Error Checking - Circular References does: a formula that
-only reads a cycle is not on it.
+only reads a cycle is not on it. A cycle through `INDIRECT` of a text put
+together at evaluation time is not in that list, since nothing shows it before
+the formula runs; with iteration on it is still stepped, at the price of
+stepping every formula of the pass on each round.
 
 ## Goal Seek
 

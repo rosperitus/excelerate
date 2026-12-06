@@ -866,3 +866,20 @@ fn the_cells_on_a_cycle_are_listed_and_not_the_ones_reading_it() {
     assert_eq!(iteration(&book), None);
     assert_eq!(book.calculation_properties, []);
 }
+
+#[test]
+fn iteration_reaches_a_cycle_the_index_cannot_see() {
+    // `A1` reads `A2` through a text put together at evaluation time.
+    let mut book = Spreadsheet::empty();
+    let mut sheet = Worksheet::new("Hidden").unwrap();
+    sheet.set(at("A1"), formula("INDIRECT(\"A\"&\"2\")/2+1"));
+    sheet.set(at("A2"), formula("A1/2+1"));
+    sheet.set(at("B1"), formula("A2*10"));
+    book.add_sheet(sheet).unwrap();
+    assert_eq!(Dependencies::of(&book).circular(), []);
+    set_iteration(&mut book, Some(SeekLimits::default()));
+    recalculate(&mut book, None, &Options::default());
+    assert!((cached(&book, 0, "A1").unwrap() - 2.0).abs() < 1e-2);
+    assert!((cached(&book, 0, "A2").unwrap() - 2.0).abs() < 1e-2);
+    assert!((cached(&book, 0, "B1").unwrap() - 20.0).abs() < 1e-1);
+}

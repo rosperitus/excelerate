@@ -105,6 +105,12 @@ mod record {
     pub const DEFAULTROWHEIGHT: u16 = 0x0225;
     /// Zoom of the sheet window, as a fraction.
     pub const SCL: u16 = 0x00A0;
+    /// Maximum Iterations of a circular reference.
+    pub const CALCCOUNT: u16 = 0x000C;
+    /// Maximum Change between two iterations.
+    pub const DELTA: u16 = 0x0010;
+    /// Whether circular references are iterated.
+    pub const ITERATION: u16 = 0x0011;
     /// A piece of the sheet's drawing: shape properties and anchors.
     pub const MSODRAWING: u16 = 0x00EC;
     /// What a drawn object is: a control, a note, a picture.
@@ -358,6 +364,10 @@ struct Reader<'a> {
     /// A code page the caller named, which outranks the record.
     forced_codepage: Option<u16>,
     book: Spreadsheet,
+    /// The calculation settings of the first sheet, which belong to the
+    /// workbook and which every sheet repeats: `ITERATION`, `CALCCOUNT` and
+    /// `DELTA`, by record number.
+    calc: Vec<(u16, &'a [u8])>,
     styles: StyleTable,
     /// The shared string table, indexed by `LABELSST`. Each entry is the
     /// value a cell gets, so cells share one `Arc<str>` instead of copying.
@@ -400,6 +410,7 @@ impl<'a> Reader<'a> {
             codepage: codepage::WINDOWS_1252,
             forced_codepage: None,
             book: Spreadsheet::empty(),
+            calc: Vec::new(),
             styles: StyleTable::default(),
             strings: Vec::new(),
             formats: HashMap::new(),
@@ -436,6 +447,7 @@ impl<'a> Reader<'a> {
             let sheet = self.sheet(&name, at)?;
             self.book.add_sheet(sheet)?;
         }
+        self.iteration();
         if self.book.sheets().is_empty() {
             return Err(Error::Xls("the workbook has no sheets".to_owned()));
         }
@@ -748,6 +760,26 @@ impl<'a> Reader<'a> {
         Ok(sheet)
     }
 
+    /// Iteration of circular references, from the first sheet's `ITERATION`,
+    /// `CALCCOUNT` and `DELTA` in whatever order they came, into the
+    /// workbook's calculation settings.
+    fn iteration(&mut self) {
+        let find = |id| self.calc.iter().find(|r| r.0 == id).map(|r| r.1);
+        if find(record::ITERATION).is_none_or(|data| u16_at(data, 0) == 0) {
+            return;
+        }
+        let count = find(record::CALCCOUNT).map(|data| u16_at(data, 0));
+        let delta = find(record::DELTA).map(|data| f64_at(data, 0));
+        let settings = &mut self.book.calculation_properties;
+        settings.push(("iterate".to_owned(), "1".to_owned()));
+        if let Some(n) = count.filter(|&n| n > 0) {
+            settings.push(("iterateCount".to_owned(), n.to_string()));
+        }
+        if let Some(d) = delta.filter(|d| d.is_finite() && *d > 0.0) {
+            settings.push(("iterateDelta".to_owned(), d.to_string()));
+        }
+    }
+
     /// One record of the sheet's drawing: an anchor, an object, its text.
     fn drawing_record(&self, drawing: &mut Drawing, record: &Record<'_>, at: &mut usize) {
         match record.id {
@@ -868,10 +900,15 @@ impl<'a> Reader<'a> {
     }
 
     /// The records that carry a value.
-    fn cell_record(&mut self, sheet: &mut Worksheet, record: &Record<'_>, at: &mut usize) {
+    fn cell_record(&mut self, sheet: &mut Worksheet, record: &Record<'a>, at: &mut usize) {
         let data = record.data;
         let (r, c) = (u16_at(data, 0), u16_at(data, 2));
         match record.id {
+            record::CALCCOUNT | record::DELTA | record::ITERATION
+                if self.book.sheets().is_empty() =>
+            {
+                self.calc.push((record.id, data));
+            }
             record::BLANK => self.put(sheet, r, c, u16_at(data, 4), CellValue::Empty),
             record::MULBLANK => {
                 // The record holds one `XF` per column, then the last column.

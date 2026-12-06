@@ -12,6 +12,11 @@
   `iteration()` and `setIteration({ maxIterations, tolerance } | null)`.
 - `Dependencies::circular`: the formula cells on a circular reference, as
   Excel's Error Checking lists them; in JS, `circularReferences()`.
+- xls reads and writes the iteration setting (`ITERATION`, `CALCCOUNT`,
+  `DELTA`), so it survives a conversion either way.
+- With iteration on, a cycle through a reference built at evaluation time
+  (`INDIRECT` of a text put together from pieces) is stepped too, instead of
+  leaving `#REF!` in what reads it.
 
 ## 0.17.0
 

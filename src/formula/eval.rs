@@ -124,6 +124,9 @@ pub struct Engine<'a> {
     /// answers this instead of `#REF!`, which is how Excel steps a circular
     /// reference when iteration is on.
     previous: Option<&'a HashMap<(usize, CellRef), Value>>,
+    /// Whether a cell was met while it was still being computed: a cycle,
+    /// one the index could not see when it is met outside the pass's tail.
+    circular: bool,
 }
 
 /// The results of a parallel pass, one slot per formula of the index, which
@@ -139,6 +142,8 @@ pub(crate) struct Shared {
     /// table sixteen engines each read into a copy of their own was sixteen
     /// copies.
     ranges: std::sync::RwLock<HashMap<(usize, Range), Value>>,
+    /// Whether any engine met a cycle, as `Engine::circular` for one.
+    circular: std::sync::atomic::AtomicBool,
 }
 
 impl Shared {
@@ -224,6 +229,7 @@ impl<'a> Engine<'a> {
             shared: None,
             stale: None,
             previous: None,
+            circular: false,
         }
     }
 
@@ -709,6 +715,12 @@ impl<'a> Engine<'a> {
                 // use than a silent zero.
                 if self.waiting.contains(&(sheet, at)) || !self.running.insert((sheet, at)) {
                     self.cycle_hits += 1;
+                    self.circular = true;
+                    if let Some(shared) = self.shared {
+                        shared
+                            .circular
+                            .store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                     return self
                         .previous
                         .and_then(|previous| previous.get(&(sheet, at)))
@@ -1446,6 +1458,7 @@ fn pass<'t>(
             .map(|_| std::sync::atomic::AtomicBool::new(false))
             .collect(),
         ranges: std::sync::RwLock::default(),
+        circular: std::sync::atomic::AtomicBool::new(false),
     });
     let mut engine = match options.functions() {
         Some(custom) => Engine::with_functions(book, custom),
@@ -1486,14 +1499,33 @@ fn pass<'t>(
         }
         return results;
     };
-    if !tail.is_empty() {
-        let cells: Vec<(usize, CellRef)> = tail
-            .iter()
-            .map(|&i| (deps.formulas[i].sheet, deps.formulas[i].at))
-            .collect();
-        let finished = iterate(book, &results, &cells, stale, limits, options);
-        results.extend(finished);
+    // A cycle met in the waves goes through a reference built at evaluation
+    // time, `INDIRECT` of a text put together from pieces, which the index
+    // cannot see; what read it has already taken its `#REF!`. Every formula
+    // of the pass is stepped then, not only the tail.
+    // ponytail: a whole pass per round; stepping only what reads the cycle
+    // needs the readers of a reference no index holds.
+    let runtime = engine.circular
+        || shared
+            .as_ref()
+            .is_some_and(|sh| sh.circular.load(std::sync::atomic::Ordering::Relaxed));
+    let (stepped, done): (&[usize], &[_]) = if runtime {
+        (nodes, &[])
+    } else {
+        (&tail, &results)
+    };
+    if stepped.is_empty() {
+        return results;
     }
+    let cells: Vec<(usize, CellRef)> = stepped
+        .iter()
+        .map(|&i| (deps.formulas[i].sheet, deps.formulas[i].at))
+        .collect();
+    let finished = iterate(book, done, &cells, stale, limits, options);
+    if runtime {
+        return finished;
+    }
+    results.extend(finished);
     results
 }
 
