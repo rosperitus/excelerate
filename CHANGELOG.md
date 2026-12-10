@@ -10,8 +10,14 @@
   the part added when the book had none. Before, the mark was dropped and
   Excel opened the formulas as Ctrl+Shift+Enter arrays in braces.
 
+- `@` in a formula: `@A1:A9` is implicit intersection, the call
+  `_xlfn.SINGLE(A1:A9)` Excel 365 stores for it.
+
 ### Fixed
 
+- `FILTER` takes a single value for `include` (every row or none, as Excel
+  365 answers) and a row as wide as the array, which picks columns. Both
+  used to give `#VALUE!`.
 - Removing the row or column that holds an array formula's top-left cell
   removes the array; its area used to stay behind with no formula in it.
 

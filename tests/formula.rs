@@ -660,6 +660,14 @@ fn the_array_functions_reshape_what_they_are_given() {
         // Nothing left is #CALC!, which is what a spilled array says.
         ("FILTER({1;2;3},{FALSE;FALSE;FALSE})", "#CALC!"),
         ("FILTER({1;2;3},{FALSE;FALSE;FALSE},\"none\")", "\"none\""),
+        // One value stands for every row; a row as wide as the array picks
+        // columns. Excel 365 kept all seven rows of `dynarrays_1.xlsx` on a
+        // single TRUE.
+        ("FILTER({1;2;3},TRUE)", "{1; 2; 3}"),
+        ("FILTER({1;2;3},FALSE)", "#CALC!"),
+        ("FILTER({1,2,3;4,5,6},{TRUE,FALSE,TRUE})", "{1 3; 4 6}"),
+        ("FILTER({1,2,3},{FALSE,FALSE,FALSE})", "#CALC!"),
+        ("FILTER({1;2;3},{TRUE;FALSE})", "#VALUE!"),
     ]);
 }
 

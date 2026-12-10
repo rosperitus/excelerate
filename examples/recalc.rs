@@ -108,6 +108,12 @@ fn same(got: &Value, cached: &CellValue) -> bool {
         (Value::Error(a), CellValue::Error(b)) => a == b,
         // Excel writes an empty result as an empty string.
         (Value::Number(a), CellValue::Text(b)) => *a == 0.0 && b.is_empty(),
+        // An array formula's cell holds the top-left of its answer; the rest
+        // is in the cells around it.
+        (Value::Array(rows), _) => rows
+            .first()
+            .and_then(|row| row.first())
+            .is_some_and(|first| same(first, cached)),
         _ => false,
     }
 }

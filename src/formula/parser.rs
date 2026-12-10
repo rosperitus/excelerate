@@ -270,6 +270,8 @@ enum Op {
     RParen,
     LBrace,
     RBrace,
+    /// `@`, implicit intersection, written `_xlfn.SINGLE(...)` in a file.
+    At,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -616,6 +618,7 @@ fn lex_op(c: &[char], i: &mut usize) -> Result<Op> {
         ')' => Op::RParen,
         '{' => Op::LBrace,
         '}' => Op::RBrace,
+        '@' => Op::At,
         _ => {
             return Err(Error::InvalidFormula(format!(
                 "unexpected character {ch:?}"
@@ -838,6 +841,13 @@ impl Parser {
             Tok::Err(e) => Ok(Expr::Error(e)),
             Tok::Op(Op::Minus) => Ok(Expr::Unary(UnaryOp::Neg, Box::new(self.expr(UNARY_BP)?))),
             Tok::Op(Op::Plus) => Ok(Expr::Unary(UnaryOp::Plus, Box::new(self.expr(UNARY_BP)?))),
+            // What Excel 365 shows as `@A1:A9` its file stores as a call, and
+            // the engine knows the call: one value, the cell in the formula's
+            // own row or column.
+            Tok::Op(Op::At) => Ok(Expr::Call {
+                name: "SINGLE".to_owned(),
+                args: vec![self.expr(UNARY_BP)?],
+            }),
             Tok::Op(Op::LParen) => {
                 let inner = self.grouped(false, |p| p.expr(0))?;
                 self.expect(Op::RParen)?;
@@ -1158,6 +1168,11 @@ mod tests {
         // the name.
         shows("_xlfn.IFERROR(1,2)", "(IFERROR 1 2)");
         shows("_xlfn._xlws.FILTER(A1:A2,B1:B2)", "(FILTER A1:A2 B1:B2)");
+        // `@` is the call Excel stores for it, over the whole range.
+        shows("@A1:A3", "(SINGLE A1:A3)");
+        shows("@A1:A3*2", "(* (SINGLE A1:A3) 2)");
+        // Inside brackets `@` is still `#This Row`.
+        shows("Sales[@Amount]", r#"Sales[ThisRowSome(("Amount", None))]"#);
     }
 
     #[test]

@@ -9,6 +9,8 @@ use std::collections::BTreeSet;
 use std::io::{Cursor, Read};
 
 use excelerate::edit;
+use excelerate::formula::eval::{Engine, Origin};
+use excelerate::formula::value::Value;
 use excelerate::model::{CellValue, Spreadsheet, Worksheet};
 use excelerate::writer::write_xlsx_to;
 use excelerate::{CellRef, Range, Row, at, reader};
@@ -100,4 +102,42 @@ fn the_mark_moves_with_its_area() {
     // Removing the row a spill starts on takes the array, and the mark, away.
     edit::remove_rows(&mut book, 1, Row::new(2).unwrap(), 1).unwrap();
     assert!(anchors(&book, 1).is_empty());
+}
+
+#[test]
+fn the_formulas_excel_spilled_give_the_same_arrays() {
+    let book = reader::read(FIXTURE).unwrap();
+    let mut engine = Engine::new(&book);
+    let column = |value: Value| -> Vec<String> {
+        let Value::Array(rows) = value else {
+            panic!("not an array: {value:?}")
+        };
+        rows.iter()
+            .map(|row| match &row[0] {
+                Value::Text(t) => t.clone(),
+                Value::Number(n) => n.to_string(),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    };
+    // What Excel stored over each spill, top to bottom.
+    let stored = |sheet: usize, area: &str| -> Vec<String> {
+        Range::parse(area)
+            .unwrap()
+            .cells()
+            .map(|at| book.formatted(sheet, at))
+            .collect()
+    };
+    for (anchor, area) in [("E2", "E2:E3"), ("G2", "G2:G8"), ("I2", "I2:I8")] {
+        let at = CellRef::parse(anchor).unwrap();
+        let Some(CellValue::Formula { formula, .. }) = book.sheets()[0].get(at).map(|c| &c.value)
+        else {
+            panic!("no formula in {anchor}")
+        };
+        let ours = column(engine.eval(Origin::new(0, at), formula));
+        assert_eq!(ours, stored(0, area), "{anchor}: {formula}");
+    }
+    // `@` in I2 is the cell of the range on row 2, and Excel shows it so.
+    let at = Origin::new(0, at!("I2"));
+    assert!(matches!(engine.eval(at, "@C2:C8"), Value::Text(t) if &*t == "Москва"));
 }
