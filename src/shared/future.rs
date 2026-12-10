@@ -330,7 +330,9 @@ fn emit(tokens: &[Token<'_>], scope: &[&str], out: &mut String) {
     }
 }
 
-#[cfg(test)]
+// The prefixes come from the engine's list of functions; without it there
+// are none to check.
+#[cfg(all(test, feature = "formulas"))]
 mod tests {
     use super::{for_display, for_file};
 
