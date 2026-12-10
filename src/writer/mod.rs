@@ -5,6 +5,7 @@ mod chart_ex;
 mod comment;
 mod control;
 pub mod csv;
+pub mod encryption;
 pub mod html;
 mod image;
 mod metadata;

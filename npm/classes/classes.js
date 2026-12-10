@@ -46,7 +46,7 @@ function build(Book) {
   const BOOK_QUERIES = [
     "activeSheet", "circularReferences", "definedNames", "documentProperties",
     "externalBooks", "iteration", "registeredFunctions", "removeDefinedName", "sheetIndex", "sheetNames",
-    "toOds", "toXls", "unregisterFunction", "workbookProtection",
+    "toEncryptedXlsx", "toOds", "toXls", "unregisterFunction", "workbookProtection",
   ];
 
   /** "A" -> 1, "AB" -> 28. */

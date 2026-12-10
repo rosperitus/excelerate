@@ -137,3 +137,22 @@ fn the_xor_obfuscation_is_refused_rather_than_misread() {
         Err(Error::Encrypted(_))
     ));
 }
+
+#[test]
+fn a_workbook_saved_with_a_password_opens_only_with_it() {
+    let book = read_bytes(&fixture("sample.xlsx"), None).unwrap();
+    let mut zip = std::io::Cursor::new(Vec::new());
+    excelerate::writer::xlsx::write_xlsx_to(&book, &mut zip).unwrap();
+    let locked = excelerate::writer::encryption::encrypt(zip.get_ref(), "пароль").unwrap();
+    assert!(is_encrypted(&locked));
+    assert!(matches!(
+        read_bytes(&locked, None),
+        Err(Error::WrongPassword)
+    ));
+    let options = Options::default().password("пароль");
+    let back = read_bytes_limited_with(&locked, None, u64::MAX, &options).unwrap();
+    assert_eq!(cells(&back), cells(&book));
+    // Two saves of the same book differ: the salts and the key are random.
+    let again = excelerate::writer::encryption::encrypt(zip.get_ref(), "пароль").unwrap();
+    assert_ne!(again, locked);
+}

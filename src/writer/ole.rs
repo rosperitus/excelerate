@@ -5,8 +5,8 @@
 //! and the streams, and the allocation table listing all of it.
 //!
 //! Short streams belong in the mini stream, a second filesystem inside the root
-//! entry's own stream. Rather than implement it for the one case where a
-//! workbook is under 4 KB, such a stream is padded up to the cutoff - the
+//! entry's own stream; [`compound`] puts them there. [`streams`], which an xls
+//! is written with, pads a short stream up to the cutoff instead - the
 //! records past its end read as nothing, and the reader stops at the `EOF`
 //! record long before.
 
@@ -16,6 +16,8 @@ const SIGNATURE: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 const SECTOR: usize = 512;
 /// Streams shorter than this belong in the mini stream.
 const MINI_CUTOFF: usize = 4096;
+/// The sector size of the mini stream.
+const MINI_SECTOR: usize = 64;
 /// End of a sector chain.
 const END_OF_CHAIN: u32 = 0xFFFF_FFFE;
 /// A sector holding part of the allocation table.
@@ -30,25 +32,69 @@ const DIFAT_SLOTS: usize = SECTOR / 4 - 1;
 const FREE: u32 = 0xFFFF_FFFF;
 
 /// Wraps several named streams in a compound file, in the order given: the
-/// workbook, then the property sets beside it.
+/// workbook, then the property sets beside it. Each is padded up to the
+/// mini cutoff, as an xls has always been written here.
 #[must_use]
 pub fn streams(named: &[(&str, &[u8])]) -> Vec<u8> {
-    // Each stream padded up to the mini cutoff and to whole sectors; `start`
-    // is its first sector, `declared` the size its entry states.
+    let padded: Vec<(&str, Vec<u8>)> = named
+        .iter()
+        .map(|(name, data)| {
+            let mut data = data.to_vec();
+            data.resize(data.len().max(MINI_CUTOFF), 0);
+            (*name, data)
+        })
+        .collect();
+    let entries: Vec<(&str, &[u8])> = padded.iter().map(|(n, d)| (*n, d.as_slice())).collect();
+    compound(&entries)
+}
+
+/// One entry of the directory being built.
+struct Node<'a> {
+    name: &'a str,
+    /// 5 for the root, 1 for a storage, 2 for a stream.
+    kind: u8,
+    data: &'a [u8],
+    children: Vec<u32>,
+    /// The first sector, or mini sector, of a stream.
+    start: u32,
+}
+
+/// A compound file holding `entries`, each a path - storages named before
+/// the stream, `/` between - and the bytes of the stream. Streams shorter
+/// than 4096 bytes go in the mini stream, as the format asks.
+#[must_use]
+pub fn compound(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut nodes = nodes_of(entries);
+    let (mini, mini_fat) = mini_stream(&mut nodes);
+
+    // The regular sectors: long streams, then the mini stream, then the
+    // mini table; each a chain of its own.
     let mut data = Vec::new();
-    let mut placed: Vec<(&str, usize, usize)> = Vec::with_capacity(named.len());
-    for (name, stream) in named {
+    let mut chains: Vec<(usize, usize)> = Vec::new();
+    let mut place = |bytes: &[u8], data: &mut Vec<u8>| {
         let start = data.len() / SECTOR;
-        let declared = stream.len().max(MINI_CUTOFF);
-        data.extend_from_slice(stream);
-        data.resize(data.len() + declared - stream.len(), 0);
-        let padding = (SECTOR - data.len() % SECTOR) % SECTOR;
-        data.resize(data.len() + padding, 0);
-        placed.push((name, start, declared));
+        data.extend_from_slice(bytes);
+        data.resize(data.len().div_ceil(SECTOR) * SECTOR, 0);
+        chains.push((start, bytes.len().div_ceil(SECTOR)));
+        start
+    };
+    for node in nodes
+        .iter_mut()
+        .filter(|n| n.kind == 2 && n.data.len() >= MINI_CUTOFF)
+    {
+        node.start = u32::try_from(place(node.data, &mut data)).unwrap_or(END_OF_CHAIN);
     }
+    let mini_len = mini.len();
+    if !mini.is_empty() {
+        nodes[0].start = u32::try_from(place(&mini, &mut data)).unwrap_or(END_OF_CHAIN);
+    }
+    let mini_fat_bytes: Vec<u8> = mini_fat.iter().flat_map(|e| e.to_le_bytes()).collect();
+    let mini_fat_at = (!mini_fat.is_empty()).then(|| place(&mini_fat_bytes, &mut data));
+    let mini_fat_sectors = mini_fat_bytes.len().div_ceil(SECTOR);
+
     let data_sectors = data.len() / SECTOR;
-    // Four 128-byte entries to a directory sector: the root, then the streams.
-    let directory_sectors = (placed.len() + 1).div_ceil(SECTOR / 128);
+    // Four 128-byte entries to a directory sector.
+    let directory_sectors = nodes.len().div_ceil(SECTOR / 128);
 
     // The table has to describe itself, and past 109 sectors of it (about
     // 7 MB of streams) the header cannot list them all and list sectors
@@ -71,8 +117,6 @@ pub fn streams(named: &[(&str, &[u8])]) -> Vec<u8> {
     let first_fat_sector = directory_sector + directory_sectors;
     let first_difat_sector = first_fat_sector + fat_sectors;
 
-    // The allocation table: each stream's chain, then the directory's, then
-    // the sectors the table itself sits in.
     let mut fat = vec![FREE; fat_sectors * (SECTOR / 4)];
     let mut chain = |from: usize, count: usize| {
         for (i, entry) in fat.iter_mut().enumerate().skip(from).take(count) {
@@ -83,8 +127,8 @@ pub fn streams(named: &[(&str, &[u8])]) -> Vec<u8> {
             };
         }
     };
-    for &(_, start, declared) in &placed {
-        chain(start, declared.div_ceil(SECTOR));
+    for &(start, count) in &chains {
+        chain(start, count);
     }
     chain(directory_sector, directory_sectors);
     for i in 0..fat_sectors {
@@ -101,9 +145,10 @@ pub fn streams(named: &[(&str, &[u8])]) -> Vec<u8> {
         first_fat_sector,
         directory_sector,
         (difat_sectors, first_difat_sector),
+        mini_fat_at.map(|at| (at, mini_fat_sectors)),
     ));
     out.extend_from_slice(&data);
-    out.extend_from_slice(&directory(&placed, directory_sectors));
+    out.extend_from_slice(&directory(&nodes, mini_len, directory_sectors));
     for entry in fat {
         out.extend_from_slice(&entry.to_le_bytes());
     }
@@ -131,12 +176,86 @@ pub fn streams(named: &[(&str, &[u8])]) -> Vec<u8> {
     out
 }
 
+/// The directory tree of `entries`: the root, then each storage and stream
+/// in the order its path first names it.
+fn nodes_of<'a>(entries: &[(&'a str, &'a [u8])]) -> Vec<Node<'a>> {
+    let mut nodes = vec![Node {
+        name: "Root Entry",
+        kind: 5,
+        data: &[],
+        children: Vec::new(),
+        start: END_OF_CHAIN,
+    }];
+    for (path, data) in entries {
+        let mut parent = 0usize;
+        let parts: Vec<&str> = path.split('/').collect();
+        for (i, part) in parts.iter().enumerate() {
+            let last = i + 1 == parts.len();
+            let found = nodes[parent]
+                .children
+                .iter()
+                .map(|&c| c as usize)
+                .find(|&c| nodes[c].name == *part);
+            parent = match found {
+                Some(c) if !last => c,
+                _ => {
+                    let id = nodes.len();
+                    nodes.push(Node {
+                        name: part,
+                        kind: if last { 2 } else { 1 },
+                        data: if last { data } else { &[] },
+                        children: Vec::new(),
+                        start: END_OF_CHAIN,
+                    });
+                    nodes[parent]
+                        .children
+                        .push(u32::try_from(id).unwrap_or(FREE));
+                    id
+                }
+            };
+        }
+    }
+
+    nodes
+}
+
+/// Moves the short streams into the mini stream: their bytes in 64-byte
+/// sectors, and the mini table chaining them.
+fn mini_stream(nodes: &mut [Node<'_>]) -> (Vec<u8>, Vec<u32>) {
+    // The mini stream: short streams in 64-byte sectors, chained in the mini
+    // table; the stream itself is the root entry's.
+    let mut mini = Vec::new();
+    let mut mini_fat: Vec<u32> = Vec::new();
+    for node in nodes
+        .iter_mut()
+        .filter(|n| n.kind == 2 && n.data.len() < MINI_CUTOFF)
+    {
+        if node.data.is_empty() {
+            continue;
+        }
+        let first = mini.len() / MINI_SECTOR;
+        let count = node.data.len().div_ceil(MINI_SECTOR);
+        node.start = u32::try_from(first).unwrap_or(END_OF_CHAIN);
+        mini.extend_from_slice(node.data);
+        mini.resize((first + count) * MINI_SECTOR, 0);
+        for i in first..first + count {
+            mini_fat.push(if i + 1 == first + count {
+                END_OF_CHAIN
+            } else {
+                u32::try_from(i + 1).unwrap_or(END_OF_CHAIN)
+            });
+        }
+    }
+    (mini, mini_fat)
+}
+
 /// The 512-byte header, including the list of table sectors.
 fn header(
     fat_sectors: usize,
     first_fat_sector: usize,
     directory_sector: usize,
     (difat_sectors, first_difat_sector): (usize, usize),
+    mini_fat: Option<(usize, usize)>,
 ) -> [u8; SECTOR] {
     let mut head = [0u8; SECTOR];
     head[..8].copy_from_slice(&SIGNATURE);
@@ -152,9 +271,16 @@ fn header(
     let directory = u32::try_from(directory_sector).unwrap_or(0);
     head[0x30..0x34].copy_from_slice(&directory.to_le_bytes());
     head[0x38..0x3C].copy_from_slice(&u32::try_from(MINI_CUTOFF).unwrap_or(4096).to_le_bytes());
-    // No mini stream; the list sectors, if the table outgrew the header.
-    head[0x3C..0x40].copy_from_slice(&END_OF_CHAIN.to_le_bytes());
-    head[0x40..0x44].copy_from_slice(&0u32.to_le_bytes());
+    // The mini table, if any; the list sectors, if the table outgrew the
+    // header.
+    let (mini_start, mini_count) = mini_fat.map_or((END_OF_CHAIN, 0), |(at, n)| {
+        (
+            u32::try_from(at).unwrap_or(END_OF_CHAIN),
+            u32::try_from(n).unwrap_or(0),
+        )
+    });
+    head[0x3C..0x40].copy_from_slice(&mini_start.to_le_bytes());
+    head[0x40..0x44].copy_from_slice(&mini_count.to_le_bytes());
     let first_difat = if difat_sectors == 0 {
         END_OF_CHAIN
     } else {
@@ -175,46 +301,56 @@ fn header(
     head
 }
 
-/// The directory: the root entry, then one entry per stream.
+/// The directory, an entry per node in order.
 ///
-/// The streams are the root's children, kept as a red-black tree ordered the
+/// The children of each storage are kept as a red-black tree ordered the
 /// way the format compares names: shorter first, then by upper case. Readers
 /// walk that tree to find a stream by name, so a plain chain of siblings is
 /// not enough once there is more than one.
-fn directory(placed: &[(&str, usize, usize)], sectors: usize) -> Vec<u8> {
+fn directory(nodes: &[Node<'_>], mini_len: usize, sectors: usize) -> Vec<u8> {
     let mut out = vec![0u8; sectors * SECTOR];
-    let mut order: Vec<usize> = (0..placed.len()).collect();
-    order.sort_by_key(|&i| {
-        let upper: Vec<u16> = placed[i].0.to_uppercase().encode_utf16().collect();
-        (upper.len(), upper)
-    });
-    let mut links = vec![(FREE, FREE, true); placed.len()];
-    let depth = usize::BITS - placed.len().leading_zeros();
-    let perfect = (placed.len() + 1).is_power_of_two();
-    let root = tree(&order, 1, depth, perfect, &mut links);
-    write_entry(
-        &mut out[..128],
-        "Root Entry",
-        5,
-        END_OF_CHAIN,
-        0,
-        root,
-        (FREE, FREE, true),
-    );
-    for (i, &(name, start, size)) in placed.iter().enumerate() {
-        let at = (i + 1) * 128;
-        let start = u32::try_from(start).unwrap_or(END_OF_CHAIN);
-        write_entry(&mut out[at..at + 128], name, 2, start, size, FREE, links[i]);
+    let mut links = vec![(FREE, FREE, true); nodes.len()];
+    let mut roots = vec![FREE; nodes.len()];
+    for (id, node) in nodes.iter().enumerate() {
+        let mut order = node.children.clone();
+        order.sort_by_key(|&c| {
+            let upper: Vec<u16> = nodes[c as usize]
+                .name
+                .to_uppercase()
+                .encode_utf16()
+                .collect();
+            (upper.len(), upper)
+        });
+        let depth = usize::BITS - order.len().leading_zeros();
+        let perfect = (order.len() + 1).is_power_of_two();
+        roots[id] = tree(&order, 1, depth, perfect, &mut links);
+    }
+    for (id, node) in nodes.iter().enumerate() {
+        let size = match node.kind {
+            5 => mini_len,
+            2 => node.data.len(),
+            _ => 0,
+        };
+        let start = if node.kind == 1 { 0 } else { node.start };
+        write_entry(
+            &mut out[id * 128..id * 128 + 128],
+            node.name,
+            node.kind,
+            start,
+            size,
+            roots[id],
+            links[id],
+        );
     }
     out
 }
 
-/// Builds a balanced tree over `order` (entries sorted by name) and returns
-/// the directory id of its root. Every node is black except those on the
-/// last level of a tree that is not full: that keeps every path from the
-/// root through the same number of black nodes, which is the rule.
+/// Builds a balanced tree over `order` (ids sorted by name) and returns the
+/// id of its root. Every node is black except those on the last level of a
+/// tree that is not full: that keeps every path from the root through the
+/// same number of black nodes, which is the rule.
 fn tree(
-    order: &[usize],
+    order: &[u32],
     level: u32,
     depth: u32,
     perfect: bool,
@@ -227,9 +363,8 @@ fn tree(
     let left = tree(&order[..middle], level + 1, depth, perfect, links);
     let right = tree(&order[middle + 1..], level + 1, depth, perfect, links);
     let black = perfect || level < depth;
-    links[order[middle]] = (left, right, black);
-    // Directory ids count the root as 0.
-    u32::try_from(order[middle] + 1).unwrap_or(FREE)
+    links[order[middle] as usize] = (left, right, black);
+    order[middle]
 }
 
 /// One 128-byte directory entry; `siblings` is left, right and whether the
@@ -261,7 +396,7 @@ fn write_entry(
 
 #[cfg(test)]
 mod tests {
-    use super::streams;
+    use super::{compound, streams};
     use crate::reader::ole::Ole;
 
     /// A stream too big for the header to list every table sector: past about
@@ -305,5 +440,33 @@ mod tests {
         let ole = Ole::new(&file).expect("the container opens");
         let back = ole.stream("Workbook").expect("the stream is there");
         assert_eq!(&back[..stream.len()], stream.as_slice());
+    }
+
+    /// Storages and short streams, as an encrypted workbook needs them: the
+    /// short ones in the mini stream, each found by name at its own size.
+    #[test]
+    fn storages_and_short_streams_read_back_at_their_size() {
+        let long = b"package".repeat(2000);
+        let entries: [(&str, &[u8]); 4] = [
+            ("EncryptionInfo", b"short info"),
+            ("EncryptedPackage", &long),
+            ("\u{6}DataSpaces/Version", b"version"),
+            (
+                "\u{6}DataSpaces/TransformInfo/StrongEncryptionTransform/\u{6}Primary",
+                b"primary",
+            ),
+        ];
+        let file = compound(&entries);
+        let ole = Ole::new(&file).expect("the container opens");
+        assert_eq!(
+            ole.stream("EncryptionInfo").as_deref(),
+            Some(&b"short info"[..])
+        );
+        assert_eq!(
+            ole.stream("EncryptedPackage").as_deref(),
+            Some(long.as_slice())
+        );
+        assert_eq!(ole.stream("Version").as_deref(), Some(&b"version"[..]));
+        assert_eq!(ole.stream("\u{6}Primary").as_deref(), Some(&b"primary"[..]));
     }
 }

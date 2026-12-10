@@ -27,6 +27,15 @@ test("a round trip through xlsx", () => {
   assert.strictEqual(reread.get(0, "D1"), null);
 });
 
+test("a workbook saved with a password opens only with it", () => {
+  const book = new Book();
+  book.set(0, "A1", "тайна");
+  const locked = book.toEncryptedXlsx("пароль");
+  assert.throws(() => Book.read(locked));
+  const reread = Book.read(locked, undefined, undefined, undefined, "пароль");
+  assert.strictEqual(reread.get(0, "A1"), "тайна");
+});
+
 test("csv", () => {
   const book = new Book();
   book.set(0, "A1", "a,b");

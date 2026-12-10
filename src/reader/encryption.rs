@@ -73,7 +73,7 @@ pub fn decrypt(bytes: &[u8], password: &str) -> Result<Vec<u8>> {
 
 /// A hash the descriptor may name.
 #[derive(Debug, Clone, Copy)]
-enum Hash {
+pub(crate) enum Hash {
     Sha1,
     Sha256,
     Sha384,
@@ -92,7 +92,7 @@ impl Hash {
     }
 
     /// The hash of the parts one after another.
-    fn of(self, parts: &[&[u8]]) -> Vec<u8> {
+    pub(crate) fn of(self, parts: &[&[u8]]) -> Vec<u8> {
         fn run<D: Digest>(parts: &[&[u8]]) -> Vec<u8> {
             let mut d = D::new();
             for part in parts {
@@ -133,12 +133,12 @@ struct Agile {
 }
 
 /// Block keys of MS-OFFCRYPTO 2.3.4.13, one per thing the password unlocks.
-const VERIFIER_INPUT_BLOCK: [u8; 8] = [0xFE, 0xA7, 0xD2, 0x76, 0x3B, 0x4B, 0x9E, 0x79];
-const VERIFIER_HASH_BLOCK: [u8; 8] = [0xD7, 0xAA, 0x0F, 0x6D, 0x30, 0x61, 0x34, 0x4E];
-const KEY_VALUE_BLOCK: [u8; 8] = [0x14, 0x6E, 0x0B, 0xE7, 0xAB, 0xAC, 0xD0, 0xD6];
+pub(crate) const VERIFIER_INPUT_BLOCK: [u8; 8] = [0xFE, 0xA7, 0xD2, 0x76, 0x3B, 0x4B, 0x9E, 0x79];
+pub(crate) const VERIFIER_HASH_BLOCK: [u8; 8] = [0xD7, 0xAA, 0x0F, 0x6D, 0x30, 0x61, 0x34, 0x4E];
+pub(crate) const KEY_VALUE_BLOCK: [u8; 8] = [0x14, 0x6E, 0x0B, 0xE7, 0xAB, 0xAC, 0xD0, 0xD6];
 
 /// The bytes a package is cut into, each encrypted with its own IV.
-const SEGMENT: usize = 4096;
+pub(crate) const SEGMENT: usize = 4096;
 
 impl Agile {
     fn parse(xml: &str) -> Result<Self> {
@@ -274,7 +274,7 @@ impl Agile {
 
 /// A hash cut or padded to `len` bytes, as MS-OFFCRYPTO 2.3.4.12 derives a
 /// key or an IV.
-fn fit(mut bytes: Vec<u8>, len: usize, pad: u8) -> Vec<u8> {
+pub(crate) fn fit(mut bytes: Vec<u8>, len: usize, pad: u8) -> Vec<u8> {
     bytes.resize(len, pad);
     bytes
 }

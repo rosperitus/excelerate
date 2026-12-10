@@ -10,6 +10,12 @@
   as `_xlfn.ANCHORARRAY(A1)`. A formula typed as `XLOOKUP(...)` used to open
   in Excel as `#NAME?`. Text that already has the prefixes is left as it is.
   The parser reads `_xlpm.x` as `x`.
+- A workbook can be saved with a password to open:
+  `writer::encryption::encrypt` encrypts an xlsx, xlsm or xlsb package the
+  way Excel 2010 and later do (agile: AES-256, SHA-512, HMAC over the
+  package), and `toEncryptedXlsx(password)` does it in JS.
+  msoffcrypto-tool decrypts our file back to the same bytes and accepts the
+  HMAC. `writer::ole::compound` writes storages and the mini stream.
 - Encrypted workbooks of two more kinds are read: the standard encryption
   of Excel 2007 (AES in ECB mode) and an xls encrypted with RC4 the way
   Excel 2002 and later do it. `reader::xls::read_xls_from_with_password`

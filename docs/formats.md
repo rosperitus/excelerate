@@ -58,8 +58,22 @@ assert_eq!(book.sheets().len(), 2);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-The standard encryption of Excel 2007 and the RC4 of xls are refused with
-`Error::Encrypted`. Writing never encrypts.
+`writer::encryption::encrypt(package, password)` goes the other way: it
+takes the bytes of an xlsx, xlsm or xlsb and returns them encrypted the way
+Excel 2010 and later save a workbook with a password to open (AES-256,
+key from 100,000 rounds of SHA-512, an HMAC over the package). In JS this
+is `toEncryptedXlsx(password)`. An xls is never written encrypted.
+
+```rust
+use excelerate::model::Spreadsheet;
+use excelerate::writer::{encryption::encrypt, xlsx::write_xlsx_to};
+
+let mut zip = std::io::Cursor::new(Vec::new());
+write_xlsx_to(&Spreadsheet::new(), &mut zip)?;
+let locked = encrypt(zip.get_ref(), "пароль")?;
+assert!(excelerate::reader::encryption::is_encrypted(&locked));
+# Ok::<(), excelerate::Error>(())
+```
 
 ## xlsx - the full-fat one
 

@@ -159,6 +159,7 @@ most of what they do writes.
 | `setIteration({ maxIterations?, tolerance? } or null)` / `iteration()` | Excel's iterative calculation: step cycles instead of `#REF!` |
 | `registerFunction(name, fn)` / `unregisterFunction` / `registeredFunctions()` | functions of your own for names no built-in claims |
 | `toXlsx(onProgress?)` / `toOds()` / `toXls()` | the workbook as bytes |
+| `toEncryptedXlsx(password, onProgress?)` | xlsx that opens only with `password`, encrypted as Excel 2010+ does it |
 | `toHtml(sheet?, fragment?)` / `toCsv(sheet, options?)` | the workbook as text |
 | `free()` | release the wasm memory it holds |
 
