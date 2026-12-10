@@ -68,6 +68,7 @@ pub fn write_xlsx_to_with<W: Write + Seek>(
         super::shape::prepare(super::image::prepare(charts)),
     ));
     let prepared = super::properties::prepare(prepared);
+    let (prepared, mark) = super::metadata::prepare(prepared);
     let book: &Spreadsheet = &prepared;
     let mut zip = zip::ZipWriter::new(sink);
     let opts = zip::write::SimpleFileOptions::default()
@@ -121,6 +122,7 @@ pub fn write_xlsx_to_with<W: Write + Seek>(
                 &strings,
                 &outside,
                 controls.get(i).map_or("", String::as_str),
+                mark,
             ),
         )?;
         // The notes are modelled, so their part is rebuilt rather than
@@ -1199,6 +1201,7 @@ fn worksheet(
     pool: &StringPool<'_>,
     outside: &[&crate::model::Hyperlink],
     controls: &str,
+    mark: Option<u32>,
 ) -> String {
     let mut s = format!(
         concat!(
@@ -1233,7 +1236,7 @@ fn worksheet(
     // changes; xlsx requires both rows and cells in ascending order. A row can
     // carry a height or be hidden without holding any cell: both sequences are
     // sorted, so those are merged in on the way rather than searched for.
-    let arrays = ArrayFormulas::of(&sheet.array_formulas);
+    let arrays = ArrayFormulas::of(&sheet.array_formulas, &sheet.dynamic_arrays, mark);
     let mut bare_rows = sheet.rows.iter().peekable();
     let mut open_row = None;
     for (at, cell) in sheet.iter() {
@@ -2756,11 +2759,20 @@ struct ArrayFormulas<'a> {
     // ponytail: linear scan per formula cell; old books are mostly single-cell
     // arrays, so this stays short. An interval index if blocks run to thousands.
     blocks: Vec<&'a crate::coordinate::Range>,
+    /// The starts that are dynamic arrays, and the `cm` that says so.
+    dynamic: &'a std::collections::BTreeSet<crate::coordinate::CellRef>,
+    mark: Option<u32>,
 }
 
 impl<'a> ArrayFormulas<'a> {
-    fn of(ranges: &'a [crate::coordinate::Range]) -> Self {
+    fn of(
+        ranges: &'a [crate::coordinate::Range],
+        dynamic: &'a std::collections::BTreeSet<crate::coordinate::CellRef>,
+        mark: Option<u32>,
+    ) -> Self {
         Self {
+            dynamic,
+            mark,
             // Reversed, so that of two arrays claiming one start the first
             // wins, as a search in file order would pick it.
             starts: ranges.iter().rev().map(|r| (r.start, r)).collect(),
@@ -2841,7 +2853,11 @@ fn cell_xml(
                 Some(r) => format!(r#"<f t="array" ref="{r}">"#),
                 None => "<f>".to_owned(),
             };
-            format!("<c{attrs}{t}>{f}{}</f>{value}</c>", escape(formula))
+            let cm = match arrays.mark {
+                Some(cm) if arrays.dynamic.contains(&at) => format!(r#" cm="{cm}""#),
+                _ => String::new(),
+            };
+            format!("<c{attrs}{t}{cm}>{f}{}</f>{value}</c>", escape(formula))
         }
     }
 }
@@ -2958,7 +2974,7 @@ mod tests {
         });
         let empty = crate::model::Spreadsheet::empty();
         let pool = super::collect_shared_strings(&empty);
-        let xml = worksheet(&sheet, &pool, &[], "");
+        let xml = worksheet(&sheet, &pool, &[], "", None);
         assert!(
             xml.contains(r#"<tableParts count="1"><tablePart r:id="rId1"/></tableParts>"#),
             "{xml}"
@@ -3001,7 +3017,7 @@ mod tests {
         sheet.set_row_hidden(row(9), true);
         let empty = crate::model::Spreadsheet::empty();
         let pool = super::collect_shared_strings(&empty);
-        let xml = worksheet(&sheet, &pool, &[], "");
+        let xml = worksheet(&sheet, &pool, &[], "", None);
         let rows: Vec<&str> = xml
             .split("<row r=\"")
             .skip(1)
@@ -3029,7 +3045,7 @@ mod tests {
         let empty = crate::model::Spreadsheet::empty();
         let pool = super::collect_shared_strings(&empty);
         let started = std::time::Instant::now();
-        let xml = worksheet(&sheet, &pool, &[], "");
+        let xml = worksheet(&sheet, &pool, &[], "", None);
         assert!(
             started.elapsed() < std::time::Duration::from_secs(2),
             "took {:?}",
@@ -3070,7 +3086,7 @@ mod tests {
         let empty = crate::model::Spreadsheet::empty();
         let pool = super::collect_shared_strings(&empty);
         let started = std::time::Instant::now();
-        let xml = worksheet(&sheet, &pool, &[], "");
+        let xml = worksheet(&sheet, &pool, &[], "", None);
         assert!(
             started.elapsed() < std::time::Duration::from_secs(2),
             "took {:?}",
@@ -3295,7 +3311,7 @@ mod tests {
         let sheet = crowded_sheet();
         let empty = crate::model::Spreadsheet::empty();
         let pool = super::collect_shared_strings(&empty);
-        let xml = worksheet(&sheet, &pool, &[], "");
+        let xml = worksheet(&sheet, &pool, &[], "", None);
         let written = children_of(&xml, "worksheet");
         assert!(
             written.len() >= 18,

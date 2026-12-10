@@ -7,6 +7,7 @@ mod control;
 pub mod csv;
 pub mod html;
 mod image;
+mod metadata;
 pub mod ods;
 pub(crate) mod ole;
 mod pivot;

@@ -112,10 +112,7 @@ pub fn read_xlsx_from_with<R: Read + Seek>(
     let base = workbook_path.rsplit_once('/').map_or("", |(dir, _)| dir);
 
     let rels = read_relationships(&mut zip, &rels_path_for(&workbook_path))?;
-    let shared = match rels.values().find(|r| r.kind.ends_with("/sharedStrings")) {
-        Some(r) => read_shared_strings(&mut zip, &resolve(base, &r.target))?,
-        None => Vec::new(),
-    };
+    let shared = read_string_pool(&mut zip, &rels, base)?;
 
     let mut book = Spreadsheet::empty();
     book.template = matches!(types.get(&workbook_path), Some(t) if t.contains(".template."));
@@ -145,6 +142,7 @@ pub fn read_xlsx_from_with<R: Read + Seek>(
     // Read before the sheets: a report's page filters name their items by
     // index into these.
     let caches = read_pivot_caches(&mut zip, &header.pivot_caches, &rels, base);
+    let marks = read_dynamic_array_marks(&mut zip, &rels, base);
     let sheet_count = header.sheets.len();
     for (done, (name, rel_id, visibility)) in header.sheets.into_iter().enumerate() {
         options.report(Stage::Reading, done, Some(sheet_count), &name);
@@ -161,7 +159,7 @@ pub fn read_xlsx_from_with<R: Read + Seek>(
             styles: &book.styles,
             epoch: book.epoch,
         });
-        let mut sheet = read_sheet(&mut zip, &path, &name, &shared, &links, stream)?;
+        let mut sheet = read_sheet(&mut zip, &path, &name, &shared, &marks, &links, stream)?;
         sheet.shrink_to_fit();
         sheet.visibility = visibility;
         let sheet_base = path.rsplit_once('/').map_or("", |(dir, _)| dir);
@@ -2202,12 +2200,13 @@ fn read_sheet<R: Read + Seek>(
     path: &str,
     name: &str,
     shared: &[CellValue],
+    marks: &[u32],
     links: &HashMap<String, Relationship>,
     stream: Option<RowStream<'_>>,
 ) -> Result<Worksheet> {
     let part = super::zipxml::open_part(zip, path).map_err(Error::Xlsx)?;
     let sheet = Worksheet::new(name)?;
-    let mut state = SheetReader::new(sheet, path, shared, links, stream);
+    let mut state = SheetReader::new(sheet, path, shared, marks, links, stream);
 
     // The part is parsed as it is inflated rather than read into memory
     // first. The one stretch kept as text is the sheet's own `<extLst>`, which
@@ -2360,11 +2359,15 @@ struct SheetReader<'a> {
     sheet: Worksheet,
     sheet_dir: &'a str,
     shared: &'a [CellValue],
+    /// The `cm` values that mark a dynamic array (`dynamic_array_marks`).
+    marks: &'a [u32],
     links: &'a HashMap<String, Relationship>,
 
     /// The cell being read, and what has been gathered for it so far.
     at: Option<CellRef>,
     kind: CellKind,
+    /// The cell's `cm`, an index into the workbook's cell metadata.
+    cell_mark: Option<u32>,
     style: StyleId,
     value: String,
     formula: String,
@@ -2426,6 +2429,7 @@ impl<'a> SheetReader<'a> {
         sheet: Worksheet,
         path: &'a str,
         shared: &'a [CellValue],
+        marks: &'a [u32],
         links: &'a HashMap<String, Relationship>,
         stream: Option<RowStream<'a>>,
     ) -> Self {
@@ -2433,9 +2437,11 @@ impl<'a> SheetReader<'a> {
             sheet,
             sheet_dir: path.rsplit_once('/').map_or("", |(dir, _)| dir),
             shared,
+            marks,
             links,
             at: None,
             kind: CellKind::Number,
+            cell_mark: None,
             style: StyleId::default(),
             value: String::new(),
             formula: String::new(),
@@ -2524,6 +2530,7 @@ impl SheetReader<'_> {
             "c" => {
                 self.at = None;
                 self.kind = CellKind::Number;
+                self.cell_mark = None;
                 self.style = StyleId::default();
                 self.value.clear();
                 self.formula.clear();
@@ -2537,6 +2544,7 @@ impl SheetReader<'_> {
                     match attr.key.local_name().as_ref() {
                         "r" => self.at = CellRef::parse(&v).ok(),
                         "t" => self.kind = CellKind::from_attr(&v),
+                        "cm" => self.cell_mark = v.parse().ok(),
                         "s" => {
                             self.style = v.parse().map(StyleId::from_index).unwrap_or_default();
                         }
@@ -2589,6 +2597,11 @@ impl SheetReader<'_> {
                     && let Some(r) = attr(e, "ref").and_then(|r| Range::parse(&r).ok())
                 {
                     self.sheet.array_formulas.push(r);
+                    if self.cell_mark.is_some_and(|cm| self.marks.contains(&cm))
+                        && let Some(at) = self.at
+                    {
+                        self.sheet.dynamic_arrays.insert(at);
+                    }
                 }
             }
             _ => return false,
@@ -3451,6 +3464,102 @@ fn read_external_link<R: Read + Seek>(
         path: path_of_book,
         sheets,
     })
+}
+
+/// The shared strings the workbook's relationships point at; none if they
+/// point at no pool.
+fn read_string_pool<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    rels: &HashMap<String, Relationship>,
+    base: &str,
+) -> Result<Vec<CellValue>> {
+    match rels.values().find(|r| r.kind.ends_with("/sharedStrings")) {
+        Some(r) => read_shared_strings(zip, &resolve(base, &r.target)),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// [`dynamic_array_marks`] of the workbook's cell metadata part, if it has one.
+///
+/// The part itself stays in `parts` and goes back as it came.
+fn read_dynamic_array_marks<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    rels: &HashMap<String, Relationship>,
+    base: &str,
+) -> Vec<u32> {
+    rels.values()
+        .find(|r| r.kind.ends_with("/sheetMetadata"))
+        .and_then(|r| read_part(zip, &resolve(base, &r.target)).ok())
+        .map(|xml| dynamic_array_marks(&xml))
+        .unwrap_or_default()
+}
+
+/// The `cm` values of `xl/metadata.xml` that mark a dynamic array.
+///
+/// `cm` on a cell is a 1-based index into `<cellMetadata>`; each block there
+/// holds `<rc t v>`, where `t` is a 1-based index into `<metadataTypes>` and
+/// `v` a 0-based index into the `<futureMetadata>` of that type's name. A
+/// dynamic array is the type `XLDAPR` whose future block says `fDynamic="1"`.
+/// Excel writes nothing else into the part today, but the indirection is the
+/// format's, so it is followed rather than assumed.
+pub(crate) fn dynamic_array_marks(xml: &str) -> Vec<u32> {
+    #[derive(PartialEq)]
+    enum In {
+        Other,
+        Future,
+        Cells,
+    }
+    let mut reader = Reader::from_str(xml);
+    let mut types: Vec<String> = Vec::new();
+    // Each `XLDAPR` future block, in order: whether it is dynamic.
+    let mut future: Vec<bool> = Vec::new();
+    let mut cells: Vec<Vec<(usize, usize)>> = Vec::new();
+    let mut section = In::Other;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e) | Event::Empty(e)) => match e.local_name().as_ref() {
+                "metadataType" => types.push(attr(&e, "name").unwrap_or_default()),
+                "futureMetadata" if attr(&e, "name").as_deref() == Some("XLDAPR") => {
+                    section = In::Future;
+                }
+                "cellMetadata" => section = In::Cells,
+                "bk" if section == In::Future => future.push(false),
+                "bk" if section == In::Cells => cells.push(Vec::new()),
+                "dynamicArrayProperties" if section == In::Future => {
+                    if let Some(last) = future.last_mut() {
+                        *last = attr(&e, "fDynamic").as_deref() == Some("1");
+                    }
+                }
+                "rc" if section == In::Cells => {
+                    let number = |name| attr(&e, name).and_then(|v| v.parse::<usize>().ok());
+                    if let (Some(t), Some(v), Some(block)) =
+                        (number("t"), number("v"), cells.last_mut())
+                    {
+                        block.push((t, v));
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::End(e))
+                if matches!(e.local_name().as_ref(), "futureMetadata" | "cellMetadata") =>
+            {
+                section = In::Other;
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    let dynamic = |&(t, v): &(usize, usize)| {
+        t.checked_sub(1)
+            .and_then(|t| types.get(t))
+            .is_some_and(|n| n == "XLDAPR")
+            && future.get(v).copied().unwrap_or(false)
+    };
+    (1..)
+        .zip(&cells)
+        .filter(|(_, block)| block.iter().any(dynamic))
+        .map(|(cm, _)| cm)
+        .collect()
 }
 
 /// One cached value, by the type tag the cache writes on it.

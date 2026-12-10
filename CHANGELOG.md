@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Added
+
+- Dynamic arrays (Excel 365) survive a rewrite: `Worksheet::dynamic_arrays`
+  names the array formulas that spill, read from `cm` on the cell and the
+  `XLDAPR` entry of `xl/metadata.xml`, and written back the same way, with
+  the part added when the book had none. Before, the mark was dropped and
+  Excel opened the formulas as Ctrl+Shift+Enter arrays in braces.
+
+### Fixed
+
+- Removing the row or column that holds an array formula's top-left cell
+  removes the array; its area used to stay behind with no formula in it.
+
 ### Changed
 
 - `CellValue`, `formula::value::Value`, `ControlKind`, `SeriesLayout`,

@@ -1717,6 +1717,13 @@ pub struct Worksheet {
     /// range, the cell in its own row or column: Excel calls this implicit
     /// intersection.
     pub array_formulas: Vec<Range>,
+    /// The top-left cells of those areas whose formula is a dynamic array
+    /// (Excel 365): its answer spills over as many cells as it has, rather
+    /// than filling an area the user selected. Excel marks them in the file
+    /// with `cm` on the cell, pointing at a `XLDAPR` entry of
+    /// `xl/metadata.xml`; without the mark it opens the formula as a
+    /// Ctrl+Shift+Enter one and shows it in braces.
+    pub dynamic_arrays: std::collections::BTreeSet<CellRef>,
     /// Column runs, in the order the file lists them.
     pub columns: Vec<ColumnRun>,
     /// Per-row properties, for rows that have any.
