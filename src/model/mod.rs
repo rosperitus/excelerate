@@ -1846,8 +1846,49 @@ impl Worksheet {
     ///
     /// For a literal address, [`at!`](crate::at) checks it while compiling:
     /// `sheet.set(at!("A1"), 123)`.
+    ///
+    /// A value written into the spill of a dynamic array takes the spill
+    /// away, as typing there does in Excel: the array's other cells empty and
+    /// its formula shows `#SPILL!` when next computed. A value written over
+    /// the formula itself takes the array away.
     pub fn set(&mut self, at: CellRef, value: impl Into<CellValue>) {
-        self.entry(at).value = value.into();
+        let value = value.into();
+        self.break_spill(at, &value);
+        self.entry(at).value = value;
+    }
+
+    /// What writing `value` at `at` does to a dynamic array there; see
+    /// [`Worksheet::set`].
+    fn break_spill(&mut self, at: CellRef, value: &CellValue) {
+        if self.dynamic_arrays.is_empty() {
+            return;
+        }
+        let Some(position) = self
+            .array_formulas
+            .iter()
+            .position(|a| a.contains(at) && self.dynamic_arrays.contains(&a.start))
+        else {
+            return;
+        };
+        let area = self.array_formulas[position];
+        if at == area.start {
+            // A new formula is a new dynamic array, sized when computed.
+            if matches!(value, CellValue::Formula { .. }) {
+                return;
+            }
+            self.array_formulas.remove(position);
+            self.dynamic_arrays.remove(&at);
+        } else if value.is_empty() {
+            // Clearing a cell of the spill clears nothing: it is the spill.
+            return;
+        } else {
+            self.array_formulas[position] = Range::new(area.start, area.start);
+        }
+        for cell in area.cells().skip(1) {
+            if cell != at && self.get(cell).is_some() {
+                self.entry(cell).value = CellValue::Empty;
+            }
+        }
     }
 
     /// The same by row and column counted from one, as Excel shows them:
@@ -1889,8 +1930,10 @@ impl Worksheet {
     /// # Ok::<(), excelerate::Error>(())
     /// ```
     pub fn set_styled(&mut self, at: CellRef, value: impl Into<CellValue>, style: StyleId) {
+        let value = value.into();
+        self.break_spill(at, &value);
         let cell = self.entry(at);
-        cell.value = value.into();
+        cell.value = value;
         cell.style = style;
     }
 

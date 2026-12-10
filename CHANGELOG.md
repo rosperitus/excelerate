@@ -28,6 +28,11 @@
   keeps these errors in `xl/richData`, and a cell that says `#SPILL!` makes it
   repair the sheet. The reader follows the cell's `vm` there and reads such a
   cell as `#SPILL!` or `#CALC!` rather than the `#VALUE!` it says.
+- A value written into a dynamic array's spill with `Worksheet::set`,
+  `set_styled` or `set_row` (and `set` in JS) takes the spill away, as typing
+  there does in Excel: the other cells of the spill empty and the formula
+  shows `#SPILL!` when next computed. A value over the formula itself removes
+  the array; writing an empty value into the spill changes nothing.
 - `A1#` in a formula: the spill of the dynamic array at A1, the call
   `_xlfn.ANCHORARRAY(A1)` Excel stores for it.
 - `@` in a formula: `@A1:A9` is implicit intersection, the call

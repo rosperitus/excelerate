@@ -179,8 +179,10 @@ fn a_spill_grows_to_the_size_of_the_answer() {
 #[test]
 fn a_spill_that_shrinks_leaves_its_old_cells_empty() {
     let mut book = spilling("SEQUENCE(2)", "A1", "A1:A5");
+    // What the spill left in its cells last time.
     for row in 2..=5 {
-        book.sheet_mut(0).unwrap().set_at(row, 1, 99.0).unwrap();
+        let cell = CellRef::from_row_col(row, 1).unwrap();
+        book.sheet_mut(0).unwrap().entry(cell).value = CellValue::Number(99.0);
     }
     recalc(&mut book);
     assert_eq!(area(&book), "A1:A2");
@@ -366,4 +368,47 @@ fn a_blocked_spill_goes_out_without_a_value_and_comes_back_as_spill() {
     let cell = &cell[..cell.find("</c>").unwrap()];
     assert!(!cell.contains("<v>") && !cell.contains("t=\"e\""), "{cell}");
     assert!(cell.contains(r#"ref="N2""#), "{cell}");
+}
+
+#[test]
+fn a_value_typed_into_a_spill_blocks_it() {
+    let mut book = spilling("SEQUENCE(4)", "A1", "A1");
+    recalc(&mut book);
+    assert_eq!(area(&book), "A1:A4");
+
+    // As in Excel: the spill goes, the typed value stays, #SPILL! on F9.
+    book.sheet_mut(0).unwrap().set(at!("A3"), "моё");
+    assert_eq!(area(&book), "A1:A1");
+    assert_eq!(shown(&book, "A2"), "");
+    assert_eq!(shown(&book, "A4"), "");
+    recalc(&mut book);
+    assert_eq!(shown(&book, "A1"), "#SPILL!");
+    assert_eq!(shown(&book, "A3"), "моё");
+
+    // Taken away again, it spills again.
+    book.sheet_mut(0).unwrap().set(at!("A3"), CellValue::Empty);
+    recalc(&mut book);
+    assert_eq!(area(&book), "A1:A4");
+    assert_eq!(shown(&book, "A3"), "3");
+}
+
+#[test]
+fn clearing_a_spill_cell_or_writing_over_the_formula() {
+    let mut book = spilling("SEQUENCE(3)", "A1", "A1");
+    recalc(&mut book);
+    // A spill cell cleared is still the spill.
+    book.sheet_mut(0).unwrap().set(at!("A2"), CellValue::Empty);
+    assert_eq!(area(&book), "A1:A3");
+    // A new formula over the old one stays a dynamic array.
+    book.sheet_mut(0)
+        .unwrap()
+        .set(at!("A1"), CellValue::formula("SEQUENCE(2)"));
+    recalc(&mut book);
+    assert_eq!(area(&book), "A1:A2");
+    assert_eq!(shown(&book, "A3"), "");
+    // A value over the formula takes the array and its spill away.
+    book.sheet_mut(0).unwrap().set(at!("A1"), 7.0);
+    let sheet = &book.sheets()[0];
+    assert!(sheet.array_formulas.is_empty() && sheet.dynamic_arrays.is_empty());
+    assert_eq!(shown(&book, "A2"), "");
 }
