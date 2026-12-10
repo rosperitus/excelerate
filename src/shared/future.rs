@@ -4,8 +4,11 @@
 //! function added after 2007 under a prefix, `_xlfn.` (and `_xlfn._xlws.` for
 //! `FILTER` and `SORT`), the parameters of `LET` and `LAMBDA` under `_xlpm.`,
 //! `@x` as `_xlfn.SINGLE(x)` and `A1#` as `_xlfn.ANCHORARRAY(A1)`. A file
-//! without them opens with `#NAME?` in every such cell. The reader drops the
-//! prefixes, so formulas read from a file go back out the way they came.
+//! without them opens with `#NAME?` in every such cell.
+//!
+//! [`for_display`] goes the other way, so that a formula read from a file
+//! reads as Excel's formula bar shows it, and [`for_file`] gives the file's
+//! text back character for character.
 
 use std::borrow::Cow;
 
@@ -21,6 +24,71 @@ pub(crate) fn for_file(formula: &str) -> Cow<'_, str> {
         Cow::Borrowed(formula)
     } else {
         Cow::Owned(out)
+    }
+}
+
+/// The text of `formula` as Excel's formula bar shows it: no `_xlfn.`,
+/// `_xlws.` or `_xlpm.`, `@x` for `_xlfn.SINGLE(x)` and `A1#` for
+/// `_xlfn.ANCHORARRAY(A1)`.
+///
+/// Only where [`for_file`] puts all of it back: a prefix on a function this
+/// crate does not know, or a `SINGLE` around something `@` cannot be written
+/// before, would be lost on the next write, so such a formula keeps the text
+/// it was stored with.
+pub(crate) fn for_display(formula: &str) -> Cow<'_, str> {
+    if !formula
+        .as_bytes()
+        .windows(3)
+        .any(|w| w.eq_ignore_ascii_case(b"_xl"))
+    {
+        return Cow::Borrowed(formula);
+    }
+    let tokens = tokens(formula);
+    let mut out = String::with_capacity(formula.len());
+    display(&tokens, &mut out);
+    if out != formula && for_file(&out) == formula {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(formula)
+    }
+}
+
+/// [`for_display`] over tokens, without the check.
+fn display(tokens: &[Token<'_>], out: &mut String) {
+    let mut i = 0;
+    while i < tokens.len() {
+        let t = tokens[i];
+        let call = tokens.get(i + 1).map(|t| t.kind) == Some(Kind::Other('('));
+        if t.kind == Kind::Word && call && is_xl(t.text) {
+            let mut name = t.text;
+            for prefix in ["_xlfn.", "_xlws."] {
+                if name.len() > prefix.len() && name[..prefix.len()].eq_ignore_ascii_case(prefix) {
+                    name = &name[prefix.len()..];
+                }
+            }
+            let close = closing(tokens, i + 1);
+            let inner = &tokens[i + 2..close.min(tokens.len())];
+            if name.eq_ignore_ascii_case("SINGLE") {
+                out.push('@');
+                display(inner, out);
+            } else if name.eq_ignore_ascii_case("ANCHORARRAY") {
+                display(inner, out);
+                out.push('#');
+            } else {
+                out.push_str(name);
+                out.push('(');
+                display(inner, out);
+                if close < tokens.len() {
+                    out.push(')');
+                }
+            }
+            i = close + 1;
+            continue;
+        }
+        let parameter =
+            t.kind == Kind::Word && t.text.len() > 6 && t.text[..6].eq_ignore_ascii_case("_xlpm.");
+        out.push_str(if parameter { &t.text[6..] } else { t.text });
+        i += 1;
     }
 }
 
@@ -264,7 +332,35 @@ fn emit(tokens: &[Token<'_>], scope: &[&str], out: &mut String) {
 
 #[cfg(test)]
 mod tests {
-    use super::for_file;
+    use super::{for_display, for_file};
+
+    #[test]
+    fn a_stored_formula_reads_as_excel_shows_it() {
+        for (stored, shown) in [
+            (
+                "_xlfn._xlws.FILTER(A2:A8,_xlfn.SINGLE(C2:C8)=1)",
+                "FILTER(A2:A8,@C2:C8=1)",
+            ),
+            ("_xlfn.LET(_xlpm.x,2,_xlpm.x+1)", "LET(x,2,x+1)"),
+            (
+                "SUM(_xlfn.ANCHORARRAY('My sheet'!B2))",
+                "SUM('My sheet'!B2#)",
+            ),
+            ("_xlfn.UNIQUE(B2:B8)", "UNIQUE(B2:B8)"),
+            // Left as stored: no prefix, or one the writer could not restore.
+            ("SUM(A1)", "SUM(A1)"),
+            ("_xlfn.STOCKHISTORY(\"X\",1)", "_xlfn.STOCKHISTORY(\"X\",1)"),
+            (
+                "_xludf.MAXIFS(A1:A3,B1:B3,1)",
+                "_xludf.MAXIFS(A1:A3,B1:B3,1)",
+            ),
+            ("_xlfn.SINGLE(A1+1)", "_xlfn.SINGLE(A1+1)"),
+            ("\"_xlfn.SEQUENCE(\"", "\"_xlfn.SEQUENCE(\""),
+        ] {
+            assert_eq!(for_display(stored), shown);
+            assert_eq!(for_file(&for_display(stored)), stored);
+        }
+    }
 
     #[test]
     fn new_functions_get_the_prefix_excel_stores() {

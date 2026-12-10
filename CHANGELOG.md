@@ -10,6 +10,12 @@
   as `_xlfn.ANCHORARRAY(A1)`. A formula typed as `XLOOKUP(...)` used to open
   in Excel as `#NAME?`. Text that already has the prefixes is left as it is.
   The parser reads `_xlpm.x` as `x`.
+- The xlsx reader shows formulas as Excel's formula bar does:
+  `UNIQUE(B2:B8)`, `LET(x,2,x+1)`, `@C2:C8`, `A1#` instead of the stored
+  `_xlfn.`, `_xlpm.`, `_xlfn.SINGLE` and `_xlfn.ANCHORARRAY` forms, in cells,
+  defined names, conditional formats and data validations. Only where the
+  writer puts the stored text back exactly; otherwise the text stays as
+  stored.
 - Dynamic arrays (Excel 365) survive a rewrite: `Worksheet::dynamic_arrays`
   names the array formulas that spill, read from `cm` on the cell and the
   `XLDAPR` entry of `xl/metadata.xml`, and written back the same way, with

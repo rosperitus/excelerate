@@ -5,7 +5,6 @@ mod chart_ex;
 mod comment;
 mod control;
 pub mod csv;
-pub(crate) mod future;
 pub mod html;
 mod image;
 mod metadata;

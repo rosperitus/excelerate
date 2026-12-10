@@ -283,43 +283,41 @@ fn recalculating_the_excel_file_changes_nothing() {
     }
 }
 
+/// The `<f>` texts of a sheet part, in order.
+fn stored_formulas(xml: &str) -> Vec<String> {
+    xml.split("<f")
+        .skip(1)
+        .filter_map(|f| {
+            let body = &f[f.find('>')? + 1..];
+            Some(body[..body.find("</f>")?].replace("&quot;", "\""))
+        })
+        .collect()
+}
+
 #[test]
-fn formulas_typed_bare_are_written_the_way_excel_stores_them() {
-    let excel = reader::read(FIXTURE).unwrap();
-    let mut book = excel.clone();
-    let mut typed = 0;
-    for sheet in 0..book.sheets().len() {
-        let cells: Vec<(CellRef, String)> = book.sheets()[sheet]
-            .iter()
-            .filter_map(|(at, c)| match &c.value {
-                CellValue::Formula { formula, .. } => Some((at, formula.clone())),
-                _ => None,
-            })
-            .collect();
-        for (at, formula) in cells {
-            // What a person types: no prefixes, `@` for SINGLE.
-            let bare = formula
-                .replace("_xlfn.SINGLE(C2:C8)", "@C2:C8")
-                .replace("_xlfn.", "")
-                .replace("_xlws.", "");
-            typed += usize::from(bare != formula);
-            book.sheet_mut(sheet)
-                .unwrap()
-                .set(at, CellValue::formula(&bare));
-        }
-    }
-    assert_eq!(typed, 5);
-    let back = reader::read_bytes(&written(&book), Some("x.xlsx")).unwrap();
-    for sheet in 0..excel.sheets().len() {
-        for (at, cell) in excel.sheets()[sheet].iter() {
-            if let CellValue::Formula { formula, .. } = &cell.value {
-                let ours = back.sheets()[sheet].get(at).map(|c| c.value.clone());
-                assert!(
-                    matches!(&ours, Some(CellValue::Formula { formula: f, .. }) if f == formula),
-                    "{at}: {ours:?}, Excel wrote {formula}"
-                );
-            }
-        }
+fn formulas_read_as_excel_shows_them_and_go_back_as_it_stores_them() {
+    let book = reader::read(FIXTURE).unwrap();
+    let texts: Vec<String> = book.sheets()[0]
+        .iter()
+        .filter_map(|(_, c)| match &c.value {
+            CellValue::Formula { formula, .. } => Some(formula.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "UNIQUE(B2:B8)",
+            "SORT(A2:A8)",
+            "FILTER(A2:A8,@C2:C8=\"Москва\")"
+        ]
+    );
+    let original = std::fs::read(FIXTURE).unwrap();
+    let ours = written(&book);
+    for part_name in ["xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml"] {
+        let excel = stored_formulas(&part(&original, part_name).unwrap());
+        assert_ne!(excel.len(), 0);
+        assert_eq!(stored_formulas(&part(&ours, part_name).unwrap()), excel);
     }
 }
 

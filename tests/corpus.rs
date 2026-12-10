@@ -144,10 +144,7 @@ fn round_trip(book: &Spreadsheet, name: &str) -> Result<(), String> {
                         cached: cy,
                     }),
                 ) => {
-                    // A function newer than 2007 that a file stores bare (xlsb
-                    // always does) comes back with the prefix xlsx needs.
-                    let text =
-                        x == y || bare(x) == bare(y) || (xls && parse(x).ok() == parse(y).ok());
+                    let text = x == y || (xls && parse(x).ok() == parse(y).ok());
                     // A formula with no cache gets one computed on the way.
                     text && (cx.is_none() || cx == cy)
                 }
@@ -201,15 +198,4 @@ fn same(got: &Value, cached: &CellValue) -> bool {
         (Value::Number(a), CellValue::Text(b)) => *a == 0.0 && b.is_empty(),
         _ => false,
     }
-}
-
-/// Formula text without the prefixes a file stores functions under.
-fn bare(formula: &str) -> String {
-    let mut out = formula.to_owned();
-    for prefix in ["_xlfn.", "_xlws.", "_xlpm."] {
-        while let Some(at) = out.to_ascii_lowercase().find(prefix) {
-            out.replace_range(at..at + prefix.len(), "");
-        }
-    }
-    out
 }

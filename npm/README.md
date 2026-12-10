@@ -450,8 +450,9 @@ missing sheet, a truncated package.
   `A1:A4`, `arrayFormulas` names the area and `=SUM(A1#)` reads it. A value
   `set` into the spill blocks it, and the formula shows `#SPILL!` until the
   cell is cleared. Formulas are typed bare (`XLOOKUP`, `LET`, `FILTER`):
-  `toXlsx` adds the `_xlfn.` prefixes Excel needs. `getFormula` on a file
-  read from Excel shows them, as they are stored.
+  `toXlsx` adds the `_xlfn.` prefixes Excel needs, and `getFormula` on a
+  file from Excel shows the formula without them, as Excel's formula bar
+  does.
 - **Circular references.** A formula that reads itself through others
   computes `#REF!`; `book.circularReferences()` lists them as
   `[{ sheet, address }]`. `book.setIteration({ maxIterations: 100, tolerance:

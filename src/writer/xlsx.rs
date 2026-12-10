@@ -521,7 +521,7 @@ fn workbook(book: &Spreadsheet) -> String {
             if let Some(comment) = &name.comment {
                 let _ = write!(s, r#" comment="{}""#, escape(comment));
             }
-            let formula = super::future::for_file(&name.formula);
+            let formula = crate::shared::future::for_file(&name.formula);
             let _ = write!(s, ">{}</definedName>", escape(&formula));
         }
         s.push_str("</definedNames>");
@@ -1909,7 +1909,7 @@ fn cf_rule_xml(rule: &crate::model::CfRule, block: usize, index: usize) -> Strin
         let _ = write!(
             s,
             "<formula>{}</formula>",
-            escape(&super::future::for_file(formula))
+            escape(&crate::shared::future::for_file(formula))
         );
     }
     if let Some(scale) = &rule.scale {
@@ -2686,14 +2686,14 @@ fn data_validation_xml(dv: &crate::model::DataValidation) -> String {
         let _ = write!(
             s,
             "<formula1>{}</formula1>",
-            escape(&super::future::for_file(&dv.formula1))
+            escape(&crate::shared::future::for_file(&dv.formula1))
         );
     }
     if !dv.formula2.is_empty() {
         let _ = write!(
             s,
             "<formula2>{}</formula2>",
-            escape(&super::future::for_file(&dv.formula2))
+            escape(&crate::shared::future::for_file(&dv.formula2))
         );
     }
     s.push_str("</dataValidation>");
@@ -2898,7 +2898,7 @@ fn cell_xml(
             };
             format!(
                 "<c{attrs}{t}{cm}>{f}{}</f>{value}</c>",
-                escape(&super::future::for_file(formula))
+                escape(&crate::shared::future::for_file(formula))
             )
         }
     }

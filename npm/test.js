@@ -1048,7 +1048,7 @@ test("a dynamic array spills, blocks and goes out as Excel reads it", () => {
   const back = Book.read(book.toXlsx());
   assert.deepStrictEqual(back.dynamicArrays(0), ["A1"]);
   assert.deepStrictEqual(back.arrayFormulas(0), ["A1:A4"]);
-  assert.strictEqual(back.getFormula(0, "A1"), "_xlfn.SEQUENCE(4)");
+  assert.strictEqual(back.getFormula(0, "A1"), "SEQUENCE(4)");
 
   // The same through the object layer, chained.
   const { Workbook } = require("excelerate");

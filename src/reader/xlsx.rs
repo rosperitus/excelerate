@@ -2286,7 +2286,20 @@ fn read_sheet<R: Read + Seek>(
             reader.get_mut().get_mut().forget_before(at);
         }
     }
-    Ok(state.sheet)
+    let mut sheet = state.sheet;
+    for dv in &mut sheet.data_validations {
+        for formula in [&mut dv.formula1, &mut dv.formula2] {
+            shown(formula);
+        }
+    }
+    for rule in sheet
+        .conditional_formats
+        .iter_mut()
+        .flat_map(|cf| &mut cf.rules)
+    {
+        rule.formulas.iter_mut().for_each(shown);
+    }
+    Ok(sheet)
 }
 
 /// A reader that keeps what passed through it from a mark on, so a stretch of
@@ -3419,6 +3432,9 @@ fn read_defined_names<R: Read + Seek>(
             _ => {}
         }
     }
+    for name in &mut out {
+        shown(&mut name.formula);
+    }
     Ok(out)
 }
 
@@ -4119,6 +4135,14 @@ impl CellKind {
     }
 }
 
+/// Formula text as Excel's formula bar shows it, rather than as the file
+/// stores it; the writer puts the stored form back.
+fn shown(formula: &mut String) {
+    if let std::borrow::Cow::Owned(text) = crate::shared::future::for_display(formula) {
+        *formula = text;
+    }
+}
+
 /// Turns the raw text of a cell into a value.
 fn build_value(kind: CellKind, raw: &str, formula: &str, shared: &[CellValue]) -> CellValue {
     if !formula.is_empty() {
@@ -4133,7 +4157,7 @@ fn build_value(kind: CellKind, raw: &str, formula: &str, shared: &[CellValue]) -
             (!raw.is_empty()).then(|| Box::new(scalar(kind, raw, shared)))
         };
         return CellValue::Formula {
-            formula: formula.to_owned(),
+            formula: crate::shared::future::for_display(formula).into_owned(),
             cached,
         };
     }

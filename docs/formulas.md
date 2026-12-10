@@ -219,9 +219,11 @@ one value of a range, the cell in the formula's own row or column.
 **In the file.** Excel stores newer functions under prefixes (`_xlfn.XLOOKUP`,
 `_xlfn._xlws.FILTER`), `LET` and `LAMBDA` parameters as `_xlpm.x`, `@x` as
 `_xlfn.SINGLE(x)` and `A1#` as `_xlfn.ANCHORARRAY(A1)`, and a file without
-them opens with `#NAME?`. The xlsx writer adds them, so formulas are written
-the way people type them; formulas read from a file already have them and go
-back unchanged. A dynamic array is marked by `cm` on its cell and an entry of
+them opens with `#NAME?`. The xlsx writer adds them and the reader takes them
+off, so a formula reads and is written the way people type it, as Excel's
+formula bar shows it, while the file gets back the text it stored, character
+for character. A prefix the writer could not restore (a function this crate
+does not know, such as `_xlfn.STOCKHISTORY`) stays in the text. A dynamic array is marked by `cm` on its cell and an entry of
 `xl/metadata.xml`, which the writer adds when the book has none. `#SPILL!`
 and `#CALC!` are kept by Excel in `xl/richData`, not in the cell: they are
 read from there, and written as a formula with no stored value, which Excel
