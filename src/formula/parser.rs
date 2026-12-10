@@ -987,7 +987,12 @@ impl Parser {
             // A name qualified by a sheet stays qualified; the evaluator looks
             // it up in that sheet's scope.
             Some(s) => Expr::Name(format!("{s}!{text}")),
-            None => Expr::Name(text),
+            // `_xlpm.x` is how a file stores the parameter `x` of `LET` and
+            // `LAMBDA`.
+            None => Expr::Name(match text.get(..6) {
+                Some(p) if p.eq_ignore_ascii_case("_xlpm.") => text[6..].to_owned(),
+                _ => text,
+            }),
         })
     }
 }

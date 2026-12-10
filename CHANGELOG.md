@@ -4,6 +4,12 @@
 
 ### Added
 
+- The xlsx writer stores formulas the way Excel does: functions newer than
+  2007 under `_xlfn.` (`FILTER` and `SORT` under `_xlfn._xlws.`), parameters
+  of `LET` and `LAMBDA` under `_xlpm.`, `@x` as `_xlfn.SINGLE(x)` and `A1#`
+  as `_xlfn.ANCHORARRAY(A1)`. A formula typed as `XLOOKUP(...)` used to open
+  in Excel as `#NAME?`. Text that already has the prefixes is left as it is.
+  The parser reads `_xlpm.x` as `x`.
 - Dynamic arrays (Excel 365) survive a rewrite: `Worksheet::dynamic_arrays`
   names the array formulas that spill, read from `cm` on the cell and the
   `XLDAPR` entry of `xl/metadata.xml`, and written back the same way, with

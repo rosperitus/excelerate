@@ -280,3 +280,43 @@ fn recalculating_the_excel_file_changes_nothing() {
         assert_eq!(&now, cells, "sheet {s}");
     }
 }
+
+#[test]
+fn formulas_typed_bare_are_written_the_way_excel_stores_them() {
+    let excel = reader::read(FIXTURE).unwrap();
+    let mut book = excel.clone();
+    let mut typed = 0;
+    for sheet in 0..book.sheets().len() {
+        let cells: Vec<(CellRef, String)> = book.sheets()[sheet]
+            .iter()
+            .filter_map(|(at, c)| match &c.value {
+                CellValue::Formula { formula, .. } => Some((at, formula.clone())),
+                _ => None,
+            })
+            .collect();
+        for (at, formula) in cells {
+            // What a person types: no prefixes, `@` for SINGLE.
+            let bare = formula
+                .replace("_xlfn.SINGLE(C2:C8)", "@C2:C8")
+                .replace("_xlfn.", "")
+                .replace("_xlws.", "");
+            typed += usize::from(bare != formula);
+            book.sheet_mut(sheet)
+                .unwrap()
+                .set(at, CellValue::formula(&bare));
+        }
+    }
+    assert_eq!(typed, 5);
+    let back = reader::read_bytes(&written(&book), Some("x.xlsx")).unwrap();
+    for sheet in 0..excel.sheets().len() {
+        for (at, cell) in excel.sheets()[sheet].iter() {
+            if let CellValue::Formula { formula, .. } = &cell.value {
+                let ours = back.sheets()[sheet].get(at).map(|c| c.value.clone());
+                assert!(
+                    matches!(&ours, Some(CellValue::Formula { formula: f, .. }) if f == formula),
+                    "{at}: {ours:?}, Excel wrote {formula}"
+                );
+            }
+        }
+    }
+}

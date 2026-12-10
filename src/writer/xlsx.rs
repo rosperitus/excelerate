@@ -521,7 +521,8 @@ fn workbook(book: &Spreadsheet) -> String {
             if let Some(comment) = &name.comment {
                 let _ = write!(s, r#" comment="{}""#, escape(comment));
             }
-            let _ = write!(s, ">{}</definedName>", escape(&name.formula));
+            let formula = super::future::for_file(&name.formula);
+            let _ = write!(s, ">{}</definedName>", escape(&formula));
         }
         s.push_str("</definedNames>");
     }
@@ -1905,7 +1906,11 @@ fn cf_rule_xml(rule: &crate::model::CfRule, block: usize, index: usize) -> Strin
     }
     s.push('>');
     for formula in &rule.formulas {
-        let _ = write!(s, "<formula>{}</formula>", escape(formula));
+        let _ = write!(
+            s,
+            "<formula>{}</formula>",
+            escape(&super::future::for_file(formula))
+        );
     }
     if let Some(scale) = &rule.scale {
         s.push_str(&cf_scale_xml(scale));
@@ -2678,10 +2683,18 @@ fn data_validation_xml(dv: &crate::model::DataValidation) -> String {
     }
     let _ = write!(s, r#" sqref="{}">"#, sqref(&dv.sqref));
     if !dv.formula1.is_empty() {
-        let _ = write!(s, "<formula1>{}</formula1>", escape(&dv.formula1));
+        let _ = write!(
+            s,
+            "<formula1>{}</formula1>",
+            escape(&super::future::for_file(&dv.formula1))
+        );
     }
     if !dv.formula2.is_empty() {
-        let _ = write!(s, "<formula2>{}</formula2>", escape(&dv.formula2));
+        let _ = write!(
+            s,
+            "<formula2>{}</formula2>",
+            escape(&super::future::for_file(&dv.formula2))
+        );
     }
     s.push_str("</dataValidation>");
     s
@@ -2857,7 +2870,10 @@ fn cell_xml(
                 Some(cm) if arrays.dynamic.contains(&at) => format!(r#" cm="{cm}""#),
                 _ => String::new(),
             };
-            format!("<c{attrs}{t}{cm}>{f}{}</f>{value}</c>", escape(formula))
+            format!(
+                "<c{attrs}{t}{cm}>{f}{}</f>{value}</c>",
+                escape(&super::future::for_file(formula))
+            )
         }
     }
 }

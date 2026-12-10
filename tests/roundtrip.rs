@@ -191,7 +191,13 @@ fn formulas_keep_their_cached_result() {
     for (cell, formula, cached) in [
         ("A1", "1+1", CellValue::Number(2.0)),
         ("A2", "B1*2", CellValue::Number(84.0)),
-        ("A3", r#"CONCAT("a","b")"#, CellValue::Text("ab".into())),
+        // Stored the way Excel stores a function newer than 2007; typed bare,
+        // it would come back with the prefix the writer adds.
+        (
+            "A3",
+            r#"_xlfn.CONCAT("a","b")"#,
+            CellValue::Text("ab".into()),
+        ),
         ("A4", "1>0", CellValue::Bool(true)),
         ("A5", "1/0", CellValue::Error(excelerate::CellError::Div0)),
         ("A6", "SUM(B1:B9)", CellValue::Number(0.0)),

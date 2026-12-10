@@ -1384,6 +1384,8 @@ fn lambdas_bind_names_and_travel_as_values() {
         ("LAMBDA(x,x+1)(5)", "6"),
         ("LAMBDA(x,y,x*y)(3,4)", "12"),
         ("LET(a,2,b,3,a*b)", "6"),
+        // How a file stores the same: parameters under `_xlpm.`.
+        ("_xlfn.LET(_xlpm.a,2,_xlpm.b,3,_xlpm.a*b)", "6"),
         // An inner `LET` shadows an outer one, and gives the name back after.
         ("LET(a,2,a+LET(a,10,a))", "12"),
         // A lambda keeps what was bound where it was written.
