@@ -149,8 +149,20 @@ pub fn read_xls_in(path: impl AsRef<std::path::Path>, page: u16) -> Result<Sprea
 /// # Errors
 /// As [`read_xls`].
 pub fn read_xls_from(bytes: &[u8]) -> Result<Spreadsheet> {
+    read_xls_from_with_password(bytes, super::encryption::DEFAULT_PASSWORD)
+}
+
+/// The same, opening a workbook encrypted with `password`. Without one,
+/// [`read_xls_from`] tries the password Excel uses for a workbook encrypted
+/// only to be opened read-only.
+///
+/// # Errors
+/// As [`read_xls`], and [`Error::WrongPassword`] when the password does not
+/// open the workbook.
+pub fn read_xls_from_with_password(bytes: &[u8], password: &str) -> Result<Spreadsheet> {
     let ole = super::ole::Ole::new(bytes).map_err(Error::Xls)?;
     let stream = workbook_stream(&ole)?;
+    let stream = super::encryption::decrypt_biff(&stream, password)?.unwrap_or(stream);
     let mut book = Reader::new(&stream).read()?;
     book.properties = properties(&ole);
     Ok(book)
@@ -173,6 +185,8 @@ fn properties(ole: &super::ole::Ole<'_>) -> crate::model::DocumentProperties {
 pub fn read_xls_from_in(bytes: &[u8], page: u16) -> Result<Spreadsheet> {
     let ole = super::ole::Ole::new(bytes).map_err(Error::Xls)?;
     let stream = workbook_stream(&ole)?;
+    let stream = super::encryption::decrypt_biff(&stream, super::encryption::DEFAULT_PASSWORD)?
+        .unwrap_or(stream);
     let mut reader = Reader::new(&stream);
     reader.codepage = page;
     reader.forced_codepage = Some(page);

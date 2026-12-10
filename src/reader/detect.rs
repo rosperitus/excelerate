@@ -224,7 +224,12 @@ pub fn read_bytes_limited_with(
         Format::Xlsb => {
             super::xlsb::read_xlsb_from_limited(std::io::Cursor::new(bytes), max_expanded)
         }
-        Format::Xls => super::xls::read_xls_from(bytes),
+        Format::Xls => super::xls::read_xls_from_with_password(
+            bytes,
+            options
+                .given_password()
+                .unwrap_or(super::encryption::DEFAULT_PASSWORD),
+        ),
         Format::Ods => super::ods::read_ods_from(std::io::Cursor::new(bytes)),
         Format::Csv => Ok(super::csv::read_csv_str(
             &super::csv::decode(bytes),

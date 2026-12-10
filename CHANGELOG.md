@@ -10,6 +10,13 @@
   as `_xlfn.ANCHORARRAY(A1)`. A formula typed as `XLOOKUP(...)` used to open
   in Excel as `#NAME?`. Text that already has the prefixes is left as it is.
   The parser reads `_xlpm.x` as `x`.
+- Encrypted workbooks of two more kinds are read: the standard encryption
+  of Excel 2007 (AES in ECB mode) and an xls encrypted with RC4 the way
+  Excel 2002 and later do it. `reader::xls::read_xls_from_with_password`
+  takes the password; `read_bytes_limited_with` passes the one in
+  `Options`. Checked against the sample files of msoffcrypto-tool and the
+  plain copies it decrypts them to. The XOR obfuscation and plain RC4 of
+  Excel 95 and 97 are still refused.
 - A calculated field in a pivot's values area applies its formula to the
   sums of the fields it names, as Excel does: `=A*B` over two records is
   `SUM(A)*SUM(B)`, not the sum of the products. Summarised by another

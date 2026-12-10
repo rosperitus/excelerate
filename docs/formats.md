@@ -35,9 +35,13 @@ assert_eq!(format_of("tests/fixtures/sample.xlsx")?, Format::Xlsx);
 
 A workbook saved with a password to open is not a zip but a compound file
 holding the encrypted package. `read_bytes` and `read` recognise it and
-decrypt the agile encryption of Excel 2010 and later, for xlsx, xlsm and xlsb
-alike. The password goes in `Options`; without one, the reader tries the
-password Excel uses for a workbook encrypted only to be opened read-only.
+decrypt the agile encryption of Excel 2010 and later and the standard
+encryption of Excel 2007, for xlsx, xlsm and xlsb alike. An xls is encrypted
+inside its workbook stream instead; the RC4 encryption Excel 2002 and later
+write there is read too. The older XOR obfuscation and plain RC4 of Excel 95
+and 97 are refused with `Error::Encrypted`. The password goes in `Options`;
+without one, the reader tries the password Excel uses for a workbook
+encrypted only to be opened read-only.
 
 ```rust
 use excelerate::Error;

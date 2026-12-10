@@ -73,3 +73,67 @@ fn an_ordinary_xls_is_not_taken_for_encrypted() {
     assert!(!is_encrypted(&fixture("formulas.xls")));
     assert!(!is_encrypted(&fixture("sample.xlsx")));
 }
+
+/// Files from the tests of msoffcrypto-tool, beside the plain files it
+/// decrypts them to. The corpus is not in git; without it these pass
+/// having checked nothing.
+fn msoffcrypto(name: &str) -> Option<Vec<u8>> {
+    std::fs::read(format!(
+        "{}/tests/corpus/foreign/msoffcrypto/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .ok()
+}
+
+#[test]
+fn the_standard_encryption_of_excel_2007_decrypts_byte_for_byte() {
+    let (Some(encrypted), Some(plain)) = (
+        msoffcrypto("ecma376standard_password.docx"),
+        msoffcrypto("ecma376standard_password_plain.docx"),
+    ) else {
+        return;
+    };
+    let ours = excelerate::reader::encryption::decrypt(&encrypted, "Password1234_").unwrap();
+    assert_eq!(ours, plain);
+    assert!(matches!(
+        excelerate::reader::encryption::decrypt(&encrypted, "wrong"),
+        Err(Error::WrongPassword)
+    ));
+}
+
+#[test]
+fn an_xls_encrypted_with_rc4_cryptoapi_reads_as_its_plain_copy() {
+    let (Some(encrypted), Some(plain)) = (
+        msoffcrypto("rc4cryptoapi_password.xls"),
+        msoffcrypto("rc4cryptoapi_password_plain.xls"),
+    ) else {
+        return;
+    };
+    let options = Options::default().password("Password1234_");
+    let ours = read_bytes_limited_with(&encrypted, Some("a.xls"), u64::MAX, &options).unwrap();
+    let theirs = read_bytes(&plain, Some("a.xls")).unwrap();
+    assert_ne!(cells(&theirs).concat().len(), 0);
+    assert_eq!(cells(&ours), cells(&theirs));
+    let wrong = Options::default().password("wrong");
+    assert!(matches!(
+        read_bytes_limited_with(&encrypted, Some("a.xls"), u64::MAX, &wrong),
+        Err(Error::WrongPassword)
+    ));
+    // Without a password it is not the read-only one either.
+    assert!(matches!(
+        read_bytes(&encrypted, Some("a.xls")),
+        Err(Error::WrongPassword)
+    ));
+}
+
+#[test]
+fn the_xor_obfuscation_is_refused_rather_than_misread() {
+    let Some(encrypted) = msoffcrypto("xor_password_123456789012345.xls") else {
+        return;
+    };
+    let options = Options::default().password("123456789012345");
+    assert!(matches!(
+        read_bytes_limited_with(&encrypted, Some("a.xls"), u64::MAX, &options),
+        Err(Error::Encrypted(_))
+    ));
+}
