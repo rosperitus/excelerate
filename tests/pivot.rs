@@ -944,12 +944,13 @@ fn compact_reports_lay_out_as_excel_laid_them_out() {
     };
     // Решение2 sums a calculated field, which Excel computes over the sums
     // of its fields rather than row by row; its last bits differ.
-    for title in ["Решение1"] {
-        let mut book = book.clone();
+    {
+        let title = "Решение1";
+        let mut book = book;
         let sheet = book.sheet_index_by_name(title).unwrap();
         let table = &book.sheet(sheet).unwrap().pivot_tables[0];
         assert_eq!(
-            table.fields[table.row_fields[0] as usize].form,
+            table.fields[usize::try_from(table.row_fields[0]).unwrap()].form,
             PivotForm::Compact
         );
         let excel = grid(&book, sheet, table.location.unwrap());
