@@ -312,10 +312,11 @@ fn calculated_book(formula: &str) -> Spreadsheet {
 }
 
 #[test]
-fn a_calculated_field_aggregates_row_formulas() {
+fn a_calculated_field_applies_its_formula_to_the_sums() {
     let mut book = calculated_book("'A' * 'B' + 1");
     let range = refresh_pivot(&mut book, 1, 0, &PivotCaptions::default()).unwrap();
-    // 10*2+1, 20*3+1, 5*4+1 sum to 92.
+    // One record per row: A*B+1 each. The total is the formula over the
+    // sums, (5+10+20)*(4+2+3)+1, as Excel computes it, not 21+21+61.
     assert_eq!(
         grid(&book, 1, range),
         [
@@ -323,9 +324,9 @@ fn a_calculated_field_aggregates_row_formulas() {
             ["5", "21"],
             ["10", "21"],
             ["20", "61"],
-            ["Grand Total", "103"],
+            ["Grand Total", "316"],
         ],
-        "each row computes A*B+1, the report sums them"
+        "the formula is applied to the sums of A and B"
     );
     assert_eq!(
         eval_pivot_formula("'A' * 'B' + 1", &[("A".into(), 6.0), ("B".into(), 7.0)]),

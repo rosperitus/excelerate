@@ -19,9 +19,9 @@
 //! without regard to case, then `FALSE`/`TRUE`, then errors, blanks last.
 //! Text items that differ only in case are one item, spelled as first seen.
 //!
-//! A **calculated field** works on any axis: in the values area it is
-//! aggregated by [`Subtotal`]'s functions over the values its formula makes
-//! of each row, on the other axes it groups by its distinct computed
+//! A **calculated field** works on any axis: in the values area its
+//! formula is applied to the sums of the fields it names, as Excel does, on
+//! the other axes it groups by its distinct computed
 //! values. The formula - arithmetic over the other fields of the same row;
 //! functions are not computed - is [`CacheField::formula`], and
 //! [`eval_pivot_formula`] evaluates one for the application.
@@ -36,8 +36,8 @@
 //! its own, with its subtotal on it unless `subtotals_below`; a compact
 //! field hands its label column on to the next field.
 //!
-//! ponytail: a calculated field in the values area is summed row by row,
-//! while Excel applies its formula to the sums of the fields; `show_all`, hidden items,
+//! ponytail: a calculated field summarised by anything but a sum is
+//! computed row by row; `show_all`, hidden items,
 //! number formats on the values, sorting by value, grouping over seconds,
 //! minutes or hours and a day grouping with a step above one day are not
 //! laid out; a grouping over a discrete list of items (`discretePr`) reads
@@ -413,7 +413,7 @@ pub fn refresh_pivot(
             def.name
         )));
     }
-    let cells = layout.cells(&def, &data, captions, &plans);
+    let cells = layout.cells(&def, &data, captions, &plans, &formulas_of(&cache_fields));
 
     def.location = Some(area);
     def.first_data_row = u32::try_from(layout.header_rows).unwrap_or(u32::MAX);
@@ -830,6 +830,14 @@ fn formula_error(field: &CacheField) -> String {
         field.name,
         field.formula.as_deref().unwrap_or_default()
     )
+}
+
+/// Each field's formula, parsed and bound to the columns it names.
+fn formulas_of(fields: &[CacheField]) -> Vec<Option<Terms>> {
+    fields
+        .iter()
+        .map(|field| Terms::parse(field.formula.as_deref()?)?.bind(&|name| column_of(name, fields)))
+        .collect()
 }
 
 /// The columns of the calculated fields: one per field with a formula,
@@ -2049,6 +2057,7 @@ impl Layout {
         data: &[Vec<Item>],
         captions: &PivotCaptions,
         plans: &Plans,
+        formulas: &[Option<Terms>],
     ) -> Vec<(usize, usize, CellValue)> {
         let caption = |i: usize| {
             def.data_fields
@@ -2156,6 +2165,20 @@ impl Layout {
                 // in the last bits of a sum.
                 let mut members: Vec<usize> = members.iter().flatten().copied().collect();
                 members.sort_by_key(|&r| (self.row_leaf_of[r], self.leaf_of[r], r));
+                // A calculated field's formula works on the sums of the
+                // fields it names, not row by row: `=Sales*1.2` is the
+                // sum of sales times 1.2, as Excel documents it.
+                let calculated = usize::try_from(data_field.field)
+                    .ok()
+                    .and_then(|f| formulas.get(f)?.as_ref());
+                if let Some(terms) = calculated
+                    && data_field.subtotal == Subtotal::Sum
+                {
+                    let value = of_sums(terms, formulas, data, &members, 0)
+                        .map_or(CellValue::Error(CellError::Div0), CellValue::Number);
+                    out.push((r, self.label_cols + c, value));
+                    continue;
+                }
                 let values = members.iter().filter_map(|&r| {
                     Some(((self.row_leaf_of[r], self.leaf_of[r]), column.get(r)?))
                 });
@@ -2168,6 +2191,33 @@ impl Layout {
         }
         out
     }
+}
+
+/// A calculated field's formula over the sums, across `records`, of the
+/// fields it names; a field that is calculated itself is its formula over
+/// the sums again. `None` for a division by zero.
+fn of_sums(
+    terms: &Terms,
+    formulas: &[Option<Terms>],
+    data: &[Vec<Item>],
+    records: &[usize],
+    depth: u8,
+) -> Option<f64> {
+    terms.eval(
+        &|field| match formulas.get(field).and_then(Option::as_ref) {
+            Some(inner) if depth < 8 => of_sums(inner, formulas, data, records, depth + 1),
+            Some(_) => None,
+            None => Some(
+                records
+                    .iter()
+                    .filter_map(|&r| match data.get(field)?.get(r)? {
+                        Item::Number(n) => Some(*n),
+                        _ => None,
+                    })
+                    .sum(),
+            ),
+        },
+    )
 }
 
 /// Each record's place among an axis's leaves without the values field:

@@ -10,6 +10,10 @@
   as `_xlfn.ANCHORARRAY(A1)`. A formula typed as `XLOOKUP(...)` used to open
   in Excel as `#NAME?`. Text that already has the prefixes is left as it is.
   The parser reads `_xlpm.x` as `x`.
+- A calculated field in a pivot's values area applies its formula to the
+  sums of the fields it names, as Excel does: `=A*B` over two records is
+  `SUM(A)*SUM(B)`, not the sum of the products. Summarised by another
+  function, it is still computed row by row.
 - Pivot refresh lays out the compact and outline forms, not only tabular:
   `PivotField::form` (`PivotForm`, compact by default, as Excel makes a
   report) and `subtotals_below` are read from and written to `<pivotField>`;
