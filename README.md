@@ -41,7 +41,7 @@ formulas it reproduces the values Excel stored for all but 9.
 
 ```toml
 [dependencies]
-excelerate = "0.18"
+excelerate = "0.19"
 ```
 
 ```rust,no_run
