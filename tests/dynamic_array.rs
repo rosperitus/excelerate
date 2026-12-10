@@ -337,7 +337,7 @@ fn excel_kept_every_formula_and_spill_we_wrote() {
     assert_eq!(
         areas,
         [
-            "A2:A5", "C2:C4", "E2:E8", "G2:G4", "I2:J4", "L2:L4", "N2:N2"
+            "A2:A5", "C2:C4", "E2:E8", "G2:G4", "I2:J4", "L2:L4", "N2:N2", "P2:P2"
         ]
     );
     // Excel computed what this engine computed, NETWORKDAYS.INTL and
@@ -353,8 +353,10 @@ fn excel_kept_every_formula_and_spill_we_wrote() {
 fn a_blocked_spill_goes_out_without_a_value_and_comes_back_as_spill() {
     let mut book = reader::read(EXCEL_SAVED).unwrap();
     let n2 = at!("N2");
-    // The cell says #VALUE!; its `vm` leads to the error in xl/richData.
+    // The cell says #VALUE!; its `vm` leads to the error in xl/richData,
+    // where the two errors have structures with their keys in other orders.
     assert_eq!(book.formatted(2, n2), "#SPILL!");
+    assert_eq!(book.formatted(2, at!("P2")), "#CALC!");
     recalc(&mut book);
     assert_eq!(book.formatted(2, n2), "#SPILL!");
     // Excel repairs a sheet whose cell says `#SPILL!`; it keeps that error in

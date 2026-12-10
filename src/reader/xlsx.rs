@@ -3662,12 +3662,13 @@ fn rich_errors(values: &str, structures: &str) -> Vec<Option<CellError>> {
 
 /// The error an `errorType` of a rich value stands for.
 ///
-/// Only what a file from Excel has shown: 8 is `#SPILL!`
+/// Only what a file from Excel has shown: 8 is `#SPILL!`, 13 is `#CALC!`
 /// (`tests/fixtures/dynarrays_spill.xlsx`). Any other stays the `#VALUE!` the
 /// cell itself says.
 fn rich_error(kind: &str) -> Option<CellError> {
     match kind {
         "8" => Some(CellError::Spill),
+        "13" => Some(CellError::Calc),
         _ => None,
     }
 }
