@@ -31,6 +31,11 @@ const ARRAYS: &[(&str, &str, &str)] = &[
     ("I", "SEQUENCE(3,2,10,10)", "SEQUENCE(3,2): I2:J4"),
     ("L", "MAP(Данные!C2:C4,LAMBDA(v,v/10))", "MAP: 12, 8, 20"),
     ("N", "SEQUENCE(3)", "SEQUENCE(3) упирается в N3: #SPILL!"),
+    (
+        "P",
+        "FILTER(Данные!A2:A8,Данные!B2:B8=\"Тула\")",
+        "FILTER без совпадений: #CALC!",
+    ),
 ];
 
 type Fallible = Result<(), Box<dyn std::error::Error>>;

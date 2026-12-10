@@ -352,8 +352,10 @@ fn excel_kept_every_formula_and_spill_we_wrote() {
 #[test]
 fn a_blocked_spill_goes_out_without_a_value_and_comes_back_as_spill() {
     let mut book = reader::read(EXCEL_SAVED).unwrap();
-    recalc(&mut book);
     let n2 = at!("N2");
+    // The cell says #VALUE!; its `vm` leads to the error in xl/richData.
+    assert_eq!(book.formatted(2, n2), "#SPILL!");
+    recalc(&mut book);
     assert_eq!(book.formatted(2, n2), "#SPILL!");
     // Excel repairs a sheet whose cell says `#SPILL!`; it keeps that error in
     // xl/richData. Without a value Excel computes the cell itself.

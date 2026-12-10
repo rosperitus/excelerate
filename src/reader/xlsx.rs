@@ -142,7 +142,7 @@ pub fn read_xlsx_from_with<R: Read + Seek>(
     // Read before the sheets: a report's page filters name their items by
     // index into these.
     let caches = read_pivot_caches(&mut zip, &header.pivot_caches, &rels, base);
-    let marks = read_dynamic_array_marks(&mut zip, &rels, base);
+    let meta = read_cell_metadata(&mut zip, &rels, base);
     let sheet_count = header.sheets.len();
     for (done, (name, rel_id, visibility)) in header.sheets.into_iter().enumerate() {
         options.report(Stage::Reading, done, Some(sheet_count), &name);
@@ -159,7 +159,7 @@ pub fn read_xlsx_from_with<R: Read + Seek>(
             styles: &book.styles,
             epoch: book.epoch,
         });
-        let mut sheet = read_sheet(&mut zip, &path, &name, &shared, &marks, &links, stream)?;
+        let mut sheet = read_sheet(&mut zip, &path, &name, &shared, &meta, &links, stream)?;
         sheet.shrink_to_fit();
         sheet.visibility = visibility;
         let sheet_base = path.rsplit_once('/').map_or("", |(dir, _)| dir);
@@ -2200,13 +2200,13 @@ fn read_sheet<R: Read + Seek>(
     path: &str,
     name: &str,
     shared: &[CellValue],
-    marks: &[u32],
+    meta: &CellMetadata,
     links: &HashMap<String, Relationship>,
     stream: Option<RowStream<'_>>,
 ) -> Result<Worksheet> {
     let part = super::zipxml::open_part(zip, path).map_err(Error::Xlsx)?;
     let sheet = Worksheet::new(name)?;
-    let mut state = SheetReader::new(sheet, path, shared, marks, links, stream);
+    let mut state = SheetReader::new(sheet, path, shared, meta, links, stream);
 
     // The part is parsed as it is inflated rather than read into memory
     // first. The one stretch kept as text is the sheet's own `<extLst>`, which
@@ -2359,8 +2359,10 @@ struct SheetReader<'a> {
     sheet: Worksheet,
     sheet_dir: &'a str,
     shared: &'a [CellValue],
-    /// The `cm` values that mark a dynamic array (`dynamic_array_marks`).
-    marks: &'a [u32],
+    /// What `cm` and `vm` on a cell point at.
+    meta: &'a CellMetadata,
+    /// `vm` of the cell being read.
+    value_mark: Option<usize>,
     links: &'a HashMap<String, Relationship>,
 
     /// The cell being read, and what has been gathered for it so far.
@@ -2429,7 +2431,7 @@ impl<'a> SheetReader<'a> {
         sheet: Worksheet,
         path: &'a str,
         shared: &'a [CellValue],
-        marks: &'a [u32],
+        meta: &'a CellMetadata,
         links: &'a HashMap<String, Relationship>,
         stream: Option<RowStream<'a>>,
     ) -> Self {
@@ -2437,7 +2439,8 @@ impl<'a> SheetReader<'a> {
             sheet,
             sheet_dir: path.rsplit_once('/').map_or("", |(dir, _)| dir),
             shared,
-            marks,
+            meta,
+            value_mark: None,
             links,
             at: None,
             kind: CellKind::Number,
@@ -2531,6 +2534,7 @@ impl SheetReader<'_> {
                 self.at = None;
                 self.kind = CellKind::Number;
                 self.cell_mark = None;
+                self.value_mark = None;
                 self.style = StyleId::default();
                 self.value.clear();
                 self.formula.clear();
@@ -2545,11 +2549,7 @@ impl SheetReader<'_> {
                         "r" => self.at = CellRef::parse(&v).ok(),
                         "t" => self.kind = CellKind::from_attr(&v),
                         "cm" => self.cell_mark = v.parse().ok(),
-                        // ponytail: `vm` points into `xl/richData`, where Excel
-                        // keeps `#SPILL!` and `#CALC!` (`errorType` 8 is
-                        // `#SPILL!`); the cell itself says `#VALUE!` and is read
-                        // so. Follow `vm` when a stored spill error has to be
-                        // seen without recalculating.
+                        "vm" => self.value_mark = v.parse().ok(),
                         "s" => {
                             self.style = v.parse().map(StyleId::from_index).unwrap_or_default();
                         }
@@ -2602,7 +2602,9 @@ impl SheetReader<'_> {
                     && let Some(r) = attr(e, "ref").and_then(|r| Range::parse(&r).ok())
                 {
                     self.sheet.array_formulas.push(r);
-                    if self.cell_mark.is_some_and(|cm| self.marks.contains(&cm))
+                    if self
+                        .cell_mark
+                        .is_some_and(|cm| self.meta.marks.contains(&cm))
                         && let Some(at) = self.at
                     {
                         self.sheet.dynamic_arrays.insert(at);
@@ -2927,11 +2929,28 @@ impl SheetReader<'_> {
                         at,
                         &self.formula,
                     );
-                    let value = if self.runs.is_empty() {
+                    let mut value = if self.runs.is_empty() {
                         build_value(self.kind, &self.value, &text, self.shared)
                     } else {
                         pooled(&std::mem::take(&mut self.runs))
                     };
+                    // The cell says `#VALUE!`; the error it is lives in
+                    // `xl/richData`.
+                    if let Some(&Some(rich)) = self
+                        .value_mark
+                        .and_then(|vm| self.meta.errors.get(vm.checked_sub(1)?))
+                    {
+                        match &mut value {
+                            CellValue::Error(e) => *e = rich,
+                            CellValue::Formula {
+                                cached: Some(cached),
+                                ..
+                            } if matches!(**cached, CellValue::Error(_)) => {
+                                **cached = CellValue::Error(rich);
+                            }
+                            _ => {}
+                        }
+                    }
                     let cell = Cell {
                         value,
                         style: self.style,
@@ -3484,19 +3503,173 @@ fn read_string_pool<R: Read + Seek>(
     }
 }
 
-/// [`dynamic_array_marks`] of the workbook's cell metadata part, if it has one.
+/// What the `cm` and `vm` attributes of cells point at.
+#[derive(Debug, Default)]
+pub(crate) struct CellMetadata {
+    /// The `cm` values that mark a dynamic array ([`dynamic_array_marks`]).
+    marks: Vec<u32>,
+    /// By `vm` less one: the error a cell holds as a rich value, if any.
+    errors: Vec<Option<CellError>>,
+}
+
+/// The workbook's cell metadata part and rich values, if it has them.
 ///
-/// The part itself stays in `parts` and goes back as it came.
-fn read_dynamic_array_marks<R: Read + Seek>(
+/// The parts themselves stay in `parts` and go back as they came.
+fn read_cell_metadata<R: Read + Seek>(
     zip: &mut zip::ZipArchive<R>,
     rels: &HashMap<String, Relationship>,
     base: &str,
-) -> Vec<u32> {
-    rels.values()
-        .find(|r| r.kind.ends_with("/sheetMetadata"))
-        .and_then(|r| read_part(zip, &resolve(base, &r.target)).ok())
-        .map(|xml| dynamic_array_marks(&xml))
-        .unwrap_or_default()
+) -> CellMetadata {
+    let mut part = |kind: &str| {
+        rels.values()
+            .find(|r| r.kind.ends_with(kind))
+            .and_then(|r| read_part(zip, &resolve(base, &r.target)).ok())
+    };
+    let Some(metadata) = part("/sheetMetadata") else {
+        return CellMetadata::default();
+    };
+    let errors = match (part("/rdRichValue"), part("/rdRichValueStructure")) {
+        (Some(values), Some(structures)) => {
+            let errors = rich_errors(&values, &structures);
+            rich_value_marks(&metadata)
+                .into_iter()
+                .map(|i| i.and_then(|i| errors.get(i).copied().flatten()))
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    CellMetadata {
+        marks: dynamic_array_marks(&metadata),
+        errors,
+    }
+}
+
+/// By `vm` less one: the rich value each `<valueMetadata>` block names.
+///
+/// The same indirection as `cm`: `<rc t v>` names a metadata type and a block
+/// of its `<futureMetadata>`, and a block of the type `XLRICHVALUE` holds
+/// `<xlrd:rvb i>`, the index of a rich value.
+fn rich_value_marks(xml: &str) -> Vec<Option<usize>> {
+    let mut reader = Reader::from_str(xml);
+    let mut types: Vec<String> = Vec::new();
+    let mut future: Vec<Option<usize>> = Vec::new();
+    let mut values: Vec<Option<usize>> = Vec::new();
+    // 1: inside the rich value future blocks, 2: inside `valueMetadata`.
+    let mut section = 0;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e) | Event::Empty(e)) => match e.local_name().as_ref() {
+                "metadataType" => types.push(attr(&e, "name").unwrap_or_default()),
+                "futureMetadata" => {
+                    section = u8::from(attr(&e, "name").as_deref() == Some("XLRICHVALUE"));
+                }
+                "valueMetadata" => section = 2,
+                "bk" if section == 1 => future.push(None),
+                "bk" if section == 2 => values.push(None),
+                "rvb" if section == 1 => {
+                    if let Some(last) = future.last_mut() {
+                        *last = attr(&e, "i").and_then(|v| v.parse().ok());
+                    }
+                }
+                "rc" if section == 2 => {
+                    let number = |name| attr(&e, name).and_then(|v| v.parse::<usize>().ok());
+                    let rich = number("t")
+                        .and_then(|t| types.get(t.checked_sub(1)?))
+                        .is_some_and(|n| n == "XLRICHVALUE");
+                    if let (true, Some(v), Some(last)) = (rich, number("v"), values.last_mut()) {
+                        *last = future.get(v).copied().flatten();
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::End(e))
+                if matches!(e.local_name().as_ref(), "futureMetadata" | "valueMetadata") =>
+            {
+                section = 0;
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    values
+}
+
+/// By rich value: the error it stands for, if it is one.
+///
+/// A rich value is a list of `<v>` in the order of its structure's keys; an
+/// error is the structure `_error`, and its kind the key `errorType`.
+fn rich_errors(values: &str, structures: &str) -> Vec<Option<CellError>> {
+    // Each structure: where `errorType` stands, if it is `_error`.
+    let mut kinds: Vec<Option<usize>> = Vec::new();
+    let mut reader = Reader::from_str(structures);
+    let mut keys = 0;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e) | Event::Empty(e)) => match e.local_name().as_ref() {
+                "s" => {
+                    keys = 0;
+                    kinds.push(None);
+                    if attr(&e, "t").as_deref() != Some("_error") {
+                        keys = usize::MAX;
+                    }
+                }
+                "k" if keys != usize::MAX => {
+                    if attr(&e, "n").as_deref() == Some("errorType")
+                        && let Some(last) = kinds.last_mut()
+                    {
+                        *last = Some(keys);
+                    }
+                    keys += 1;
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    let mut reader = Reader::from_str(values);
+    // The position of `errorType` in the value being read, and how many `<v>`
+    // it has had so far.
+    let (mut wanted, mut seen, mut in_v) = (None, 0, false);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) if e.local_name().as_ref() == "rv" => {
+                wanted = attr(&e, "s")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .and_then(|s| kinds.get(s).copied().flatten());
+                seen = 0;
+                out.push(None);
+            }
+            Ok(Event::Start(e)) if e.local_name().as_ref() == "v" => in_v = true,
+            Ok(Event::Text(t)) if in_v => {
+                if wanted == Some(seen)
+                    && let Some(last) = out.last_mut()
+                {
+                    *last = rich_error(t.xml10_content().trim());
+                }
+            }
+            Ok(Event::End(e)) if e.local_name().as_ref() == "v" => {
+                in_v = false;
+                seen += 1;
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The error an `errorType` of a rich value stands for.
+///
+/// Only what a file from Excel has shown: 8 is `#SPILL!`
+/// (`tests/fixtures/dynarrays_spill.xlsx`). Any other stays the `#VALUE!` the
+/// cell itself says.
+fn rich_error(kind: &str) -> Option<CellError> {
+    match kind {
+        "8" => Some(CellError::Spill),
+        _ => None,
+    }
 }
 
 /// The `cm` values of `xl/metadata.xml` that mark a dynamic array.
