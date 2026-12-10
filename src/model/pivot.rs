@@ -113,6 +113,10 @@ impl Subtotal {
 }
 
 /// One field of the report, in the order the cache lists them.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one field per attribute of `<pivotField>`"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PivotField {
     /// Where it sits, if it is in the report at all.
@@ -126,6 +130,28 @@ pub struct PivotField {
     /// For a page filter, the one item it shows, as the item's text; `None`
     /// shows them all. An item the source no longer has also shows all.
     pub page_item: Option<String>,
+    /// How its labels are laid out on the rows: Excel's Report Layout.
+    pub form: PivotForm,
+    /// Whether its subtotals stand under each group rather than on the
+    /// group's own first row. The tabular form always puts them under.
+    pub subtotals_below: bool,
+}
+
+/// Excel's Report Layout for a row field: the attributes `compact` and
+/// `outline` of `<pivotField>`, both true unless the file says otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PivotForm {
+    /// The labels of the next field share this field's column, under a
+    /// "Row Labels" header; each group has a row of its own. What Excel
+    /// makes a new report in.
+    #[default]
+    Compact,
+    /// Each field has a column of its own, and each group a row of its own
+    /// with the item on it.
+    Outline,
+    /// Each field has a column of its own, and an item stands on the first
+    /// row of its group.
+    Tabular,
 }
 
 /// A field in the values area: which cache field it reads and how it
@@ -199,6 +225,10 @@ pub struct PivotTable {
     pub column_grand_totals: bool,
     /// How it is painted.
     pub style: PivotStyleInfo,
+    /// Whether the row that heads the value fields' captions with "Values" is
+    /// left out when no other field shares the column axis: Excel's "Show
+    /// the Values row" unticked, `hideValuesRow` in `<extLst>`.
+    pub hide_values_row: bool,
     /// Where it was read from; `None` for a report made in code.
     pub origin: Option<PivotOrigin>,
 }

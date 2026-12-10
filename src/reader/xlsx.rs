@@ -21,7 +21,7 @@ use crate::error::{CellError, Error, Result};
 use crate::model::chart::{Chart, ChartEx, ChartExOrigin, ChartOrigin};
 use crate::model::pivot::{
     CacheField, CacheSource, DataField, DatePart, Grouping, PivotAxis, PivotCache, PivotField,
-    PivotOrigin, PivotStyleInfo, PivotTable, RangeGroup, Subtotal,
+    PivotForm, PivotOrigin, PivotStyleInfo, PivotTable, RangeGroup, Subtotal,
 };
 use crate::model::protection::PasswordAttrs;
 use crate::model::table::{Table, TableColumn, TableStyle};
@@ -1084,6 +1084,7 @@ impl ReadPivot {
 }
 
 /// Reads a pivot table definition: the report's shape, not its data.
+#[expect(clippy::too_many_lines, reason = "one arm per element of the part")]
 fn read_pivot_table<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, path: &str) -> Result<ReadPivot> {
     let xml = read_part(zip, path)?;
     let mut reader = Reader::from_str(&xml);
@@ -1099,7 +1100,10 @@ fn read_pivot_table<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, path: &str) ->
             Ok(Event::Start(ref e) | Event::Empty(ref e)) => match e.local_name().as_ref() {
                 // Only the root: Excel 2010 and later repeat the local name in
                 // `<extLst>` (`x14:pivotTableDefinition`), with none of these.
-                "pivotTableDefinition" if !root => {
+                "pivotTableDefinition" if root => {
+                    out.hide_values_row = attr(e, "hideValuesRow").is_some_and(|v| is_true(&v));
+                }
+                "pivotTableDefinition" => {
                     root = true;
                     out.name = attr(e, "name").unwrap_or_default();
                     out.cache_id = attr(e, "cacheId").and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -1122,6 +1126,14 @@ fn read_pivot_table<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, path: &str) ->
                         default_subtotal: attr(e, "defaultSubtotal").is_none_or(|v| is_true(&v)),
                         show_all: attr(e, "showAll").is_some_and(|v| is_true(&v)),
                         page_item: None,
+                        form: if !attr(e, "outline").is_none_or(|v| is_true(&v)) {
+                            PivotForm::Tabular
+                        } else if attr(e, "compact").is_none_or(|v| is_true(&v)) {
+                            PivotForm::Compact
+                        } else {
+                            PivotForm::Outline
+                        },
+                        subtotals_below: !attr(e, "subtotalTop").is_none_or(|v| is_true(&v)),
                     });
                 }
                 // Only a field's `<items>` hold `<item>`.

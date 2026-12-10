@@ -10,6 +10,16 @@
   as `_xlfn.ANCHORARRAY(A1)`. A formula typed as `XLOOKUP(...)` used to open
   in Excel as `#NAME?`. Text that already has the prefixes is left as it is.
   The parser reads `_xlpm.x` as `x`.
+- Pivot refresh lays out the compact and outline forms, not only tabular:
+  `PivotField::form` (`PivotForm`, compact by default, as Excel makes a
+  report) and `subtotals_below` are read from and written to `<pivotField>`;
+  `PivotTable::hide_values_row` reads and writes `hideValuesRow`;
+  `PivotCaptions` gains `row_labels` and `column_labels`. A field of a
+  foreign date grouping keeps its own subtotal flag, and a whole-number span
+  is labelled as Excel does (`0-9`, not `0-10`). Checked against reports
+  Excel laid out in `tests/pivot.xlsx`. Breaking: a `PivotField` built with
+  `Default` is now laid out compact; set `form: PivotForm::Tabular` for the
+  old layout.
 - A reference a function returns can end a range: `SUM(A1:INDEX(A:A,n))`,
   `INDEX(...):INDEX(...)`, `A1:CHOOSE(...)`, `A1:OFFSET(...)` and
   `XLOOKUP(...):A9` read the rectangle between the two, where they answered
