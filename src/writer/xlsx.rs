@@ -9,9 +9,9 @@
 //!
 //! XML is written by hand rather than through a serializer: the documents are
 //! small, their shape is fixed, and escaping is the only subtlety - which
-//! [`escape`] handles in one place.
+//! `escape` handles in one place.
 
-use crate::error::{Error, Result};
+use crate::error::{CellError, Error, Result};
 use crate::model::{CellValue, Spreadsheet};
 use crate::progress::{Options, Stage};
 use crate::style::{
@@ -68,6 +68,7 @@ pub fn write_xlsx_to_with<W: Write + Seek>(
         super::shape::prepare(super::image::prepare(charts)),
     ));
     let prepared = super::properties::prepare(prepared);
+    let (prepared, mark) = super::metadata::prepare(prepared);
     let book: &Spreadsheet = &prepared;
     let mut zip = zip::ZipWriter::new(sink);
     let opts = zip::write::SimpleFileOptions::default()
@@ -121,6 +122,7 @@ pub fn write_xlsx_to_with<W: Write + Seek>(
                 &strings,
                 &outside,
                 controls.get(i).map_or("", String::as_str),
+                mark,
             ),
         )?;
         // The notes are modelled, so their part is rebuilt rather than
@@ -519,7 +521,8 @@ fn workbook(book: &Spreadsheet) -> String {
             if let Some(comment) = &name.comment {
                 let _ = write!(s, r#" comment="{}""#, escape(comment));
             }
-            let _ = write!(s, ">{}</definedName>", escape(&name.formula));
+            let formula = crate::shared::future::for_file(&name.formula);
+            let _ = write!(s, ">{}</definedName>", escape(&formula));
         }
         s.push_str("</definedNames>");
     }
@@ -1199,6 +1202,7 @@ fn worksheet(
     pool: &StringPool<'_>,
     outside: &[&crate::model::Hyperlink],
     controls: &str,
+    mark: Option<u32>,
 ) -> String {
     let mut s = format!(
         concat!(
@@ -1233,7 +1237,7 @@ fn worksheet(
     // changes; xlsx requires both rows and cells in ascending order. A row can
     // carry a height or be hidden without holding any cell: both sequences are
     // sorted, so those are merged in on the way rather than searched for.
-    let arrays = ArrayFormulas::of(&sheet.array_formulas);
+    let arrays = ArrayFormulas::of(&sheet.array_formulas, &sheet.dynamic_arrays, mark);
     let mut bare_rows = sheet.rows.iter().peekable();
     let mut open_row = None;
     for (at, cell) in sheet.iter() {
@@ -1902,7 +1906,11 @@ fn cf_rule_xml(rule: &crate::model::CfRule, block: usize, index: usize) -> Strin
     }
     s.push('>');
     for formula in &rule.formulas {
-        let _ = write!(s, "<formula>{}</formula>", escape(formula));
+        let _ = write!(
+            s,
+            "<formula>{}</formula>",
+            escape(&crate::shared::future::for_file(formula))
+        );
     }
     if let Some(scale) = &rule.scale {
         s.push_str(&cf_scale_xml(scale));
@@ -2675,10 +2683,18 @@ fn data_validation_xml(dv: &crate::model::DataValidation) -> String {
     }
     let _ = write!(s, r#" sqref="{}">"#, sqref(&dv.sqref));
     if !dv.formula1.is_empty() {
-        let _ = write!(s, "<formula1>{}</formula1>", escape(&dv.formula1));
+        let _ = write!(
+            s,
+            "<formula1>{}</formula1>",
+            escape(&crate::shared::future::for_file(&dv.formula1))
+        );
     }
     if !dv.formula2.is_empty() {
-        let _ = write!(s, "<formula2>{}</formula2>", escape(&dv.formula2));
+        let _ = write!(
+            s,
+            "<formula2>{}</formula2>",
+            escape(&crate::shared::future::for_file(&dv.formula2))
+        );
     }
     s.push_str("</dataValidation>");
     s
@@ -2756,11 +2772,20 @@ struct ArrayFormulas<'a> {
     // ponytail: linear scan per formula cell; old books are mostly single-cell
     // arrays, so this stays short. An interval index if blocks run to thousands.
     blocks: Vec<&'a crate::coordinate::Range>,
+    /// The starts that are dynamic arrays, and the `cm` that says so.
+    dynamic: &'a std::collections::BTreeSet<crate::coordinate::CellRef>,
+    mark: Option<u32>,
 }
 
 impl<'a> ArrayFormulas<'a> {
-    fn of(ranges: &'a [crate::coordinate::Range]) -> Self {
+    fn of(
+        ranges: &'a [crate::coordinate::Range],
+        dynamic: &'a std::collections::BTreeSet<crate::coordinate::CellRef>,
+        mark: Option<u32>,
+    ) -> Self {
         Self {
+            dynamic,
+            mark,
             // Reversed, so that of two arrays claiming one start the first
             // wins, as a search in file order would pick it.
             starts: ranges.iter().rev().map(|r| (r.start, r)).collect(),
@@ -2771,6 +2796,28 @@ impl<'a> ArrayFormulas<'a> {
     /// Whether `at` lies inside somebody else's array.
     fn inside_another(&self, at: crate::coordinate::CellRef) -> bool {
         self.blocks.iter().any(|r| r.contains(at) && r.start != at)
+    }
+}
+
+/// Whether Excel stores this error as a rich value rather than in the cell.
+///
+/// `#SPILL!` and `#CALC!` are newer than the schema's list of errors: Excel
+/// writes the cell as `#VALUE!` with `vm`, an index into `xl/richData`, where
+/// the real error type lives (`tests/fixtures/dynarrays_spill.xlsx`). The
+/// error itself in `<v>` makes Excel repair the sheet.
+fn is_rich(error: CellError) -> bool {
+    matches!(error, CellError::Spill | CellError::Calc)
+}
+
+/// The text of an error in a cell that holds it as a value.
+// ponytail: a rich error goes out as the `#VALUE!` Excel keeps beside it,
+// without the rich value that names it; write `xl/richData` when a value
+// cell holding `#SPILL!` or `#CALC!` matters.
+fn file_error(error: CellError) -> &'static str {
+    if is_rich(error) {
+        "#VALUE!"
+    } else {
+        error.as_str()
     }
 }
 
@@ -2792,7 +2839,7 @@ fn cell_xml(
         CellValue::Empty => format!("<c{attrs}/>"),
         CellValue::Number(n) => format!("<c{attrs}><v>{}</v></c>", number(*n)),
         CellValue::Bool(b) => format!(r#"<c{attrs} t="b"><v>{}</v></c>"#, u8::from(*b)),
-        CellValue::Error(e) => format!(r#"<c{attrs} t="e"><v>{}</v></c>"#, escape(e.as_str())),
+        CellValue::Error(e) => format!(r#"<c{attrs} t="e"><v>{}</v></c>"#, file_error(*e)),
         CellValue::RichText(runs) => match pool.rich.get(&rich_key(runs)) {
             Some(i) => format!(r#"<c{attrs} t="s"><v>{i}</v></c>"#),
             None => format!("<c{attrs}/>"),
@@ -2826,6 +2873,8 @@ fn cell_xml(
                 Some(CellValue::Number(n)) => format!("<v>{}</v>", number(*n)),
                 Some(CellValue::Bool(b)) => format!("<v>{}</v>", u8::from(*b)),
                 Some(CellValue::Text(t)) => format!("<v>{}</v>", escape(t)),
+                // Excel recomputes a formula that comes with no value.
+                Some(CellValue::Error(e)) if is_rich(*e) => String::new(),
                 Some(CellValue::Error(e)) => format!("<v>{}</v>", escape(e.as_str())),
                 _ => String::new(),
             };
@@ -2834,14 +2883,23 @@ fn cell_xml(
             let t = match cached.as_deref() {
                 Some(CellValue::Text(_)) => r#" t="str""#,
                 Some(CellValue::Bool(_)) => r#" t="b""#,
-                Some(CellValue::Error(_)) => r#" t="e""#,
+                Some(CellValue::Error(e)) if !is_rich(*e) => r#" t="e""#,
                 _ => "",
             };
             let f = match arrays.starts.get(&at) {
+                // One cell is written as one cell, as Excel writes it.
+                Some(r) if r.start == r.end => format!(r#"<f t="array" ref="{}">"#, r.start),
                 Some(r) => format!(r#"<f t="array" ref="{r}">"#),
                 None => "<f>".to_owned(),
             };
-            format!("<c{attrs}{t}>{f}{}</f>{value}</c>", escape(formula))
+            let cm = match arrays.mark {
+                Some(cm) if arrays.dynamic.contains(&at) => format!(r#" cm="{cm}""#),
+                _ => String::new(),
+            };
+            format!(
+                "<c{attrs}{t}{cm}>{f}{}</f>{value}</c>",
+                escape(&crate::shared::future::for_file(formula))
+            )
         }
     }
 }
@@ -2958,7 +3016,7 @@ mod tests {
         });
         let empty = crate::model::Spreadsheet::empty();
         let pool = super::collect_shared_strings(&empty);
-        let xml = worksheet(&sheet, &pool, &[], "");
+        let xml = worksheet(&sheet, &pool, &[], "", None);
         assert!(
             xml.contains(r#"<tableParts count="1"><tablePart r:id="rId1"/></tableParts>"#),
             "{xml}"
@@ -3001,7 +3059,7 @@ mod tests {
         sheet.set_row_hidden(row(9), true);
         let empty = crate::model::Spreadsheet::empty();
         let pool = super::collect_shared_strings(&empty);
-        let xml = worksheet(&sheet, &pool, &[], "");
+        let xml = worksheet(&sheet, &pool, &[], "", None);
         let rows: Vec<&str> = xml
             .split("<row r=\"")
             .skip(1)
@@ -3029,7 +3087,7 @@ mod tests {
         let empty = crate::model::Spreadsheet::empty();
         let pool = super::collect_shared_strings(&empty);
         let started = std::time::Instant::now();
-        let xml = worksheet(&sheet, &pool, &[], "");
+        let xml = worksheet(&sheet, &pool, &[], "", None);
         assert!(
             started.elapsed() < std::time::Duration::from_secs(2),
             "took {:?}",
@@ -3070,7 +3128,7 @@ mod tests {
         let empty = crate::model::Spreadsheet::empty();
         let pool = super::collect_shared_strings(&empty);
         let started = std::time::Instant::now();
-        let xml = worksheet(&sheet, &pool, &[], "");
+        let xml = worksheet(&sheet, &pool, &[], "", None);
         assert!(
             started.elapsed() < std::time::Duration::from_secs(2),
             "took {:?}",
@@ -3295,7 +3353,7 @@ mod tests {
         let sheet = crowded_sheet();
         let empty = crate::model::Spreadsheet::empty();
         let pool = super::collect_shared_strings(&empty);
-        let xml = worksheet(&sheet, &pool, &[], "");
+        let xml = worksheet(&sheet, &pool, &[], "", None);
         let written = children_of(&xml, "worksheet");
         assert!(
             written.len() >= 18,

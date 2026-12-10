@@ -2,7 +2,7 @@
 //!
 //! An xls is a stream of records - a two-byte number, a two-byte length, then
 //! that many bytes - kept in the `Workbook` stream of an OLE compound file (see
-//! [`super::ole`]). The globals come first and hold the shared strings, the
+//! `reader::ole`). The globals come first and hold the shared strings, the
 //! formats and the list of sheets; each sheet is a substream that starts where
 //! its `BOUNDSHEET` record says.
 //!
@@ -13,7 +13,7 @@
 //! heights, the workbook's base date, formulas and defined names.
 //!
 //! A formula is stored as tokens rather than text and comes back as text
-//! through [`super::xls_formula`], beside the result the file cached for it.
+//! through `reader::xls_formula`, beside the result the file cached for it.
 //! Shared formulas (`SHRFMLA`) are expanded onto each cell, the way the xlsx
 //! reader expands them. A formula that does not decompile - a data table, an
 //! unknown token - keeps only its cached result.
@@ -22,7 +22,7 @@
 //! character in the workbook's code page rather than UTF-16, one byte per
 //! column, the relative flags of a reference on its row, and sixteen-byte `XF`
 //! records - and named the sheet of a 3D reference inside the token instead of
-//! in an `EXTERNSHEET` entry. All of that is read; [`Biff`] is what tells the
+//! in an `EXTERNSHEET` entry. All of that is read; `Biff` is what tells the
 //! two apart, from the version in the first `BOF`.
 //!
 //! What is not read, and why:
@@ -149,8 +149,20 @@ pub fn read_xls_in(path: impl AsRef<std::path::Path>, page: u16) -> Result<Sprea
 /// # Errors
 /// As [`read_xls`].
 pub fn read_xls_from(bytes: &[u8]) -> Result<Spreadsheet> {
+    read_xls_from_with_password(bytes, super::encryption::DEFAULT_PASSWORD)
+}
+
+/// The same, opening a workbook encrypted with `password`. Without one,
+/// [`read_xls_from`] tries the password Excel uses for a workbook encrypted
+/// only to be opened read-only.
+///
+/// # Errors
+/// As [`read_xls`], and [`Error::WrongPassword`] when the password does not
+/// open the workbook.
+pub fn read_xls_from_with_password(bytes: &[u8], password: &str) -> Result<Spreadsheet> {
     let ole = super::ole::Ole::new(bytes).map_err(Error::Xls)?;
     let stream = workbook_stream(&ole)?;
+    let stream = super::encryption::decrypt_biff(&stream, password)?.unwrap_or(stream);
     let mut book = Reader::new(&stream).read()?;
     book.properties = properties(&ole);
     Ok(book)
@@ -173,6 +185,8 @@ fn properties(ole: &super::ole::Ole<'_>) -> crate::model::DocumentProperties {
 pub fn read_xls_from_in(bytes: &[u8], page: u16) -> Result<Spreadsheet> {
     let ole = super::ole::Ole::new(bytes).map_err(Error::Xls)?;
     let stream = workbook_stream(&ole)?;
+    let stream = super::encryption::decrypt_biff(&stream, super::encryption::DEFAULT_PASSWORD)?
+        .unwrap_or(stream);
     let mut reader = Reader::new(&stream);
     reader.codepage = page;
     reader.forced_codepage = Some(page);

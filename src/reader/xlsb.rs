@@ -7,8 +7,8 @@
 //! byte follows".
 //!
 //! Formulas are tokens, the same reverse Polish stream xls stores, so
-//! [`super::xls_formula`] decompiles them; what differs is how wide a row and
-//! a column are, which is what its [`Dialect`] selects.
+//! `reader::xls_formula` decompiles them; what differs is how wide a row and
+//! a column are, which is what its `Dialect` selects.
 //!
 //! Read-only, and only what a reader is asked for most: values, formulas,
 //! shared strings, number formats, column widths, merges, sheet visibility and

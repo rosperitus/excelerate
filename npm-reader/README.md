@@ -119,6 +119,7 @@ the sheet rather than at a cell, so its row and column are `null`.
 Beyond the cells, a file states rules and names, and those are here too:
 `definedNames()`, `dataValidations(sheet)`, `conditionalFormats(sheet)`,
 `autoFilter(sheet)`, `pivotTables(sheet)`, `arrayFormulas(sheet)`,
+`dynamicArrays(sheet)` (the formulas among them that spill),
 `externalBooks()`, `sheetView(sheet)` (frozen rows and columns, zoom, grid
 lines) and `sheetProtection(sheet)` with `verifySheetPassword`. `Book.readCsv`
 reads CSV with the delimiter stated rather than guessed.

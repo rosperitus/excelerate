@@ -134,6 +134,9 @@ pub enum CellError {
     Na,
     /// `#CALC!` - array calculation error.
     Calc,
+    /// `#SPILL!` - a dynamic array's answer would cover a cell that is not
+    /// empty.
+    Spill,
 }
 
 impl CellError {
@@ -149,6 +152,7 @@ impl CellError {
             Self::Num => "#NUM!",
             Self::Na => "#N/A",
             Self::Calc => "#CALC!",
+            Self::Spill => "#SPILL!",
         }
     }
 
@@ -164,6 +168,7 @@ impl CellError {
             "#NUM!" => Self::Num,
             "#N/A" => Self::Na,
             "#CALC!" => Self::Calc,
+            "#SPILL!" => Self::Spill,
             _ => return None,
         })
     }
@@ -190,6 +195,7 @@ mod tests {
             CellError::Num,
             CellError::Na,
             CellError::Calc,
+            CellError::Spill,
         ] {
             assert_eq!(CellError::parse(e.as_str()), Some(e));
         }

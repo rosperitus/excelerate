@@ -44,17 +44,26 @@ mkdir "$out/web"
 cp "$web"/*.js "$web"/*.d.ts "$web"/*.wasm "$out/web/"
 
 scoped="@rosperitus/$name"
-# The name, and the access a scoped package needs to be public rather than
-# private, which is what npm assumes for a scope.
-python3 - "$out/package.json" "$scoped" "$web/package.json" "$out/web/package.json" <<'PY'
+# The name, the access a scoped package needs to be public rather than
+# private, which is what npm assumes for a scope, and keywords. wasm-pack
+# copies the five that crates.io allows; npm search weighs keywords and has no
+# such limit.
+python3 - "$out/package.json" "$scoped" "$web/package.json" "$out/web/package.json" "$what" <<'PY'
 import json, sys
-path, scoped, web_path, web_out = sys.argv[1:]
+path, scoped, web_path, web_out, what = sys.argv[1:]
 with open(path, encoding="utf-8") as f:
     manifest = json.load(f)
 with open(web_path, encoding="utf-8") as f:
     web = json.load(f)
 manifest["name"] = scoped
 manifest["publishConfig"] = {"access": "public"}
+keywords = ["excel", "xlsx", "xls", "xlsb", "ods", "csv", "spreadsheet",
+            "workbook", "parser", "reader", "wasm", "webassembly", "browser",
+            "typescript", "sheetjs-alternative"]
+if what == "full":
+    keywords += ["writer", "excel-formula", "formula-engine", "calculation-engine",
+                 "excel-like", "recalculate"]
+manifest["keywords"] = keywords
 manifest["files"] = sorted(set(manifest["files"]) | {"web"})
 node = {"types": "./" + manifest["types"], "default": "./" + manifest["main"]}
 browser = {"types": "./web/" + web["types"], "default": "./web/" + web["main"]}

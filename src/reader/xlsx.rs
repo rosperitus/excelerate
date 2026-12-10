@@ -21,7 +21,7 @@ use crate::error::{CellError, Error, Result};
 use crate::model::chart::{Chart, ChartEx, ChartExOrigin, ChartOrigin};
 use crate::model::pivot::{
     CacheField, CacheSource, DataField, DatePart, Grouping, PivotAxis, PivotCache, PivotField,
-    PivotOrigin, PivotStyleInfo, PivotTable, RangeGroup, Subtotal,
+    PivotForm, PivotOrigin, PivotStyleInfo, PivotTable, RangeGroup, Subtotal,
 };
 use crate::model::protection::PasswordAttrs;
 use crate::model::table::{Table, TableColumn, TableStyle};
@@ -112,10 +112,7 @@ pub fn read_xlsx_from_with<R: Read + Seek>(
     let base = workbook_path.rsplit_once('/').map_or("", |(dir, _)| dir);
 
     let rels = read_relationships(&mut zip, &rels_path_for(&workbook_path))?;
-    let shared = match rels.values().find(|r| r.kind.ends_with("/sharedStrings")) {
-        Some(r) => read_shared_strings(&mut zip, &resolve(base, &r.target))?,
-        None => Vec::new(),
-    };
+    let shared = read_string_pool(&mut zip, &rels, base)?;
 
     let mut book = Spreadsheet::empty();
     book.template = matches!(types.get(&workbook_path), Some(t) if t.contains(".template."));
@@ -145,6 +142,7 @@ pub fn read_xlsx_from_with<R: Read + Seek>(
     // Read before the sheets: a report's page filters name their items by
     // index into these.
     let caches = read_pivot_caches(&mut zip, &header.pivot_caches, &rels, base);
+    let meta = read_cell_metadata(&mut zip, &rels, base);
     let sheet_count = header.sheets.len();
     for (done, (name, rel_id, visibility)) in header.sheets.into_iter().enumerate() {
         options.report(Stage::Reading, done, Some(sheet_count), &name);
@@ -161,7 +159,7 @@ pub fn read_xlsx_from_with<R: Read + Seek>(
             styles: &book.styles,
             epoch: book.epoch,
         });
-        let mut sheet = read_sheet(&mut zip, &path, &name, &shared, &links, stream)?;
+        let mut sheet = read_sheet(&mut zip, &path, &name, &shared, &meta, &links, stream)?;
         sheet.shrink_to_fit();
         sheet.visibility = visibility;
         let sheet_base = path.rsplit_once('/').map_or("", |(dir, _)| dir);
@@ -1086,6 +1084,7 @@ impl ReadPivot {
 }
 
 /// Reads a pivot table definition: the report's shape, not its data.
+#[expect(clippy::too_many_lines, reason = "one arm per element of the part")]
 fn read_pivot_table<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, path: &str) -> Result<ReadPivot> {
     let xml = read_part(zip, path)?;
     let mut reader = Reader::from_str(&xml);
@@ -1101,7 +1100,10 @@ fn read_pivot_table<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, path: &str) ->
             Ok(Event::Start(ref e) | Event::Empty(ref e)) => match e.local_name().as_ref() {
                 // Only the root: Excel 2010 and later repeat the local name in
                 // `<extLst>` (`x14:pivotTableDefinition`), with none of these.
-                "pivotTableDefinition" if !root => {
+                "pivotTableDefinition" if root => {
+                    out.hide_values_row = attr(e, "hideValuesRow").is_some_and(|v| is_true(&v));
+                }
+                "pivotTableDefinition" => {
                     root = true;
                     out.name = attr(e, "name").unwrap_or_default();
                     out.cache_id = attr(e, "cacheId").and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -1124,6 +1126,14 @@ fn read_pivot_table<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, path: &str) ->
                         default_subtotal: attr(e, "defaultSubtotal").is_none_or(|v| is_true(&v)),
                         show_all: attr(e, "showAll").is_some_and(|v| is_true(&v)),
                         page_item: None,
+                        form: if !attr(e, "outline").is_none_or(|v| is_true(&v)) {
+                            PivotForm::Tabular
+                        } else if attr(e, "compact").is_none_or(|v| is_true(&v)) {
+                            PivotForm::Compact
+                        } else {
+                            PivotForm::Outline
+                        },
+                        subtotals_below: !attr(e, "subtotalTop").is_none_or(|v| is_true(&v)),
                     });
                 }
                 // Only a field's `<items>` hold `<item>`.
@@ -2202,12 +2212,13 @@ fn read_sheet<R: Read + Seek>(
     path: &str,
     name: &str,
     shared: &[CellValue],
+    meta: &CellMetadata,
     links: &HashMap<String, Relationship>,
     stream: Option<RowStream<'_>>,
 ) -> Result<Worksheet> {
     let part = super::zipxml::open_part(zip, path).map_err(Error::Xlsx)?;
     let sheet = Worksheet::new(name)?;
-    let mut state = SheetReader::new(sheet, path, shared, links, stream);
+    let mut state = SheetReader::new(sheet, path, shared, meta, links, stream);
 
     // The part is parsed as it is inflated rather than read into memory
     // first. The one stretch kept as text is the sheet's own `<extLst>`, which
@@ -2287,7 +2298,20 @@ fn read_sheet<R: Read + Seek>(
             reader.get_mut().get_mut().forget_before(at);
         }
     }
-    Ok(state.sheet)
+    let mut sheet = state.sheet;
+    for dv in &mut sheet.data_validations {
+        for formula in [&mut dv.formula1, &mut dv.formula2] {
+            shown(formula);
+        }
+    }
+    for rule in sheet
+        .conditional_formats
+        .iter_mut()
+        .flat_map(|cf| &mut cf.rules)
+    {
+        rule.formulas.iter_mut().for_each(shown);
+    }
+    Ok(sheet)
 }
 
 /// A reader that keeps what passed through it from a mark on, so a stretch of
@@ -2360,11 +2384,17 @@ struct SheetReader<'a> {
     sheet: Worksheet,
     sheet_dir: &'a str,
     shared: &'a [CellValue],
+    /// What `cm` and `vm` on a cell point at.
+    meta: &'a CellMetadata,
+    /// `vm` of the cell being read.
+    value_mark: Option<usize>,
     links: &'a HashMap<String, Relationship>,
 
     /// The cell being read, and what has been gathered for it so far.
     at: Option<CellRef>,
     kind: CellKind,
+    /// The cell's `cm`, an index into the workbook's cell metadata.
+    cell_mark: Option<u32>,
     style: StyleId,
     value: String,
     formula: String,
@@ -2426,6 +2456,7 @@ impl<'a> SheetReader<'a> {
         sheet: Worksheet,
         path: &'a str,
         shared: &'a [CellValue],
+        meta: &'a CellMetadata,
         links: &'a HashMap<String, Relationship>,
         stream: Option<RowStream<'a>>,
     ) -> Self {
@@ -2433,9 +2464,12 @@ impl<'a> SheetReader<'a> {
             sheet,
             sheet_dir: path.rsplit_once('/').map_or("", |(dir, _)| dir),
             shared,
+            meta,
+            value_mark: None,
             links,
             at: None,
             kind: CellKind::Number,
+            cell_mark: None,
             style: StyleId::default(),
             value: String::new(),
             formula: String::new(),
@@ -2524,6 +2558,8 @@ impl SheetReader<'_> {
             "c" => {
                 self.at = None;
                 self.kind = CellKind::Number;
+                self.cell_mark = None;
+                self.value_mark = None;
                 self.style = StyleId::default();
                 self.value.clear();
                 self.formula.clear();
@@ -2537,6 +2573,8 @@ impl SheetReader<'_> {
                     match attr.key.local_name().as_ref() {
                         "r" => self.at = CellRef::parse(&v).ok(),
                         "t" => self.kind = CellKind::from_attr(&v),
+                        "cm" => self.cell_mark = v.parse().ok(),
+                        "vm" => self.value_mark = v.parse().ok(),
                         "s" => {
                             self.style = v.parse().map(StyleId::from_index).unwrap_or_default();
                         }
@@ -2589,6 +2627,13 @@ impl SheetReader<'_> {
                     && let Some(r) = attr(e, "ref").and_then(|r| Range::parse(&r).ok())
                 {
                     self.sheet.array_formulas.push(r);
+                    if self
+                        .cell_mark
+                        .is_some_and(|cm| self.meta.marks.contains(&cm))
+                        && let Some(at) = self.at
+                    {
+                        self.sheet.dynamic_arrays.insert(at);
+                    }
                 }
             }
             _ => return false,
@@ -2909,11 +2954,28 @@ impl SheetReader<'_> {
                         at,
                         &self.formula,
                     );
-                    let value = if self.runs.is_empty() {
+                    let mut value = if self.runs.is_empty() {
                         build_value(self.kind, &self.value, &text, self.shared)
                     } else {
                         pooled(&std::mem::take(&mut self.runs))
                     };
+                    // The cell says `#VALUE!`; the error it is lives in
+                    // `xl/richData`.
+                    if let Some(&Some(rich)) = self
+                        .value_mark
+                        .and_then(|vm| self.meta.errors.get(vm.checked_sub(1)?))
+                    {
+                        match &mut value {
+                            CellValue::Error(e) => *e = rich,
+                            CellValue::Formula {
+                                cached: Some(cached),
+                                ..
+                            } if matches!(**cached, CellValue::Error(_)) => {
+                                **cached = CellValue::Error(rich);
+                            }
+                            _ => {}
+                        }
+                    }
                     let cell = Cell {
                         value,
                         style: self.style,
@@ -3382,6 +3444,9 @@ fn read_defined_names<R: Read + Seek>(
             _ => {}
         }
     }
+    for name in &mut out {
+        shown(&mut name.formula);
+    }
     Ok(out)
 }
 
@@ -3451,6 +3516,257 @@ fn read_external_link<R: Read + Seek>(
         path: path_of_book,
         sheets,
     })
+}
+
+/// The shared strings the workbook's relationships point at; none if they
+/// point at no pool.
+fn read_string_pool<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    rels: &HashMap<String, Relationship>,
+    base: &str,
+) -> Result<Vec<CellValue>> {
+    match rels.values().find(|r| r.kind.ends_with("/sharedStrings")) {
+        Some(r) => read_shared_strings(zip, &resolve(base, &r.target)),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// What the `cm` and `vm` attributes of cells point at.
+#[derive(Debug, Default)]
+pub(crate) struct CellMetadata {
+    /// The `cm` values that mark a dynamic array ([`dynamic_array_marks`]).
+    marks: Vec<u32>,
+    /// By `vm` less one: the error a cell holds as a rich value, if any.
+    errors: Vec<Option<CellError>>,
+}
+
+/// The workbook's cell metadata part and rich values, if it has them.
+///
+/// The parts themselves stay in `parts` and go back as they came.
+fn read_cell_metadata<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    rels: &HashMap<String, Relationship>,
+    base: &str,
+) -> CellMetadata {
+    let mut part = |kind: &str| {
+        rels.values()
+            .find(|r| r.kind.ends_with(kind))
+            .and_then(|r| read_part(zip, &resolve(base, &r.target)).ok())
+    };
+    let Some(metadata) = part("/sheetMetadata") else {
+        return CellMetadata::default();
+    };
+    let errors = match (part("/rdRichValue"), part("/rdRichValueStructure")) {
+        (Some(values), Some(structures)) => {
+            let errors = rich_errors(&values, &structures);
+            rich_value_marks(&metadata)
+                .into_iter()
+                .map(|i| i.and_then(|i| errors.get(i).copied().flatten()))
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    CellMetadata {
+        marks: dynamic_array_marks(&metadata),
+        errors,
+    }
+}
+
+/// By `vm` less one: the rich value each `<valueMetadata>` block names.
+///
+/// The same indirection as `cm`: `<rc t v>` names a metadata type and a block
+/// of its `<futureMetadata>`, and a block of the type `XLRICHVALUE` holds
+/// `<xlrd:rvb i>`, the index of a rich value.
+fn rich_value_marks(xml: &str) -> Vec<Option<usize>> {
+    let mut reader = Reader::from_str(xml);
+    let mut types: Vec<String> = Vec::new();
+    let mut future: Vec<Option<usize>> = Vec::new();
+    let mut values: Vec<Option<usize>> = Vec::new();
+    // 1: inside the rich value future blocks, 2: inside `valueMetadata`.
+    let mut section = 0;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e) | Event::Empty(e)) => match e.local_name().as_ref() {
+                "metadataType" => types.push(attr(&e, "name").unwrap_or_default()),
+                "futureMetadata" => {
+                    section = u8::from(attr(&e, "name").as_deref() == Some("XLRICHVALUE"));
+                }
+                "valueMetadata" => section = 2,
+                "bk" if section == 1 => future.push(None),
+                "bk" if section == 2 => values.push(None),
+                "rvb" if section == 1 => {
+                    if let Some(last) = future.last_mut() {
+                        *last = attr(&e, "i").and_then(|v| v.parse().ok());
+                    }
+                }
+                "rc" if section == 2 => {
+                    let number = |name| attr(&e, name).and_then(|v| v.parse::<usize>().ok());
+                    let rich = number("t")
+                        .and_then(|t| types.get(t.checked_sub(1)?))
+                        .is_some_and(|n| n == "XLRICHVALUE");
+                    if let (true, Some(v), Some(last)) = (rich, number("v"), values.last_mut()) {
+                        *last = future.get(v).copied().flatten();
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::End(e))
+                if matches!(e.local_name().as_ref(), "futureMetadata" | "valueMetadata") =>
+            {
+                section = 0;
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    values
+}
+
+/// By rich value: the error it stands for, if it is one.
+///
+/// A rich value is a list of `<v>` in the order of its structure's keys; an
+/// error is the structure `_error`, and its kind the key `errorType`.
+fn rich_errors(values: &str, structures: &str) -> Vec<Option<CellError>> {
+    // Each structure: where `errorType` stands, if it is `_error`.
+    let mut kinds: Vec<Option<usize>> = Vec::new();
+    let mut reader = Reader::from_str(structures);
+    let mut keys = 0;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e) | Event::Empty(e)) => match e.local_name().as_ref() {
+                "s" => {
+                    keys = 0;
+                    kinds.push(None);
+                    if attr(&e, "t").as_deref() != Some("_error") {
+                        keys = usize::MAX;
+                    }
+                }
+                "k" if keys != usize::MAX => {
+                    if attr(&e, "n").as_deref() == Some("errorType")
+                        && let Some(last) = kinds.last_mut()
+                    {
+                        *last = Some(keys);
+                    }
+                    keys += 1;
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    let mut reader = Reader::from_str(values);
+    // The position of `errorType` in the value being read, and how many `<v>`
+    // it has had so far.
+    let (mut wanted, mut seen, mut in_v) = (None, 0, false);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) if e.local_name().as_ref() == "rv" => {
+                wanted = attr(&e, "s")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .and_then(|s| kinds.get(s).copied().flatten());
+                seen = 0;
+                out.push(None);
+            }
+            Ok(Event::Start(e)) if e.local_name().as_ref() == "v" => in_v = true,
+            Ok(Event::Text(t)) if in_v => {
+                if wanted == Some(seen)
+                    && let Some(last) = out.last_mut()
+                {
+                    *last = rich_error(t.xml10_content().trim());
+                }
+            }
+            Ok(Event::End(e)) if e.local_name().as_ref() == "v" => {
+                in_v = false;
+                seen += 1;
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The error an `errorType` of a rich value stands for.
+///
+/// Only what a file from Excel has shown: 8 is `#SPILL!`, 13 is `#CALC!`
+/// (`tests/fixtures/dynarrays_spill.xlsx`). Any other stays the `#VALUE!` the
+/// cell itself says.
+fn rich_error(kind: &str) -> Option<CellError> {
+    match kind {
+        "8" => Some(CellError::Spill),
+        "13" => Some(CellError::Calc),
+        _ => None,
+    }
+}
+
+/// The `cm` values of `xl/metadata.xml` that mark a dynamic array.
+///
+/// `cm` on a cell is a 1-based index into `<cellMetadata>`; each block there
+/// holds `<rc t v>`, where `t` is a 1-based index into `<metadataTypes>` and
+/// `v` a 0-based index into the `<futureMetadata>` of that type's name. A
+/// dynamic array is the type `XLDAPR` whose future block says `fDynamic="1"`.
+/// Excel writes nothing else into the part today, but the indirection is the
+/// format's, so it is followed rather than assumed.
+pub(crate) fn dynamic_array_marks(xml: &str) -> Vec<u32> {
+    #[derive(PartialEq)]
+    enum In {
+        Other,
+        Future,
+        Cells,
+    }
+    let mut reader = Reader::from_str(xml);
+    let mut types: Vec<String> = Vec::new();
+    // Each `XLDAPR` future block, in order: whether it is dynamic.
+    let mut future: Vec<bool> = Vec::new();
+    let mut cells: Vec<Vec<(usize, usize)>> = Vec::new();
+    let mut section = In::Other;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e) | Event::Empty(e)) => match e.local_name().as_ref() {
+                "metadataType" => types.push(attr(&e, "name").unwrap_or_default()),
+                "futureMetadata" if attr(&e, "name").as_deref() == Some("XLDAPR") => {
+                    section = In::Future;
+                }
+                "cellMetadata" => section = In::Cells,
+                "bk" if section == In::Future => future.push(false),
+                "bk" if section == In::Cells => cells.push(Vec::new()),
+                "dynamicArrayProperties" if section == In::Future => {
+                    if let Some(last) = future.last_mut() {
+                        *last = attr(&e, "fDynamic").as_deref() == Some("1");
+                    }
+                }
+                "rc" if section == In::Cells => {
+                    let number = |name| attr(&e, name).and_then(|v| v.parse::<usize>().ok());
+                    if let (Some(t), Some(v), Some(block)) =
+                        (number("t"), number("v"), cells.last_mut())
+                    {
+                        block.push((t, v));
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::End(e))
+                if matches!(e.local_name().as_ref(), "futureMetadata" | "cellMetadata") =>
+            {
+                section = In::Other;
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    let dynamic = |&(t, v): &(usize, usize)| {
+        t.checked_sub(1)
+            .and_then(|t| types.get(t))
+            .is_some_and(|n| n == "XLDAPR")
+            && future.get(v).copied().unwrap_or(false)
+    };
+    (1..)
+        .zip(&cells)
+        .filter(|(_, block)| block.iter().any(dynamic))
+        .map(|(cm, _)| cm)
+        .collect()
 }
 
 /// One cached value, by the type tag the cache writes on it.
@@ -3831,6 +4147,14 @@ impl CellKind {
     }
 }
 
+/// Formula text as Excel's formula bar shows it, rather than as the file
+/// stores it; the writer puts the stored form back.
+fn shown(formula: &mut String) {
+    if let std::borrow::Cow::Owned(text) = crate::shared::future::for_display(formula) {
+        *formula = text;
+    }
+}
+
 /// Turns the raw text of a cell into a value.
 fn build_value(kind: CellKind, raw: &str, formula: &str, shared: &[CellValue]) -> CellValue {
     if !formula.is_empty() {
@@ -3845,7 +4169,7 @@ fn build_value(kind: CellKind, raw: &str, formula: &str, shared: &[CellValue]) -
             (!raw.is_empty()).then(|| Box::new(scalar(kind, raw, shared)))
         };
         return CellValue::Formula {
-            formula: formula.to_owned(),
+            formula: crate::shared::future::for_display(formula).into_owned(),
             cached,
         };
     }

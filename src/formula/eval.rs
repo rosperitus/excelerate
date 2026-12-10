@@ -312,7 +312,7 @@ impl<'a> Engine<'a> {
     /// takes when that branch is one of these.
     ///
     /// ponytail: a reference built any other way (`INDEX` with computed
-    /// positions, `XLOOKUP` returning a range, `LET` naming one) arrives as an
+    /// positions, `LET` naming one) arrives as an
     /// array and shows its top left value, because values carry no address.
     /// Narrowing those means a reference value in `Value`.
     pub(crate) fn eval_value(&mut self, origin: Origin, expr: &Expr) -> Value {
@@ -443,6 +443,9 @@ impl<'a> Engine<'a> {
                 let (sheet, range) = self.resolve_table(origin, reference).ok()?;
                 (Some(sheet), range)
             }
+            // `A1:INDEX(A:A, n)`: each side is any reference, one cell or
+            // computed, and the answer is the rectangle covering both.
+            Expr::Binary(BinaryOp::Span, a, b) => self.span_area(origin, a, b, depth)?,
             // A name standing for a name is followed, but not for ever.
             Expr::Name(name)
                 if depth < 8 && !self.scope.iter().any(|(b, _)| b.eq_ignore_ascii_case(name)) =>
@@ -511,6 +514,14 @@ impl<'a> Engine<'a> {
                 let taken = args.get(index as usize)?;
                 return self.area_within(origin, taken, depth, single);
             }
+            // `XLOOKUP` answers with a row or column of its return range, so
+            // `XLOOKUP(...):A9` and `SUM(XLOOKUP(...))` read cells.
+            Expr::Call { name, args } if name == "XLOOKUP" && args.len() >= 3 => {
+                if !single && !may_be_area(&args[2]) {
+                    return None;
+                }
+                self.xlookup_area(origin, args, depth)?
+            }
             // Built at run time, so a single cell is returned too: the caller
             // would otherwise compute the reference a second time to read it.
             Expr::Call { name, args } if name == "OFFSET" => {
@@ -522,6 +533,67 @@ impl<'a> Engine<'a> {
             _ => return None,
         };
         (single || area.start != area.end).then_some((sheet, area))
+    }
+
+    /// The rectangle covering both sides of `:`, each any reference.
+    fn span_area(
+        &mut self,
+        origin: Origin,
+        a: &Expr,
+        b: &Expr,
+        depth: u8,
+    ) -> Option<(Option<String>, Range)> {
+        let (left, x) = self.area_within(origin, a, depth, true)?;
+        let (right, y) = self.area_within(origin, b, depth, true)?;
+        // Two sheets named apart is not one rectangle.
+        if let (Some(l), Some(r)) = (&left, &right)
+            && !same_name(l, r)
+        {
+            return None;
+        }
+        let area = Range {
+            start: CellRef::new(x.start.col.min(y.start.col), x.start.row.min(y.start.row)),
+            end: CellRef::new(x.end.col.max(y.end.col), x.end.row.max(y.end.row)),
+        };
+        Some((left.or(right), area))
+    }
+
+    /// The row or column of its return range that `XLOOKUP` answers with.
+    fn xlookup_area(
+        &mut self,
+        origin: Origin,
+        args: &[Expr],
+        depth: u8,
+    ) -> Option<(Option<String>, Range)> {
+        let (_, lookup) = self.area_within(origin, &args[1], depth, true)?;
+        let (sheet, back) = self.area_within(origin, &args[2], depth, true)?;
+        let mut wanted = vec![args[0].clone(), args[1].clone()];
+        wanted.extend(args.get(4..).into_iter().flatten().cloned());
+        let call = Expr::Call {
+            name: "XMATCH".into(),
+            args: wanted,
+        };
+        let at = self.eval_value(origin, &call).number().ok()?;
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a position XMATCH found, within the sheet"
+        )]
+        let k = (at as u32).checked_sub(1)?;
+        let area = if lookup.height() == 1 && lookup.width() > 1 {
+            let col = Col::new(back.start.col.index().checked_add(k)?)?;
+            (col <= back.end.col).then_some(Range {
+                start: CellRef::new(col, back.start.row),
+                end: CellRef::new(col, back.end.row),
+            })?
+        } else {
+            let row = Row::new(back.start.row.index().checked_add(k)?)?;
+            (row <= back.end.row).then_some(Range {
+                start: CellRef::new(back.start.col, row),
+                end: CellRef::new(back.end.col, row),
+            })?
+        };
+        Some((sheet, area))
     }
 
     /// An `INDEX` position computed: 0 or left out for the whole row or
@@ -1145,11 +1217,14 @@ impl<'a> Engine<'a> {
     /// `A1:A2:B1` is `A1:B2`: a colon between two areas spans them, the same
     /// as it does between two cells.
     fn span(&mut self, origin: Origin, a: &Expr, b: &Expr) -> Value {
-        let Some((sheet, range)) = spanned(&Expr::Binary(
-            BinaryOp::Span,
-            Box::new(a.clone()),
-            Box::new(b.clone()),
-        )) else {
+        let whole = Expr::Binary(BinaryOp::Span, Box::new(a.clone()), Box::new(b.clone()));
+        let Some((sheet, range)) = self.reference_of(origin, &whole) else {
+            // A side that fails says why, as `INDEX` past its range says `#REF!`.
+            for side in [a, b] {
+                if let Some(e) = self.eval_expr(origin, side).error() {
+                    return Value::Error(e);
+                }
+            }
             return Value::Error(CellError::Value);
         };
         self.range(origin, sheet.as_deref(), range)
@@ -1195,7 +1270,7 @@ fn may_be_area(expr: &Expr) -> bool {
         Expr::Range { range, .. } => range.start != range.end,
         Expr::Structured(_) | Expr::Name(_) => true,
         Expr::Call { name, args } => match name.as_str() {
-            "INDEX" | "OFFSET" | "INDIRECT" => true,
+            "INDEX" | "OFFSET" | "INDIRECT" | "XLOOKUP" => true,
             "IF" | "CHOOSE" => args.iter().skip(1).any(may_be_area),
             _ => false,
         },
@@ -1432,7 +1507,7 @@ pub fn recalculate(book: &mut Spreadsheet, sheet: Option<usize>, options: &Optio
             }
         }
     }
-    store(book, results)
+    store(book, results, options)
 }
 
 /// Computes `nodes` and answers what each one worked out, in waves so that a
@@ -1673,16 +1748,60 @@ fn settles(before: &Value, after: &Value, tolerance: f64) -> bool {
 
 /// Writes what a pass worked out into the cells' caches, and answers how many
 /// there were.
-fn store(book: &mut Spreadsheet, results: Vec<(usize, CellRef, Value)>) -> usize {
-    let computed = results.len();
+///
+/// A dynamic array whose answer changed size covers cells it did not, or
+/// leaves cells it covered; the formulas reading those are computed again,
+/// round after round until the spills hold still.
+fn store(
+    book: &mut Spreadsheet,
+    results: Vec<(usize, CellRef, Value)>,
+    options: &Options<'_>,
+) -> usize {
+    let mut computed = results.len();
+    let mut moved = lay_out(book, results);
+    // ponytail: the index is rebuilt each round, which costs what building
+    // it costs (a second on the largest book in the corpus); only a spill
+    // that changed size pays it. A spill whose size depends on what reads it
+    // is a cycle, and the cap ends it where Excel would show it.
+    for _ in 0..MAX_SPILL_ROUNDS {
+        if moved.is_empty() {
+            break;
+        }
+        let deps = Dependencies::of(book);
+        let results = deps.compute_from(book, &moved, options);
+        computed += results.len();
+        moved = lay_out(book, results);
+    }
+    computed
+}
+
+/// How many times a change of spill size is followed through its readers.
+const MAX_SPILL_ROUNDS: usize = 16;
+
+/// Puts results into the cells' caches and lays the arrays out over their
+/// areas. Answers the cells a dynamic array newly covers or no longer does.
+fn lay_out(book: &mut Spreadsheet, results: Vec<(usize, CellRef, Value)>) -> Vec<(usize, CellRef)> {
+    let mut moved = Vec::new();
     for (index, at, value) in results {
         let Some(sheet) = book.sheet_mut(index) else {
             continue;
         };
+        if !matches!(
+            sheet.get(at).map(|c| &c.value),
+            Some(CellValue::Formula { .. })
+        ) {
+            continue;
+        }
+        if sheet.dynamic_arrays.contains(&at) {
+            let (shown, changed) = spill(sheet, at, &value);
+            if let CellValue::Formula { cached, .. } = &mut sheet.entry(at).value {
+                *cached = Some(Box::new(stored(&shown)));
+            }
+            moved.extend(changed.into_iter().map(|cell| (index, cell)));
+            continue;
+        }
         if let CellValue::Formula { cached, .. } = &mut sheet.entry(at).value {
             *cached = Some(Box::new(stored(&value)));
-        } else {
-            continue;
         }
         // The rest of an array formula's area holds the rest of its answer.
         let Some(area) = sheet
@@ -1697,7 +1816,68 @@ fn store(book: &mut Spreadsheet, results: Vec<(usize, CellRef, Value)>) -> usize
             sheet.entry(cell).value = stored(&area_value(&value, area, cell));
         }
     }
-    computed
+    moved
+}
+
+/// Spills a dynamic array's answer from its formula's cell, as Excel 365
+/// does: the area is as large as the answer, and an answer that would cover a
+/// cell holding something, a merged cell or the sheet's edge is `#SPILL!`
+/// with nothing spilled. Answers what the formula's own cell shows and the
+/// cells whose part in the spill changed.
+fn spill(sheet: &mut crate::model::Worksheet, at: CellRef, value: &Value) -> (Value, Vec<CellRef>) {
+    let position = sheet.array_formulas.iter().position(|a| a.start == at);
+    let before = position.map_or_else(|| Range::new(at, at), |p| sheet.array_formulas[p]);
+    let (height, width) = match value {
+        Value::Array(rows) if !rows.is_empty() => (
+            rows.len(),
+            rows.iter().map(Vec::len).max().unwrap_or(1).max(1),
+        ),
+        _ => (1, 1),
+    };
+    let end = u32::try_from(height - 1)
+        .ok()
+        .and_then(|h| Row::new(at.row.index().checked_add(h)?))
+        .zip(
+            u32::try_from(width - 1)
+                .ok()
+                .and_then(|w| Col::new(at.col.index().checked_add(w)?)),
+        );
+    let after = end
+        .filter(|_| height.saturating_mul(width) <= MAX_RANGE_CELLS)
+        .map(|(row, col)| Range::new(at, CellRef::new(col, row)))
+        .filter(|area| {
+            // Cells the spill covered already are its own; anything else that
+            // holds a value is in the way.
+            let free = area.cells().skip(1).all(|cell| {
+                before.contains(cell)
+                    || sheet
+                        .get(cell)
+                        .is_none_or(|c| matches!(c.value, CellValue::Empty))
+            });
+            free && !sheet.merges.iter().any(|m| m.intersects(area))
+        });
+    let (area, shown) = match after {
+        Some(area) => (area, area_value(value, area, at)),
+        None => (Range::new(at, at), Value::Error(CellError::Spill)),
+    };
+    let mut changed = Vec::new();
+    for cell in before.cells().skip(1) {
+        if !area.contains(cell) {
+            sheet.entry(cell).value = CellValue::Empty;
+            changed.push(cell);
+        }
+    }
+    for cell in area.cells().skip(1) {
+        if !before.contains(cell) {
+            changed.push(cell);
+        }
+        sheet.entry(cell).value = stored(&area_value(value, area, cell));
+    }
+    match position {
+        Some(p) => sheet.array_formulas[p] = area,
+        None => sheet.array_formulas.push(area),
+    }
+    (shown, changed)
 }
 
 /// The areas of the workbook's array formulas wider than one cell, by their
@@ -1783,14 +1963,8 @@ pub fn recalculate_cell_with(
         };
         engine.eval(Origin::new(sheet, at), &formula)
     };
-    let Some(s) = book.sheet_mut(sheet) else {
-        return false;
-    };
-    let CellValue::Formula { cached, .. } = &mut s.entry(at).value else {
-        return false;
-    };
-    *cached = Some(Box::new(stored(&value)));
-    true
+    // Through `store`, so that an array formula lays its answer out too.
+    store(book, vec![(sheet, at, value)], options) > 0
 }
 
 /// How long an engine waits for another to finish a formula it wants, in
@@ -2441,6 +2615,18 @@ impl Dependencies {
         changed: &[(usize, CellRef)],
         options: &Options<'_>,
     ) -> usize {
+        let results = self.compute_from(book, changed, options);
+        store(book, results, options)
+    }
+
+    /// What the formulas reading one of `changed` work out to, without
+    /// storing it.
+    fn compute_from(
+        &self,
+        book: &Spreadsheet,
+        changed: &[(usize, CellRef)],
+        options: &Options<'_>,
+    ) -> Vec<(usize, CellRef, Value)> {
         let nodes = self.affected(changed);
         let stale: HashSet<(usize, CellRef)> = nodes
             .iter()
@@ -2468,15 +2654,14 @@ impl Dependencies {
         let placed: HashMap<usize, usize> =
             nodes.iter().enumerate().map(|(k, &i)| (i, k)).collect();
         let blank = Expr::Missing;
-        let results = pass(
+        pass(
             book,
             self,
             &nodes,
             &|i| placed.get(&i).map_or(&blank, |&k| &trees[k]),
             Some(&stale),
             options,
-        );
-        store(book, results)
+        )
     }
 
     /// The pass as it was before the waves: one formula at a time, in an order
@@ -2484,10 +2669,10 @@ impl Dependencies {
     /// under the index.
     fn recompute_one_by_one(
         &self,
-        book: &mut Spreadsheet,
+        book: &Spreadsheet,
         nodes: &[usize],
         options: &Options<'_>,
-    ) -> usize {
+    ) -> Vec<(usize, CellRef, Value)> {
         let order = self.ordered(nodes);
         let mut results = Vec::new();
         {
@@ -2509,7 +2694,7 @@ impl Dependencies {
                 results.push((sheet, at, value));
             }
         }
-        store(book, results)
+        results
     }
 }
 

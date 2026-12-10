@@ -12,7 +12,7 @@ use super::image::{free_path, set_attribute};
 use super::xlsx::relative_target;
 use super::xmlesc::escape;
 use crate::error::{Error, Result};
-use crate::model::pivot::{CacheField, Grouping, PivotCache, PivotTable};
+use crate::model::pivot::{CacheField, Grouping, PivotCache, PivotForm, PivotTable};
 use crate::model::{Attachment, Spreadsheet};
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -370,6 +370,7 @@ fn field_group(s: &mut String, fields: &CacheFields<'_>, at: usize, grouping: &G
     s.push_str("</fieldGroup>");
 }
 
+#[expect(clippy::too_many_lines, reason = "the part in schema order")]
 fn render_table(table: &PivotTable, cache: &PivotCache) -> String {
     let fields = expand_fields(cache);
     let mut s = format!(
@@ -471,6 +472,13 @@ fn render_table(table: &PivotTable, cache: &PivotCache) -> String {
         flag(style.show_row_stripes),
         flag(style.show_column_stripes)
     );
+    if table.hide_values_row {
+        s.push_str(concat!(
+            r#"<extLst><ext uri="{962EF5D1-5CA2-4c93-8EF4-DBF5C05439D2}" "#,
+            r#"xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">"#,
+            r#"<x14:pivotTableDefinition hideValuesRow="1"/></ext></extLst>"#
+        ));
+    }
     s.push_str("</pivotTableDefinition>");
     s
 }
@@ -520,6 +528,16 @@ fn render_fields(s: &mut String, table: &PivotTable, fields: &CacheFields<'_>) {
         });
         if model.is_some_and(|f| !f.default_subtotal) {
             s.push_str(r#" defaultSubtotal="0""#);
+        }
+        let form = model.map_or(PivotForm::Compact, |f| f.form);
+        if form != PivotForm::Compact {
+            s.push_str(r#" compact="0""#);
+        }
+        if form == PivotForm::Tabular {
+            s.push_str(r#" outline="0""#);
+        }
+        if model.is_some_and(|f| f.subtotals_below) {
+            s.push_str(r#" subtotalTop="0""#);
         }
         let shared = field.shared_items.len();
         let items = shared + usize::from(model.is_some_and(|f| f.default_subtotal));

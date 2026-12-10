@@ -1,15 +1,47 @@
-# Excelerate
+<h1 align="center">Excelerate</h1>
 
-Read, write and recalculate spreadsheets in pure Rust.
+<p align="center">
+  <b>Read, write and recalculate Excel files in pure Rust.</b>
+</p>
 
-Opens `.xlsx`, `.xlsb`, `.xls`, `.ods`, `.csv`, `.html`, `.slk`, `.gnumeric`
+<p align="center">
+  <a href="https://crates.io/crates/excelerate"><img alt="crates.io" src="https://img.shields.io/crates/v/excelerate.svg"></a>
+  <a href="https://docs.rs/excelerate"><img alt="docs.rs" src="https://img.shields.io/docsrs/excelerate"></a>
+  <a href="https://www.npmjs.com/package/@rosperitus/excelerate"><img alt="npm" src="https://img.shields.io/npm/v/@rosperitus/excelerate.svg"></a>
+  <a href="https://github.com/rosperitus/excelerate/actions/workflows/rust.yml"><img alt="CI" src="https://github.com/rosperitus/excelerate/actions/workflows/rust.yml/badge.svg"></a>
+  <img alt="MSRV 1.92" src="https://img.shields.io/badge/rust-1.92%2B-orange.svg">
+  <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
+</p>
+
+<p align="center">
+  <a href="#why-you-might-want-it">Why</a> ·
+  <a href="#use-cases-step-by-step">Use cases</a> ·
+  <a href="#from-javascript">JavaScript</a> ·
+  <a href="#formats">Formats</a> ·
+  <a href="#docs">Docs</a>
+</p>
+
+Excelerate is a Rust library for Excel and other spreadsheet files. It opens
+`.xlsx`, `.xlsm`, `.xlsb`, `.xls`, `.ods`, `.csv`, `.html`, `.slk`, `.gnumeric`
 and SpreadsheetML 2003, hands you the workbook as a plain Rust struct, evaluates
-formulas (518 Excel functions and counting) and writes the whole thing back.
+Excel formulas (518 functions and counting) and writes the whole thing back.
 No Excel, no LibreOffice, no COM, no headless anything - just the crate.
+
+The formula engine is an Excel-like, Excel-compatible calculation engine: it
+follows Excel's rules for implicit intersection, array arguments, error
+propagation, the 1900 leap-year bug and binary-search lookups, and after an edit
+it recalculates only what the edit reaches. On a 23-sheet workbook with 651,614
+formulas it reproduces the values Excel stored for all but 9.
+
+| 10 formats | 518 Excel functions | 0 `unsafe` | xlsx · xls · ods · csv · html |
+|:--:|:--:|:--:|:--:|
+| read | evaluated | lines | written back |
+
+## Quick start
 
 ```toml
 [dependencies]
-excelerate = "0.18"
+excelerate = "0.19"
 ```
 
 ```rust,no_run
@@ -32,7 +64,9 @@ takes numbers, and `CellRef::parse` takes text that arrives at run time.
   opens as xlsx. The extension only gets a vote when the bytes stay quiet.
 - **Formulas actually run.** Recalculate the whole book, one sheet, or just
   what an edit touched - the incremental path is roughly 20x cheaper on a book
-  with 20k formulas.
+  with 20k formulas. Dynamic arrays spill as in Excel 365, `#SPILL!` included,
+  and formulas typed bare (`XLOOKUP`, `LET`, `FILTER`) are written with the
+  prefixes Excel needs to open them.
 - **Round-trips without eating your file.** Read -> write -> read keeps styles,
   merges, conditional formatting, protection, autofilters with their sort
   state, sparklines and print setup; text with a colour or font change
@@ -58,21 +92,10 @@ takes numbers, and `CellRef::parse` takes text that arrives at run time.
 ## Use cases, step by step
 
 Each block below runs as a test (`cargo test --doc`), against the files in
-[`tests/fixtures/`](tests/fixtures), so the asserts are the answers you get.
+[`tests/fixtures/`](tests/fixtures), so the asserts are the answers you get. Click a title to open it.
 
-1. [Read a workbook and pull values out](#read-a-workbook-and-pull-values-out)
-2. [Build a report from scratch](#build-a-report-from-scratch)
-3. [Change an input, recalculate what depends on it](#change-an-input-recalculate-what-depends-on-it)
-4. [Insert rows and sort; formulas follow](#insert-rows-and-sort-formulas-follow)
-5. [Convert between formats in memory](#convert-between-formats-in-memory)
-6. [Import a CSV with `;` and a decimal comma](#import-a-csv-with--and-a-decimal-comma)
-7. [Ask a table by name](#ask-a-table-by-name)
-8. [Notes, links, a drop-down and a password](#notes-links-a-drop-down-and-a-password)
-9. [Your own function, with a progress callback](#your-own-function-with-a-progress-callback)
-10. [See how a cell is styled](#see-how-a-cell-is-styled)
-11. [Title, author and your own fields](#title-author-and-your-own-fields)
-
-### Read a workbook and pull values out
+<details>
+<summary><b>Read a workbook and pull values out</b></summary>
 
 ```rust
 use excelerate::model::CellValue;
@@ -101,7 +124,10 @@ for (at, cell) in sheet.iter() {
 # Ok::<(), excelerate::Error>(())
 ```
 
-### Build a report from scratch
+</details>
+
+<details>
+<summary><b>Build a report from scratch</b></summary>
 
 Styles live in the workbook and a cell holds an id into them. `intern` hands
 back the same id for the same style, so a thousand money cells cost one entry.
@@ -139,11 +165,11 @@ sheet.set_styled(at!("B4"), CellValue::formula("SUM(B2:B3)"), money);
 // 4. A wider first column, and the header row frozen when scrolling.
 sheet.set_column_width(Col::from_letters("A")?, Some(18.0));
 sheet.view.pane = Some(Pane {
-    x_split: 0,
     y_split: 1,
     top_left_cell: Some(at!("A2")),
     active_pane: PanePosition::BottomLeft,
     state: PaneState::Frozen,
+    ..Pane::default()
 });
 book.add_sheet(sheet)?;
 
@@ -158,7 +184,10 @@ assert_eq!(again.formatted(0, at!("B4")), "1,530.50");
 # Ok::<(), excelerate::Error>(())
 ```
 
-### Change an input, recalculate what depends on it
+</details>
+
+<details>
+<summary><b>Change an input, recalculate what depends on it</b></summary>
 
 `recalculate` computes the whole workbook. After an edit, `Dependencies`
 computes only the formulas that read what changed; build it once and keep it
@@ -197,7 +226,10 @@ assert_eq!(book.sheets()[0].get(a3).and_then(|c| c.value.as_number()), Some(41.0
 When you change a formula rather than a value, tell the index with
 `deps.note(&book, sheet, cell)`.
 
-### Insert rows and sort; formulas follow
+</details>
+
+<details>
+<summary><b>Insert rows and sort; formulas follow</b></summary>
 
 Grid edits rewrite every formula in the workbook that points past the edit, on
 every sheet, the way Excel does. A copy rewrites the copied formulas; a sort
@@ -237,7 +269,10 @@ assert_eq!(first, Some(&CellValue::text("Coffee")));
 [docs/editing.md](docs/editing.md) has the rules each edit follows, and
 columns, cells, copy, move, fill and sheet renames.
 
-### Convert between formats in memory
+</details>
+
+<details>
+<summary><b>Convert between formats in memory</b></summary>
 
 A server that receives a file as bytes never needs a temp file. The name is
 optional and only helps when the bytes are ambiguous, as CSV is.
@@ -262,7 +297,10 @@ assert!(xlsx.starts_with(b"PK") && ods.starts_with(b"PK"));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-### Import a CSV with `;` and a decimal comma
+</details>
+
+<details>
+<summary><b>Import a CSV with <code>;</code> and a decimal comma</b></summary>
 
 A CSV from a Russian or German Excel writes `1 234,50`. Say which characters
 are which, and the field becomes the number 1234.5.
@@ -292,7 +330,10 @@ assert_eq!(amount, Some(1234.5));
 Without a `delimiter`, the reader picks the one that splits the lines most
 evenly, and a leading `sep=;` line wins over both.
 
-### Ask a table by name
+</details>
+
+<details>
+<summary><b>Ask a table by name</b></summary>
 
 An Excel table has a name, and formulas can use it instead of an address:
 `Sales[Amount]` keeps pointing at the column when rows are added. The engine
@@ -318,7 +359,10 @@ assert!(matches!(north, Value::Number(n) if n == 260.0));
 # Ok::<(), excelerate::Error>(())
 ```
 
-### Notes, links, a drop-down and a password
+</details>
+
+<details>
+<summary><b>Notes, links, a drop-down and a password</b></summary>
 
 Everything on a sheet that is not a cell is a plain field of `Worksheet`.
 
@@ -338,7 +382,7 @@ sheet.comments.insert(b2, Comment {
     author: "Sales".to_owned(),
     text: vec![TextRun { text: "Check the rate on the day of shipping".to_owned(), font: None }],
     visible: true, // shown all the time, not only on hover
-    size: None,    // Excel's default box
+    ..Comment::default() // Excel's default box, and any field added later
 });
 
 // 2. A link on A1.
@@ -378,7 +422,10 @@ assert!(sheet.protection.password.as_ref().is_some_and(|p| p.verify("secret")));
 Merges, autofilters, conditional formats, print setup and the rest are in
 [docs/sheet-features.md](docs/sheet-features.md).
 
-### Your own function, with a progress callback
+</details>
+
+<details>
+<summary><b>Your own function, with a progress callback</b></summary>
 
 A workbook may call a function Excel does not have, say one your add-in
 provided. Register it and formulas that use it compute; leave it out and they
@@ -422,7 +469,10 @@ assert!(reports.get() > 0);
 
 A built-in name always stays built in: registering `SUM` does not replace it.
 
-### See how a cell is styled
+</details>
+
+<details>
+<summary><b>See how a cell is styled</b></summary>
 
 ```rust
 use excelerate::{at, reader};
@@ -442,7 +492,10 @@ println!("fill {:?}, borders {:?}", style.fill, style.borders);
 [docs/styles.md](docs/styles.md) covers colours, themes, number formats and
 rich text inside a cell.
 
-### Title, author and your own fields
+</details>
+
+<details>
+<summary><b>Title, author and your own fields</b></summary>
 
 What Excel shows under File > Info travels with the workbook in xlsx, xls and
 ODS, along with the fields a user adds under Custom.
@@ -472,6 +525,8 @@ assert_eq!(again.properties.title.as_deref(), Some("Q3 sales"));
 assert_eq!(again.properties.custom("pages"), Some(&PropertyValue::Integer(12)));
 # Ok::<(), excelerate::Error>(())
 ```
+
+</details>
 
 ## From JavaScript
 

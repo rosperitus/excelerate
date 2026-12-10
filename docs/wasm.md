@@ -146,6 +146,7 @@ most of what they do writes.
 | `documentProperties()` / `setDocumentProperties(patch)` | title, author, dates, company and the user's own fields; the patch sets what it names, `null` clears, `custom` replaces the list |
 | `dataValidations(sheet)` / `conditionalFormats(sheet)` / `autoFilter(sheet)` | the rules over a sheet |
 | `pivotTables(sheet)` / `arrayFormulas(sheet)` / `externalBooks()` | pivot reports, array areas, the workbooks this one reads |
+| `dynamicArrays(sheet)` / `setDynamicArray(sheet, address, formula)` | formulas that spill as in Excel 365; `recalculate` sizes the area or gives `#SPILL!` |
 | `protectSheet(sheet, password?)` / `unprotectSheet` / `sheetProtection(sheet)` / `verifySheetPassword` | the lock Excel offers under "Protect Sheet" - it stops editing, it does not encrypt |
 | `protectWorkbook(password?, windows?)` / `unprotectWorkbook` / `workbookProtection()` | the same for the workbook's structure |
 | `Book.readCsv(bytes, options)` / `toCsv(sheet, options)` | CSV with the delimiter and the rest stated rather than guessed |
@@ -158,6 +159,7 @@ most of what they do writes.
 | `setIteration({ maxIterations?, tolerance? } or null)` / `iteration()` | Excel's iterative calculation: step cycles instead of `#REF!` |
 | `registerFunction(name, fn)` / `unregisterFunction` / `registeredFunctions()` | functions of your own for names no built-in claims |
 | `toXlsx(onProgress?)` / `toOds()` / `toXls()` | the workbook as bytes |
+| `toEncryptedXlsx(password, onProgress?)` | xlsx that opens only with `password`, encrypted as Excel 2010+ does it |
 | `toHtml(sheet?, fragment?)` / `toCsv(sheet, options?)` | the workbook as text |
 | `free()` | release the wasm memory it holds |
 

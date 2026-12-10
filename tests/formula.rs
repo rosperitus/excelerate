@@ -97,6 +97,7 @@ fn show(v: &Value) -> String {
                 .collect();
             format!("{{{}}}", rows.join("; "))
         }
+        other => format!("{other:?}"),
     }
 }
 
@@ -500,6 +501,28 @@ fn a_colon_between_areas_spans_them() {
 }
 
 #[test]
+fn a_reference_a_function_returns_can_end_a_range() {
+    check(&[
+        // The running-total idiom of financial models.
+        ("SUM(A1:INDEX(A:A,2))", "3"),
+        ("SUM(INDEX(A1:A3,2):A3)", "5"),
+        ("SUM(INDEX(A1:A3,1):INDEX(D1:D3,3))", "#DIV/0!"),
+        ("ROWS(A1:INDEX(A:A,4))", "4"),
+        ("SUM(A1:CHOOSE(2,A2,A3))", "6"),
+        ("SUM(A1:IF(TRUE,A2,A3))", "3"),
+        ("SUM(A1:OFFSET(A1,2,0))", "6"),
+        ("SUM(Data!A1:INDEX(Data!A1:A3,2))", "3"),
+        // A side that fails says why.
+        ("SUM(A1:INDEX(A1:A3,9))", "#REF!"),
+        // XLOOKUP answers with a row or column of the return range.
+        ("SUM(XLOOKUP(2,A1:A3,A1:A3):A3)", "5"),
+        ("SUM(XLOOKUP(2,A1:A3,A1:D3))", "22"),
+        ("SUM(XLOOKUP(3,A1:A3,D1:D3):D1)", "60"),
+        ("ROWS(OFFSET(A1:INDEX(A1:A3,2),1,0))", "2"),
+    ]);
+}
+
+#[test]
 fn statistics_other_engines_leave_out() {
     // Every expectation here is excelize's, which is the only other engine
     // that knows these names; the ones does know are fixtures.
@@ -659,6 +682,14 @@ fn the_array_functions_reshape_what_they_are_given() {
         // Nothing left is #CALC!, which is what a spilled array says.
         ("FILTER({1;2;3},{FALSE;FALSE;FALSE})", "#CALC!"),
         ("FILTER({1;2;3},{FALSE;FALSE;FALSE},\"none\")", "\"none\""),
+        // One value stands for every row; a row as wide as the array picks
+        // columns. Excel 365 kept all seven rows of `dynarrays_1.xlsx` on a
+        // single TRUE.
+        ("FILTER({1;2;3},TRUE)", "{1; 2; 3}"),
+        ("FILTER({1;2;3},FALSE)", "#CALC!"),
+        ("FILTER({1,2,3;4,5,6},{TRUE,FALSE,TRUE})", "{1 3; 4 6}"),
+        ("FILTER({1,2,3},{FALSE,FALSE,FALSE})", "#CALC!"),
+        ("FILTER({1;2;3},{TRUE;FALSE})", "#VALUE!"),
     ]);
 }
 
@@ -1375,6 +1406,8 @@ fn lambdas_bind_names_and_travel_as_values() {
         ("LAMBDA(x,x+1)(5)", "6"),
         ("LAMBDA(x,y,x*y)(3,4)", "12"),
         ("LET(a,2,b,3,a*b)", "6"),
+        // How a file stores the same: parameters under `_xlpm.`.
+        ("_xlfn.LET(_xlpm.a,2,_xlpm.b,3,_xlpm.a*b)", "6"),
         // An inner `LET` shadows an outer one, and gives the name back after.
         ("LET(a,2,a+LET(a,10,a))", "12"),
         // A lambda keeps what was bound where it was written.

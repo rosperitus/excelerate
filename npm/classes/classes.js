@@ -18,13 +18,15 @@ function build(Book) {
     "setComment", "setHyperlink", "setRange", "setRangeAt", "setRangeStyle",
     "setRangeStyles", "setRangeStylesAt", "setRichText", "setRichTextAt",
     "setRowHeight", "setRowHidden", "setShapeFormat", "setSheetVisibility",
-    "setShowGridLines", "setZoom", "sortRange", "unprotectSheet",
+    "setDynamicArray", "setShowGridLines", "setZoom", "sortRange",
+    "unprotectSheet",
   ];
   const SHEET_QUERIES = [
     "arrayFormulas", "autoFilter", "cellBold", "cellBoldAt", "cellCount",
     "cellIndent", "cellIndentAt", "cellStyle", "cellStyleAt", "charts",
     "checkValidation", "columnLevel", "columnWidth", "comments",
-    "conditionalFormats", "dataValidations", "evaluate", "get", "getAt",
+    "conditionalFormats", "dataValidations", "dynamicArrays", "evaluate", "get",
+    "getAt",
     "getFormatted", "getFormattedAt", "getFormula", "getFormulaAt", "getRange",
     "getRangeAt", "getRangeStyles", "getRangeStylesAt", "getRichText",
     "getRichTextAt", "getRowAt", "goalSeek", "hyperlinks", "imageData", "images",
@@ -44,7 +46,7 @@ function build(Book) {
   const BOOK_QUERIES = [
     "activeSheet", "circularReferences", "definedNames", "documentProperties",
     "externalBooks", "iteration", "registeredFunctions", "removeDefinedName", "sheetIndex", "sheetNames",
-    "toOds", "toXls", "unregisterFunction", "workbookProtection",
+    "toEncryptedXlsx", "toOds", "toXls", "unregisterFunction", "workbookProtection",
   ];
 
   /** "A" -> 1, "AB" -> 28. */

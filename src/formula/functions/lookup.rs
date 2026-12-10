@@ -77,7 +77,7 @@ fn size(engine: &mut Engine<'_>, origin: Origin, args: &[Expr], want_rows: bool)
     };
     // The size of the reference as written, chains of `:` included, rather
     // than of the values behind it.
-    if let Some((_, range)) = crate::formula::eval::spanned(arg) {
+    if let Some((_, range)) = engine.reference_of(origin, arg) {
         let n = if want_rows {
             range.height()
         } else {
@@ -640,16 +640,48 @@ pub fn filter(args: &[Arg]) -> Value {
         _ => return Value::Error(CellError::Value),
     };
     let grid = owned_grid(&array.value);
-    let tests = as_list(&include.value);
-    if tests.len() != grid.len() {
-        return Value::Error(CellError::Value);
-    }
-    let kept: Vec<Vec<Value>> = grid
-        .into_iter()
-        .zip(&tests)
-        .filter(|(_, test)| test.boolean().unwrap_or(false))
-        .map(|(row, _)| row)
-        .collect();
+    let tests = owned_grid(&include.value);
+    let height = grid.len();
+    let width = grid.first().map_or(0, Vec::len);
+    let keep = |test: &Value| test.boolean().unwrap_or(false);
+    // `include` is as tall as the array and picks rows, or as wide and picks
+    // columns. A single value stands for every row: Excel keeps them all on
+    // TRUE, which is what `_xlfn.SINGLE(range)="x"` gives in a formula it
+    // converted from an older file.
+    let kept: Vec<Vec<Value>> = match (tests.len(), tests.first().map_or(0, Vec::len)) {
+        (1, 1) => {
+            if keep(&tests[0][0]) {
+                grid
+            } else {
+                Vec::new()
+            }
+        }
+        (rows, 1) if rows == height => grid
+            .into_iter()
+            .zip(&tests)
+            .filter(|(_, test)| keep(&test[0]))
+            .map(|(row, _)| row)
+            .collect(),
+        (1, columns) if columns == width => {
+            let picked: Vec<bool> = tests[0].iter().map(keep).collect();
+            let kept: Vec<Vec<Value>> = grid
+                .into_iter()
+                .map(|row| {
+                    row.into_iter()
+                        .zip(&picked)
+                        .filter(|(_, p)| **p)
+                        .map(|(v, _)| v)
+                        .collect()
+                })
+                .collect();
+            if kept.first().is_some_and(Vec::is_empty) {
+                Vec::new()
+            } else {
+                kept
+            }
+        }
+        _ => return Value::Error(CellError::Value),
+    };
     if kept.is_empty() {
         return match fallback {
             Some(value) => value.value.clone(),
@@ -1117,8 +1149,11 @@ pub(crate) fn offset_area(
         [reference, rest @ ..] if (2..=4).contains(&rest.len()) => (reference, rest),
         _ => return Err(CellError::Value),
     };
-    let Some((sheet, base)) = crate::formula::eval::spanned(reference) else {
-        return Err(CellError::Ref);
+    let Some((sheet, base)) = engine.reference_of(origin, reference) else {
+        return Err(engine
+            .eval_expr(origin, reference)
+            .error()
+            .unwrap_or(CellError::Ref));
     };
     let mut numbers = Vec::with_capacity(rest.len());
     for arg in rest {
@@ -1319,7 +1354,7 @@ pub fn single(engine: &mut Engine<'_>, origin: Origin, args: &[Expr]) -> Value {
     let [reference] = args else {
         return Value::Error(CellError::Value);
     };
-    let Some((sheet, range)) = crate::formula::eval::spanned(reference) else {
+    let Some((sheet, range)) = engine.reference_of(origin, reference) else {
         // Not a reference at all: a single value already stands for itself.
         return engine.eval_expr(origin, reference);
     };

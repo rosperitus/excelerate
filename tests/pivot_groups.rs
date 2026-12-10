@@ -12,9 +12,17 @@ use std::io::Cursor;
 use excelerate::edit::{PivotCaptions, eval_pivot_formula, refresh_pivot};
 use excelerate::model::pivot::{
     CacheField, CacheSource, DataField, DatePart, Grouping, PivotAxis, PivotCache, PivotField,
-    PivotTable, RangeGroup, Subtotal,
+    PivotForm, PivotTable, RangeGroup, Subtotal,
 };
 use excelerate::model::{CellValue, Spreadsheet, Worksheet};
+
+/// A field laid out in tabular form, which these reports are checked in.
+fn tabular() -> PivotField {
+    PivotField {
+        form: PivotForm::Tabular,
+        ..PivotField::default()
+    }
+}
 use excelerate::shared::date::{DateTime, Epoch, to_serial};
 use excelerate::writer::xlsx::write_xlsx_to;
 use excelerate::{CellRef, Col, Range, Row};
@@ -88,13 +96,13 @@ fn dated_book(grouping: Grouping) -> Spreadsheet {
         cache_id: 1,
         location: Some(Range::parse("B3").unwrap()),
         fields: vec![
-            PivotField::default(),
+            tabular(),
             PivotField {
                 axis: PivotAxis::Row,
                 default_subtotal: true,
-                ..PivotField::default()
+                ..tabular()
             },
-            PivotField::default(),
+            tabular(),
         ],
         row_fields: vec![1],
         data_fields: vec![DataField {
@@ -203,7 +211,7 @@ fn a_number_group_folds_spans_and_the_rest() {
         name: "Pivot".into(),
         cache_id: 1,
         location: Some(Range::parse("B2").unwrap()),
-        fields: vec![PivotField::default(), PivotField::default()],
+        fields: vec![tabular(), tabular()],
         row_fields: vec![0],
         data_fields: vec![DataField {
             field: 1,
@@ -219,8 +227,8 @@ fn a_number_group_folds_spans_and_the_rest() {
         grid(&book, 1, range),
         [
             ["n", "Sum of v"],
-            ["0-10", "10"],
-            ["10-20", "30"],
+            ["0-9", "10"],
+            ["10-19", "30"],
             ["(other)", "44"],
             ["Grand Total", "84"],
         ],
@@ -284,11 +292,11 @@ fn calculated_book(formula: &str) -> Spreadsheet {
         cache_id: 1,
         location: Some(Range::parse("B2").unwrap()),
         fields: vec![
-            PivotField::default(),
-            PivotField::default(),
+            tabular(),
+            tabular(),
             PivotField {
                 data_field: true,
-                ..PivotField::default()
+                ..tabular()
             },
         ],
         row_fields: vec![0],
@@ -304,10 +312,11 @@ fn calculated_book(formula: &str) -> Spreadsheet {
 }
 
 #[test]
-fn a_calculated_field_aggregates_row_formulas() {
+fn a_calculated_field_applies_its_formula_to_the_sums() {
     let mut book = calculated_book("'A' * 'B' + 1");
     let range = refresh_pivot(&mut book, 1, 0, &PivotCaptions::default()).unwrap();
-    // 10*2+1, 20*3+1, 5*4+1 sum to 92.
+    // One record per row: A*B+1 each. The total is the formula over the
+    // sums, (5+10+20)*(4+2+3)+1, as Excel computes it, not 21+21+61.
     assert_eq!(
         grid(&book, 1, range),
         [
@@ -315,9 +324,9 @@ fn a_calculated_field_aggregates_row_formulas() {
             ["5", "21"],
             ["10", "21"],
             ["20", "61"],
-            ["Grand Total", "103"],
+            ["Grand Total", "316"],
         ],
-        "each row computes A*B+1, the report sums them"
+        "the formula is applied to the sums of A and B"
     );
     assert_eq!(
         eval_pivot_formula("'A' * 'B' + 1", &[("A".into(), 6.0), ("B".into(), 7.0)]),

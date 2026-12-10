@@ -23,6 +23,18 @@ impl Book {
         Ok(out.into_inner())
     }
 
+    /// The workbook as an xlsx package that opens only with `password`,
+    /// encrypted as Excel 2010 and later do it.
+    #[wasm_bindgen(js_name = toEncryptedXlsx)]
+    pub fn to_encrypted_xlsx(
+        &self,
+        password: &str,
+        on_progress: Option<js_sys::Function>,
+    ) -> Result<Vec<u8>, JsError> {
+        let package = self.to_xlsx(on_progress)?;
+        crate::writer::encryption::encrypt(&package, password).map_err(js)
+    }
+
     /// The workbook as an `OpenDocument` spreadsheet.
     #[wasm_bindgen(js_name = toOds)]
     pub fn to_ods(&self) -> Result<Vec<u8>, JsError> {

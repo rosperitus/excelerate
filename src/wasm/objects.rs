@@ -262,6 +262,18 @@ impl Book {
             .collect())
     }
 
+    /// The cells holding a dynamic array (Excel 365): formulas whose answer
+    /// spills. `arrayFormulas` gives the area each one covers now.
+    #[wasm_bindgen(js_name = dynamicArrays)]
+    pub fn dynamic_arrays(&self, sheet: usize) -> Result<Vec<String>, JsError> {
+        Ok(self
+            .sheet_of(sheet)?
+            .dynamic_arrays
+            .iter()
+            .map(ToString::to_string)
+            .collect())
+    }
+
     /// The other workbooks this one reads, in the order `[1]Sheet1!A1` counts
     /// them. A path is `undefined` where the file does not name one.
     #[wasm_bindgen(js_name = externalBooks)]
@@ -278,6 +290,23 @@ impl Book {
 #[cfg(feature = "write")]
 #[wasm_bindgen]
 impl Book {
+    /// Writes a formula whose answer spills, as Excel 365 does: after
+    /// `recalculate`, `SEQUENCE(3)` in `A1` fills `A1:A3`, and something in
+    /// the way gives `#SPILL!`. The leading `=` is optional.
+    #[wasm_bindgen(js_name = setDynamicArray)]
+    pub fn set_dynamic_array(
+        &mut self,
+        sheet: usize,
+        address: &str,
+        formula: &str,
+    ) -> Result<(), JsError> {
+        let at = CellRef::parse(address).map_err(js)?;
+        let formula = formula.strip_prefix('=').unwrap_or(formula);
+        self.sheet_mut(sheet)?.set_dynamic_array(at, formula);
+        self.note(sheet, &[at]);
+        Ok(())
+    }
+
     /// Puts a note on a cell, replacing any note already there.
     #[wasm_bindgen(js_name = setComment)]
     pub fn set_comment(

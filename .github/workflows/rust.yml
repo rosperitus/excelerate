@@ -39,3 +39,12 @@ jobs:
       - run: cargo clippy --lib --no-default-features -- -D warnings
 
       - run: cargo test --lib --no-default-features
+
+      # A broken or private link in the docs is a dead link on docs.rs.
+      - run: cargo doc --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+      - run: cargo doc --no-deps --no-default-features
+        env:
+          RUSTDOCFLAGS: -D warnings

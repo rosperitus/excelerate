@@ -8,7 +8,8 @@
 use excelerate::coordinate::CellRef;
 use excelerate::model::Spreadsheet;
 use excelerate::model::pivot::{
-    CacheField, CacheSource, DataField, PivotAxis, PivotCache, PivotField, PivotTable, Subtotal,
+    CacheField, CacheSource, DataField, PivotAxis, PivotCache, PivotField, PivotForm, PivotTable,
+    Subtotal,
 };
 use excelerate::reader::xlsx::read_xlsx_from;
 use excelerate::writer::xlsx::write_xlsx_to;
@@ -523,7 +524,17 @@ fn sales() -> Vec<Vec<CellValue>> {
     ]
 }
 
-fn refresh(rows: &[Vec<CellValue>], table: PivotTable) -> (Spreadsheet, Range) {
+/// Lays `table` out over `rows`, its fields in tabular form unless it
+/// names them.
+fn refresh(rows: &[Vec<CellValue>], mut table: PivotTable) -> (Spreadsheet, Range) {
+    table.fields.resize(
+        rows.first().map_or(0, Vec::len),
+        PivotField {
+            default_subtotal: true,
+            form: PivotForm::Tabular,
+            ..PivotField::default()
+        },
+    );
     let rows: Vec<&[CellValue]> = rows.iter().map(Vec::as_slice).collect();
     let mut book = source(&rows, table);
     let area = refresh_pivot(&mut book, 1, 0, &PivotCaptions::default()).unwrap();
@@ -615,6 +626,7 @@ fn outer_row_fields_get_subtotals() {
     table.fields = vec![
         PivotField {
             default_subtotal: true,
+            form: PivotForm::Tabular,
             ..PivotField::default()
         };
         4
@@ -700,13 +712,14 @@ fn a_page_filter_keeps_its_item() {
         data_fields: vec![sum_of(3)],
         ..totals()
     };
+    // Fields as Excel makes them: compact form, "Row Labels" over the labels.
     table.fields = vec![PivotField::default(); 4];
     table.fields[2].page_item = Some("2025".into());
     let (book, area) = refresh(&sales(), table.clone());
     assert_eq!(
         grid(&book, 1, area),
         [
-            "Product|Sum of Sales",
+            "Row Labels|Sum of Sales",
             "Coffee|10",
             "Tea|1",
             "Grand Total|11"
@@ -718,7 +731,7 @@ fn a_page_filter_keeps_its_item() {
     assert_eq!(
         grid(&book, 1, area),
         [
-            "Product|Sum of Sales",
+            "Row Labels|Sum of Sales",
             "Coffee|10",
             "Tea|16",
             "Grand Total|26"
@@ -799,6 +812,7 @@ fn a_refreshed_report_survives_a_cycle() {
     table.fields = vec![
         PivotField {
             default_subtotal: true,
+            form: PivotForm::Tabular,
             ..PivotField::default()
         };
         4
@@ -877,9 +891,8 @@ fn a_report_lays_out_as_excel_laid_it_out() {
     let new = refresh_pivot(&mut book, sheet, index, &PivotCaptions::default()).unwrap();
     assert_eq!(new, area);
     let ours = grid(&book, sheet, new);
-    assert_eq!(excel[0], "Row Labels|Sum of NetGBP");
-    assert_eq!(ours[0], "Department|Sum of NetGBP");
-    assert_eq!(ours[1..], excel[1..]);
+    // Compact form: "Row Labels" over the labels, as Excel wrote it.
+    assert_eq!(ours, excel);
 }
 
 /// A report Excel laid out in tabular form, with subtotals and Russian
@@ -914,6 +927,35 @@ fn a_tabular_report_lays_out_as_excel_laid_it_out() {
     let ours = grid(&book, sheet, area);
     assert_eq!(ours[0], "Отдел|Должность|Минимум по полю Оклад");
     assert_eq!(ours[1..=excel.len()], excel[..]);
+}
+
+/// Two reports Excel laid out in compact form: all row fields in one
+/// column under "Названия строк", each group on a row of its own with its
+/// subtotal on it, or with none when the field has no subtotal.
+#[test]
+fn compact_reports_lay_out_as_excel_laid_them_out() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/pivot.xlsx");
+    let book = excelerate::reader::read(path).unwrap();
+    let captions = PivotCaptions {
+        grand_total: "Общий итог".into(),
+        row_labels: "Названия строк".into(),
+        values: "Значения".into(),
+        ..PivotCaptions::default()
+    };
+    // Решение2 shows a calculated field, which Excel computes over the sums
+    // of its fields rather than row by row.
+    for title in ["Решение1", "Решение2"] {
+        let mut book = book.clone();
+        let sheet = book.sheet_index_by_name(title).unwrap();
+        let table = &book.sheet(sheet).unwrap().pivot_tables[0];
+        assert_eq!(
+            table.fields[usize::try_from(table.row_fields[0]).unwrap()].form,
+            PivotForm::Compact
+        );
+        let excel = grid(&book, sheet, table.location.unwrap());
+        let area = refresh_pivot(&mut book, sheet, 0, &captions).unwrap();
+        assert_eq!(grid(&book, sheet, area), excel, "{title}");
+    }
 }
 
 /// Excel 2010 and later end a report with `<x14:pivotTableDefinition>` in

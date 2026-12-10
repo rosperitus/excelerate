@@ -652,17 +652,35 @@ fn move_sparklines(sheet: &mut Worksheet, shift: &Shift) {
 }
 
 /// Moves everything on the sheet that names a row, a column or a range.
+/// Moves the array formula areas and the dynamic array marks on them.
+///
+/// An array lives in its top-left cell: with that cell gone the formula is
+/// gone, and what is left of the area is plain values. A dynamic array is
+/// named by that cell too, so its mark goes the same way.
+fn move_arrays(sheet: &mut Worksheet, shift: &Shift) {
+    let mut dynamic = std::collections::BTreeSet::new();
+    sheet.array_formulas = sheet
+        .array_formulas
+        .iter()
+        .filter_map(|&r| {
+            shift.cell(r.start)?;
+            let moved = shift.range(r)?;
+            if sheet.dynamic_arrays.contains(&r.start) {
+                dynamic.insert(moved.start);
+            }
+            Some(moved)
+        })
+        .collect();
+    sheet.dynamic_arrays = dynamic;
+}
+
 fn move_furniture(sheet: &mut Worksheet, shift: &Shift) {
     sheet.merges = sheet
         .merges
         .iter()
         .filter_map(|&r| shift.range(r))
         .collect();
-    sheet.array_formulas = sheet
-        .array_formulas
-        .iter()
-        .filter_map(|&r| shift.range(r))
-        .collect();
+    move_arrays(sheet, shift);
     sheet
         .hyperlinks
         .retain_mut(|link| match shift.range(link.range) {

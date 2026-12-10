@@ -19,9 +19,9 @@
 //! without regard to case, then `FALSE`/`TRUE`, then errors, blanks last.
 //! Text items that differ only in case are one item, spelled as first seen.
 //!
-//! A **calculated field** works on any axis: in the values area it is
-//! aggregated by [`Subtotal`]'s functions over the values its formula makes
-//! of each row, on the other axes it groups by its distinct computed
+//! A **calculated field** works on any axis: in the values area its
+//! formula is applied to the sums of the fields it names, as Excel does, on
+//! the other axes it groups by its distinct computed
 //! values. The formula - arithmetic over the other fields of the same row;
 //! functions are not computed - is [`CacheField::formula`], and
 //! [`eval_pivot_formula`] evaluates one for the application.
@@ -32,7 +32,12 @@
 //! The labels of the levels come from [`PivotCaptions`], which carries the
 //! words an English Excel writes.
 //!
-//! ponytail: the compact and outline forms, `show_all`, hidden items,
+//! The compact and outline forms ([`PivotForm`]) give each group a row of
+//! its own, with its subtotal on it unless `subtotals_below`; a compact
+//! field hands its label column on to the next field.
+//!
+//! ponytail: a calculated field summarised by anything but a sum is
+//! computed row by row; `show_all`, hidden items,
 //! number formats on the values, sorting by value, grouping over seconds,
 //! minutes or hours and a day grouping with a step above one day are not
 //! laid out; a grouping over a discrete list of items (`discretePr`) reads
@@ -42,7 +47,7 @@
 use crate::coordinate::{CellRef, Col, Range, Row};
 use crate::error::{CellError, Error, Result};
 use crate::model::pivot::{
-    CacheField, DatePart, PivotAxis, PivotField, PivotTable, RangeGroup, Subtotal,
+    CacheField, DatePart, PivotAxis, PivotField, PivotForm, PivotTable, RangeGroup, Subtotal,
 };
 use crate::model::{CellValue, Spreadsheet, Worksheet};
 use crate::shared::date::{self, Epoch};
@@ -62,6 +67,11 @@ const MAX_SOURCE_CELLS: usize = 50_000_000;
 pub struct PivotCaptions {
     /// The grand total's label: "Grand Total".
     pub grand_total: String,
+    /// The header over a compact form's labels: "Row Labels".
+    pub row_labels: String,
+    /// The header over the column labels when the first column field is in
+    /// compact form: "Column Labels".
+    pub column_labels: String,
     /// A subtotal's label: "{} Total", the item in place of `{}`.
     pub total: String,
     /// A grand total of one value field, when the values field shares the
@@ -119,6 +129,8 @@ impl Default for PivotCaptions {
     fn default() -> Self {
         Self {
             grand_total: "Grand Total".into(),
+            row_labels: "Row Labels".into(),
+            column_labels: "Column Labels".into(),
             total: "{} Total".into(),
             total_of: "Total {}".into(),
             blank: "(blank)".into(),
@@ -401,7 +413,7 @@ pub fn refresh_pivot(
             def.name
         )));
     }
-    let cells = layout.cells(&def, &data, captions, &plans);
+    let cells = layout.cells(&def, &data, captions, &plans, &formulas_of(&cache_fields));
 
     def.location = Some(area);
     def.first_data_row = u32::try_from(layout.header_rows).unwrap_or(u32::MAX);
@@ -453,6 +465,10 @@ struct Slot {
     column: usize,
     /// The header the labels sit under.
     header: String,
+    /// The field's Report Layout; the values field takes its axis's.
+    form: PivotForm,
+    /// Whether the field's subtotals go under its groups.
+    below: bool,
 }
 
 /// The axes as the report lays them out. A field with a grouping
@@ -544,6 +560,13 @@ fn expand_axis(
             slots.push(Slot {
                 column: usize::MAX,
                 header: captions.values.clone(),
+                // Its axis's form, or the rows' when it stands alone.
+                form: list
+                    .iter()
+                    .chain(&def.row_fields)
+                    .find_map(|&x| def.fields.get(usize::try_from(x).ok()?))
+                    .map_or(PivotForm::Compact, |field| field.form),
+                below: false,
             });
             entries.push(x);
             subtotals.push(false);
@@ -553,6 +576,11 @@ fn expand_axis(
             .fields
             .get(f)
             .is_some_and(|field| field.default_subtotal);
+        let form = def
+            .fields
+            .get(f)
+            .map_or(PivotForm::Compact, |field| field.form);
+        let below = def.fields.get(f).is_some_and(|field| field.subtotals_below);
         let own_header = || {
             names
                 .get(f)
@@ -566,6 +594,8 @@ fn expand_axis(
             slots.push(Slot {
                 column: f,
                 header: own_header(),
+                form,
+                below,
             });
             entries.push(x);
             subtotals.push(subtotal);
@@ -589,6 +619,8 @@ fn expand_axis(
             slots.push(Slot {
                 column,
                 header: own_header(),
+                form,
+                below,
             });
             entries.push(level_index(column));
             subtotals.push(subtotal);
@@ -596,6 +628,16 @@ fn expand_axis(
         let mut parts = grouping.parts.clone();
         parts.sort();
         for part in parts {
+            // A foreign file's level field keeps its own subtotal flag.
+            let level_field = cache_fields.iter().position(|c| {
+                c.grouping.as_ref().is_some_and(|g| {
+                    g.parent.and_then(|p| usize::try_from(p).ok()) == Some(f)
+                        && g.parts.contains(&part)
+                })
+            });
+            let subtotal = level_field
+                .and_then(|i| def.fields.get(i))
+                .map_or(subtotal, |field| field.default_subtotal);
             let column = data.len();
             data.push(part_column(&values, part, epoch, captions));
             let header = if multi {
@@ -603,7 +645,12 @@ fn expand_axis(
             } else {
                 own_header()
             };
-            slots.push(Slot { column, header });
+            slots.push(Slot {
+                column,
+                header,
+                form,
+                below,
+            });
             entries.push(level_index(column));
             subtotals.push(subtotal);
         }
@@ -783,6 +830,14 @@ fn formula_error(field: &CacheField) -> String {
         field.name,
         field.formula.as_deref().unwrap_or_default()
     )
+}
+
+/// Each field's formula, parsed and bound to the columns it names.
+fn formulas_of(fields: &[CacheField]) -> Vec<Option<Terms>> {
+    fields
+        .iter()
+        .map(|field| Terms::parse(field.formula.as_deref()?)?.bind(&|name| column_of(name, fields)))
+        .collect()
 }
 
 /// The columns of the calculated fields: one per field with a formula,
@@ -1642,11 +1697,13 @@ fn span_column(source: &[Item], range: &RangeGroup, other: &str) -> Vec<Item> {
             )]
             let order = u32::try_from(at as u64).unwrap_or(u32::MAX - 1);
             let lo = range.start + at * range.interval;
-            let label = format!(
-                "{}-{}",
-                general_number(lo),
-                general_number(lo + range.interval)
-            );
+            // Whole numbers end a span one short of the next, as Excel
+            // labels them: 32674-47673, 47674-62673.
+            // ponytail: a fractional start or step keeps the next span's
+            // start as the end; no Excel file with one was at hand.
+            let whole = range.start.fract() == 0.0 && range.interval.fract() == 0.0;
+            let hi = lo + range.interval - if whole { 1.0 } else { 0.0 };
+            let label = format!("{}-{}", general_number(lo), general_number(hi));
             Item::Level { label, order }
         })
         .collect()
@@ -1735,6 +1792,9 @@ enum Kind {
     Leaf,
     /// The subtotal of the field at this level.
     Subtotal(usize),
+    /// The row a group of the field at this level opens with, in outline
+    /// and compact forms; with its subtotal on it when the flag says so.
+    Head(usize, bool),
     Grand,
 }
 
@@ -1776,6 +1836,9 @@ struct Axis<'a> {
     fields: &'a [i32],
     data: &'a [Vec<Item>],
     subtotals: Vec<bool>,
+    /// Per level, whether a group opens with a row of its own and, if so,
+    /// whether its subtotal stands there rather than under it.
+    heads: &'a [Option<bool>],
     values: usize,
     out: Vec<Entry>,
 }
@@ -1784,6 +1847,7 @@ impl Axis<'_> {
     fn entries(
         fields: &[i32],
         subtotals: &[bool],
+        heads: &[Option<bool>],
         values: usize,
         data: &[Vec<Item>],
         records: &[usize],
@@ -1802,6 +1866,7 @@ impl Axis<'_> {
             fields,
             data,
             subtotals,
+            heads,
             values,
             out: Vec::new(),
         };
@@ -1849,11 +1914,28 @@ impl Axis<'_> {
             .map(<[usize]>::to_vec)
             .collect();
         let values_below = self.fields[level + 1..].contains(&VALUES);
+        // A head row only where something deeper follows; its subtotal
+        // stands on it unless each value field needs a total of its own.
+        let head = self
+            .heads
+            .get(level)
+            .copied()
+            .flatten()
+            .filter(|_| level + 1 < self.fields.len())
+            .map(|top| top && self.subtotals[level] && !values_below);
         for group in groups {
             let mut path = path.clone();
             path.push(Step::Item(column[group[0]].clone()));
+            if let Some(with_total) = head {
+                self.out.push(Entry {
+                    kind: Kind::Head(level, with_total),
+                    path: path.clone(),
+                    data: None,
+                    records: group.clone(),
+                });
+            }
             self.level(level + 1, group.clone(), path.clone());
-            if self.subtotals[level] {
+            if self.subtotals[level] && head != Some(true) {
                 let entry = |data| Entry {
                     kind: Kind::Subtotal(level),
                     path: path.clone(),
@@ -1874,7 +1956,13 @@ impl Axis<'_> {
 /// Where everything in the report goes.
 struct Layout {
     header_rows: usize,
+    /// Whether the top header row is there: it is left out when the report
+    /// hides the values row.
+    values_row: bool,
     label_cols: usize,
+    /// The label column of each row level: a compact field hands its
+    /// column on to the next.
+    row_col: Vec<usize>,
     rows: Vec<Entry>,
     cols: Vec<Entry>,
     /// Each record's place among the column leaves, which is what a value
@@ -1890,9 +1978,15 @@ impl Layout {
     fn new(def: &PivotTable, plans: &Plans, data: &[Vec<Item>], kept: &[usize]) -> Self {
         let height = data.iter().map(Vec::len).max().unwrap_or(0);
         let values = def.data_fields.len();
+        let heads: Vec<Option<bool>> = plans
+            .rows
+            .iter()
+            .map(|slot| (slot.form != PivotForm::Tabular).then_some(!slot.below))
+            .collect();
         let rows = Axis::entries(
             &plans.row_list,
             &plans.row_subtotals,
+            &heads,
             values,
             data,
             kept,
@@ -1901,6 +1995,7 @@ impl Layout {
         let mut cols = Axis::entries(
             &plans.col_list,
             &plans.col_subtotals,
+            &[],
             values,
             data,
             kept,
@@ -1924,11 +2019,25 @@ impl Layout {
                 (lo, hi)
             })
             .collect();
-        let header_rows = 1 + plans.col_list.len();
-        let label_cols = plans.rows.len().max(1);
+        // The values field alone on the columns heads its captions with a
+        // row of its own, unless the report hides it.
+        let values_row = !(def.hide_values_row && plans.col_list == [VALUES]);
+        let header_rows = usize::from(values_row) + plans.col_list.len();
+        let mut row_col = Vec::with_capacity(plans.rows.len());
+        for level in 0..plans.rows.len() {
+            let col = match level.checked_sub(1).map(|b| (&plans.rows[b], row_col[b])) {
+                None => 0,
+                Some((before, col)) if before.form == PivotForm::Compact => col,
+                Some((_, col)) => col + 1,
+            };
+            row_col.push(col);
+        }
+        let label_cols = row_col.last().map_or(1, |c| c + 1);
         Self {
             header_rows,
+            values_row,
             label_cols,
+            row_col,
             rows,
             cols,
             leaf_of,
@@ -1938,12 +2047,17 @@ impl Layout {
     }
 
     /// Every cell of the report, as (row, column, value) from its top-left.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "headers, labels and values in one pass"
+    )]
     fn cells(
         &self,
         def: &PivotTable,
         data: &[Vec<Item>],
         captions: &PivotCaptions,
         plans: &Plans,
+        formulas: &[Option<Terms>],
     ) -> Vec<(usize, usize, CellValue)> {
         let caption = |i: usize| {
             def.data_fields
@@ -1959,15 +2073,39 @@ impl Layout {
         if !plans.cols.is_empty() && single && !plans.rows.is_empty() {
             out.push((0, 0, CellValue::text(caption(0))));
         }
-        for (j, slot) in plans.cols.iter().enumerate() {
+        // A compact column field heads the columns with one caption; the
+        // values field alone keeps its own word, as Excel shows it.
+        let compact_cols = plans
+            .cols
+            .first()
+            .is_some_and(|s| s.form == PivotForm::Compact && s.column != usize::MAX);
+        if !self.values_row {
+        } else if compact_cols {
             out.push((
                 0,
-                self.label_cols + j,
-                CellValue::text(slot.header.as_str()),
+                self.label_cols,
+                CellValue::text(captions.column_labels.as_str()),
             ));
+        } else {
+            for (j, slot) in plans.cols.iter().enumerate() {
+                out.push((
+                    0,
+                    self.label_cols + j,
+                    CellValue::text(slot.header.as_str()),
+                ));
+            }
         }
+        // Each label column is headed by the first level in it.
         for (i, slot) in plans.rows.iter().enumerate() {
-            out.push((last_header, i, CellValue::text(slot.header.as_str())));
+            if i > 0 && self.row_col[i] == self.row_col[i - 1] {
+                continue;
+            }
+            let header = if slot.form == PivotForm::Compact {
+                captions.row_labels.as_str()
+            } else {
+                slot.header.as_str()
+            };
+            out.push((last_header, self.row_col[i], CellValue::text(header)));
         }
         if plans.cols.is_empty() && single {
             out.push((last_header, self.label_cols, CellValue::text(caption(0))));
@@ -1975,7 +2113,11 @@ impl Layout {
         for (k, col) in self.cols.iter().enumerate() {
             let before = k.checked_sub(1).and_then(|b| self.cols.get(b));
             for (level, label) in labels(col, before, &caption, captions) {
-                out.push((1 + level, self.label_cols + k, label));
+                out.push((
+                    usize::from(self.values_row) + level,
+                    self.label_cols + k,
+                    label,
+                ));
             }
         }
         let leaves = self.spans.iter().map(|s| s.1).max().unwrap_or(0);
@@ -1988,11 +2130,12 @@ impl Layout {
                 }
             } else {
                 for (level, label) in labels(row, before, &caption, captions) {
-                    out.push((r, level, label));
+                    let col = self.row_col.get(level).copied().unwrap_or(level);
+                    out.push((r, col, label));
                 }
             }
             // The values: the row's records, bucketed by column leaf.
-            if self.cols.is_empty() {
+            if self.cols.is_empty() || matches!(row.kind, Kind::Head(_, false)) {
                 continue;
             }
             let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); leaves];
@@ -2022,6 +2165,20 @@ impl Layout {
                 // in the last bits of a sum.
                 let mut members: Vec<usize> = members.iter().flatten().copied().collect();
                 members.sort_by_key(|&r| (self.row_leaf_of[r], self.leaf_of[r], r));
+                // A calculated field's formula works on the sums of the
+                // fields it names, not row by row: `=Sales*1.2` is the
+                // sum of sales times 1.2, as Excel documents it.
+                let calculated = usize::try_from(data_field.field)
+                    .ok()
+                    .and_then(|f| formulas.get(f)?.as_ref());
+                if let Some(terms) = calculated
+                    && data_field.subtotal == Subtotal::Sum
+                {
+                    let value = of_sums(terms, formulas, data, &members, 0)
+                        .map_or(CellValue::Error(CellError::Div0), CellValue::Number);
+                    out.push((r, self.label_cols + c, value));
+                    continue;
+                }
                 let values = members.iter().filter_map(|&r| {
                     Some(((self.row_leaf_of[r], self.leaf_of[r]), column.get(r)?))
                 });
@@ -2036,6 +2193,33 @@ impl Layout {
     }
 }
 
+/// A calculated field's formula over the sums, across `records`, of the
+/// fields it names; a field that is calculated itself is its formula over
+/// the sums again. `None` for a division by zero.
+fn of_sums(
+    terms: &Terms,
+    formulas: &[Option<Terms>],
+    data: &[Vec<Item>],
+    records: &[usize],
+    depth: u8,
+) -> Option<f64> {
+    terms.eval(
+        &|field| match formulas.get(field).and_then(Option::as_ref) {
+            Some(inner) if depth < 8 => of_sums(inner, formulas, data, records, depth + 1),
+            Some(_) => None,
+            None => Some(
+                records
+                    .iter()
+                    .filter_map(|&r| match data.get(field)?.get(r)? {
+                        Item::Number(n) => Some(*n),
+                        _ => None,
+                    })
+                    .sum(),
+            ),
+        },
+    )
+}
+
 /// Each record's place among an axis's leaves without the values field:
 /// records grouped by the items of the real fields, in the order the report
 /// shows them. `usize::MAX` for a record no leaf holds.
@@ -2045,6 +2229,7 @@ fn leaves(fields: &[i32], data: &[Vec<Item>], kept: &[usize], height: usize) -> 
         fields: &real,
         data,
         subtotals: vec![false; real.len()],
+        heads: &[],
         values: 0,
         out: Vec::new(),
     };
@@ -2092,6 +2277,10 @@ fn labels(
             };
             vec![(level, CellValue::text(label))]
         }
+        Kind::Head(level, _) => match entry.path.get(level) {
+            Some(Step::Item(item)) => vec![(level, item.cell(captions))],
+            _ => Vec::new(),
+        },
         Kind::Grand => {
             let label = match entry.data {
                 Some(i) => fill(&captions.total_of, &caption(i)),

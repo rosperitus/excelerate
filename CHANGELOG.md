@@ -1,5 +1,108 @@
 # Changelog
 
+## 0.19.0
+
+### Added
+
+- The xlsx writer stores formulas the way Excel does: functions newer than
+  2007 under `_xlfn.` (`FILTER` and `SORT` under `_xlfn._xlws.`), parameters
+  of `LET` and `LAMBDA` under `_xlpm.`, `@x` as `_xlfn.SINGLE(x)` and `A1#`
+  as `_xlfn.ANCHORARRAY(A1)`. A formula typed as `XLOOKUP(...)` used to open
+  in Excel as `#NAME?`. Text that already has the prefixes is left as it is.
+  The parser reads `_xlpm.x` as `x`.
+- A workbook can be saved with a password to open:
+  `writer::encryption::encrypt` encrypts an xlsx, xlsm or xlsb package the
+  way Excel 2010 and later do (agile: AES-256, SHA-512, HMAC over the
+  package), and `toEncryptedXlsx(password)` does it in JS.
+  msoffcrypto-tool decrypts our file back to the same bytes and accepts the
+  HMAC. `writer::ole::compound` writes storages and the mini stream.
+- Encrypted workbooks of two more kinds are read: the standard encryption
+  of Excel 2007 (AES in ECB mode) and an xls encrypted with RC4 the way
+  Excel 2002 and later do it. `reader::xls::read_xls_from_with_password`
+  takes the password; `read_bytes_limited_with` passes the one in
+  `Options`. Checked against the sample files of msoffcrypto-tool and the
+  plain copies it decrypts them to. The XOR obfuscation and plain RC4 of
+  Excel 95 and 97 are still refused.
+- A calculated field in a pivot's values area applies its formula to the
+  sums of the fields it names, as Excel does: `=A*B` over two records is
+  `SUM(A)*SUM(B)`, not the sum of the products. Summarised by another
+  function, it is still computed row by row.
+- Pivot refresh lays out the compact and outline forms, not only tabular:
+  `PivotField::form` (`PivotForm`, compact by default, as Excel makes a
+  report) and `subtotals_below` are read from and written to `<pivotField>`;
+  `PivotTable::hide_values_row` reads and writes `hideValuesRow`;
+  `PivotCaptions` gains `row_labels` and `column_labels`. A field of a
+  foreign date grouping keeps its own subtotal flag, and a whole-number span
+  is labelled as Excel does (`0-9`, not `0-10`). Checked against reports
+  Excel laid out in `tests/pivot.xlsx`. Breaking: a `PivotField` built with
+  `Default` is now laid out compact; set `form: PivotForm::Tabular` for the
+  old layout.
+- A reference a function returns can end a range: `SUM(A1:INDEX(A:A,n))`,
+  `INDEX(...):INDEX(...)`, `A1:CHOOSE(...)`, `A1:OFFSET(...)` and
+  `XLOOKUP(...):A9` read the rectangle between the two, where they answered
+  `#VALUE!`; `ROWS`, `COLUMNS` and `OFFSET` measure and move such a
+  reference too. `XLOOKUP` over a range of several columns gives back that
+  row as cells, so `SUM(XLOOKUP(...))` adds it up.
+- The xlsx reader shows formulas as Excel's formula bar does:
+  `UNIQUE(B2:B8)`, `LET(x,2,x+1)`, `@C2:C8`, `A1#` instead of the stored
+  `_xlfn.`, `_xlpm.`, `_xlfn.SINGLE` and `_xlfn.ANCHORARRAY` forms, in cells,
+  defined names, conditional formats and data validations. Only where the
+  writer puts the stored text back exactly; otherwise the text stays as
+  stored.
+- Dynamic arrays (Excel 365) survive a rewrite: `Worksheet::dynamic_arrays`
+  names the array formulas that spill, read from `cm` on the cell and the
+  `XLDAPR` entry of `xl/metadata.xml`, and written back the same way, with
+  the part added when the book had none. Before, the mark was dropped and
+  Excel opened the formulas as Ctrl+Shift+Enter arrays in braces.
+
+- Dynamic arrays spill when recalculated: the area grows or shrinks to the
+  size of the answer, the cells it leaves are emptied, and an answer that
+  would cover a cell holding something, a merged cell or the sheet's edge is
+  `#SPILL!`. Formulas reading the cells a spill reached or left are computed
+  again. `recalculate_cell` now lays an array formula's answer over its
+  area too.
+- `CellError::Spill` (`#SPILL!`; `ERROR.TYPE` 9). xls has no code for it and
+  writes `#N/A`. In xlsx a formula whose answer is `#SPILL!` or `#CALC!` goes
+  out with no stored value and a value cell holding one as `#VALUE!`: Excel
+  keeps these errors in `xl/richData`, and a cell that says `#SPILL!` makes it
+  repair the sheet. The reader follows the cell's `vm` there and reads such a
+  cell as `#SPILL!` or `#CALC!` rather than the `#VALUE!` it says.
+- `Worksheet::set_dynamic_array(at, formula)` writes a formula that spills;
+  in JS `setDynamicArray(sheet, address, formula)`, and `dynamicArrays(sheet)`
+  lists them (in both packages). Documented in `docs/formulas.md`
+  ("Dynamic arrays") and a recipe.
+- A value written into a dynamic array's spill with `Worksheet::set`,
+  `set_styled` or `set_row` (and `set` in JS) takes the spill away, as typing
+  there does in Excel: the other cells of the spill empty and the formula
+  shows `#SPILL!` when next computed. A value over the formula itself removes
+  the array; writing an empty value into the spill changes nothing.
+- `A1#` in a formula: the spill of the dynamic array at A1, the call
+  `_xlfn.ANCHORARRAY(A1)` Excel stores for it.
+- `@` in a formula: `@A1:A9` is implicit intersection, the call
+  `_xlfn.SINGLE(A1:A9)` Excel 365 stores for it.
+
+### Fixed
+
+- `FILTER` takes a single value for `include` (every row or none, as Excel
+  365 answers) and a row as wide as the array, which picks columns. Both
+  used to give `#VALUE!`.
+- Removing the row or column that holds an array formula's top-left cell
+  removes the array; its area used to stay behind with no formula in it.
+
+### Changed
+
+- `CellValue`, `formula::value::Value`, `ControlKind`, `SeriesLayout`,
+  `DimensionRole`, `SolverMethod` and `SolverStatus` are `#[non_exhaustive]`.
+  A `match` on them outside the crate needs a `_` arm. These are the enums
+  whose set Excel or the crate still grows: `Value::Lambda` arrived in an
+  earlier release and broke every exhaustive `match` downstream.
+
+### Fixed
+
+- `cargo doc` builds without warnings in both feature sets: links to private
+  items and two unresolved links no longer leave dead links on docs.rs. CI
+  now fails on a rustdoc warning.
+
 ## 0.18.0
 
 ### Added

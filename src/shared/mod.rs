@@ -7,6 +7,7 @@ pub(crate) mod biff_functions;
 pub mod codepage;
 pub mod date;
 pub(crate) mod date_parse;
+pub(crate) mod future;
 #[cfg_attr(not(any(feature = "write", feature = "formulas")), allow(dead_code))]
 pub(crate) mod odf_formula;
 #[cfg_attr(not(any(feature = "write", feature = "formulas")), allow(dead_code))]

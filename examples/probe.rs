@@ -79,6 +79,7 @@ fn show(value: &excelerate::formula::value::Value) -> String {
             .map(|row| row.iter().map(show).collect::<Vec<_>>().join(" | "))
             .collect::<Vec<_>>()
             .join(" ; "),
+        _ => "(?)".to_owned(),
     }
 }
 

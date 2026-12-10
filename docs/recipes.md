@@ -90,6 +90,8 @@ match sheet.get(at!("A1")).map(|c| &c.value) {
     }
     Some(CellValue::RichText(runs)) => println!("{} runs", runs.len()),
     Some(CellValue::Empty) | None => println!("nothing"),
+    // `CellValue` is `#[non_exhaustive]`: a kind added later lands here.
+    Some(other) => println!("something else: {other:?}"),
 }
 # Ok::<(), excelerate::Error>(())
 ```
@@ -362,6 +364,26 @@ recalculate_from(&mut book, &[(0, b4)]);             // what reads B4, not B4
 
 `recalculate_cell` answers "compute this one". `recalculate_from` answers "I
 have changed this one" and leaves it alone, computing the formulas that read it.
+
+## Let a formula spill, as in Excel 365
+
+```rust
+use excelerate::formula::eval::recalculate;
+use excelerate::progress::Options;
+use excelerate::at;
+# use excelerate::model::{Spreadsheet, Worksheet};
+# let mut book = Spreadsheet::empty();
+# book.add_sheet(Worksheet::new("Sheet1")?)?;
+
+let sheet = book.sheet_mut(0).unwrap();
+sheet.set_dynamic_array(at!("B2"), "SORT(UNIQUE({3;1;3;2}))");
+recalculate(&mut book, None, &Options::default());
+assert_eq!(book.sheets()[0].array_formulas[0].to_string(), "B2:B4");
+# Ok::<(), excelerate::Error>(())
+```
+
+Type it bare: the xlsx writer adds the `_xlfn.` prefixes Excel needs. A cell in
+the way gives `#SPILL!`; see [formulas.md](formulas.md#dynamic-arrays).
 
 ## Find circular references, and compute them anyway
 

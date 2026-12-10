@@ -184,7 +184,7 @@ fn a_pivot_over_a_table_with_two_value_fields() {
         grid(&book, 1, range),
         [
             ["", "Values", ""],
-            ["Region", "Sum of Units", "Mean price"],
+            ["Row Labels", "Sum of Units", "Mean price"],
             ["East", "3", "30"],
             ["West", "8", "20"],
             ["(blank)", "4", "50"],

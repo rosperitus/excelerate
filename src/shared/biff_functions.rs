@@ -2373,6 +2373,13 @@ pub fn extended(index: u16) -> Option<(&'static str, Option<u8>)> {
         .map(|at| (EXTENDED[at].1, EXTENDED[at].2))
 }
 
+/// Whether `name` (in capitals) is one of the functions numbered past the
+/// BIFF8 table.
+#[must_use]
+pub fn is_extended(name: &str) -> bool {
+    EXTENDED.iter().any(|(_, n, _)| *n == name)
+}
+
 /// The numbered function a name stands for, ignoring case.
 ///
 /// Asked on every function call the engine makes, so the table is indexed

@@ -3,7 +3,7 @@
 //!
 //! A format string is up to four sections separated by `;`, applied by the
 //! value's sign: positive, negative, zero, text. With fewer sections Excel
-//! falls back in a specific way - see [`Sections::pick`], which is where most
+//! falls back in a specific way - see `Sections::pick`, which is where most
 //! of the subtlety of this module lives.
 //!
 //! Within a section, the characters that matter are the digit placeholders
@@ -189,13 +189,13 @@ pub struct Repeat {
     pub at: usize,
 }
 
-/// Renders a value like [`format`], but leaves the repeat code out of the
+/// Renders a value like [`format()`], but leaves the repeat code out of the
 /// text and answers where it stands, so the caller can repeat it to the width
 /// of the cell: `_($* #,##0_)` gives `$` at the left edge and the number at
-/// the right. Without a repeat code the text is what [`format`] gives.
+/// the right. Without a repeat code the text is what [`format()`] gives.
 ///
 /// Excel honours one repeat per section; any later one comes out as a space,
-/// as in [`format`].
+/// as in [`format()`].
 #[must_use]
 pub fn format_with_fill(value: Value<'_>, code: &str, epoch: Epoch) -> (String, Option<Repeat>) {
     // Each `*x` becomes the escaped marker followed by the escaped `x`, which

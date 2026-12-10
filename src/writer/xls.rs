@@ -17,7 +17,7 @@
 //! written, and past 56 distinct colours the rest get the nearest entry. Theme
 //! colours are resolved through the workbook's theme first.
 //!
-//! Formulas are compiled into tokens ([`super::xls_formula`]) and written
+//! Formulas are compiled into tokens (`writer::xls_formula`) and written
 //! with their result, and defined names go out as `NAME` records. A formula
 //! BIFF8 cannot hold - a structured reference, a reference past row 65536 or
 //! column IV - is written as its result, so the file still says what the sheet

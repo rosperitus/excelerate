@@ -35,9 +35,13 @@ assert_eq!(format_of("tests/fixtures/sample.xlsx")?, Format::Xlsx);
 
 A workbook saved with a password to open is not a zip but a compound file
 holding the encrypted package. `read_bytes` and `read` recognise it and
-decrypt the agile encryption of Excel 2010 and later, for xlsx, xlsm and xlsb
-alike. The password goes in `Options`; without one, the reader tries the
-password Excel uses for a workbook encrypted only to be opened read-only.
+decrypt the agile encryption of Excel 2010 and later and the standard
+encryption of Excel 2007, for xlsx, xlsm and xlsb alike. An xls is encrypted
+inside its workbook stream instead; the RC4 encryption Excel 2002 and later
+write there is read too. The older XOR obfuscation and plain RC4 of Excel 95
+and 97 are refused with `Error::Encrypted`. The password goes in `Options`;
+without one, the reader tries the password Excel uses for a workbook
+encrypted only to be opened read-only.
 
 ```rust
 use excelerate::Error;
@@ -54,8 +58,22 @@ assert_eq!(book.sheets().len(), 2);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-The standard encryption of Excel 2007 and the RC4 of xls are refused with
-`Error::Encrypted`. Writing never encrypts.
+`writer::encryption::encrypt(package, password)` goes the other way: it
+takes the bytes of an xlsx, xlsm or xlsb and returns them encrypted the way
+Excel 2010 and later save a workbook with a password to open (AES-256,
+key from 100,000 rounds of SHA-512, an HMAC over the package). In JS this
+is `toEncryptedXlsx(password)`. An xls is never written encrypted.
+
+```rust
+use excelerate::model::Spreadsheet;
+use excelerate::writer::{encryption::encrypt, xlsx::write_xlsx_to};
+
+let mut zip = std::io::Cursor::new(Vec::new());
+write_xlsx_to(&Spreadsheet::new(), &mut zip)?;
+let locked = encrypt(zip.get_ref(), "пароль")?;
+assert!(excelerate::reader::encryption::is_encrypted(&locked));
+# Ok::<(), excelerate::Error>(())
+```
 
 ## xlsx - the full-fat one
 
@@ -81,6 +99,12 @@ gets a box, a removed one loses it.
 Not modelled, but carried through byte for byte with their relationships:
 connectors and other drawing objects, document properties, links to other
 workbooks.
+
+Formulas go out in the form Excel stores: functions newer than 2007 under
+`_xlfn.`, `LET`/`LAMBDA` parameters under `_xlpm.`, `@` and `A1#` as the calls
+Excel writes for them. Dynamic arrays keep their `cm` mark and
+`xl/metadata.xml`; `#SPILL!` and `#CALC!` are read from `xl/richData`. See
+[formulas.md](formulas.md#dynamic-arrays).
 
 Two deliberate calls:
 

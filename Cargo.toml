@@ -1,15 +1,15 @@
 [package]
 name = "excelerate"
-version = "0.18.0"
+version = "0.19.0"
 edition = "2024"
 rust-version = "1.92"
-description = "Read, write and recalculate spreadsheets: xlsx, xls, ods, csv, html, and a 518-function formula engine"
+description = "Read, write and recalculate Excel files in pure Rust: xlsx, xls, xlsb, ods, csv and html, with a 518-function formula engine. Builds for WebAssembly."
 license = "MIT"
 repository = "https://github.com/rosperitus/excelerate"
 homepage = "https://github.com/rosperitus/excelerate"
 documentation = "https://docs.rs/excelerate"
 readme = "README.md"
-keywords = ["xlsx", "spreadsheet", "excel", "ods", "formula"]
+keywords = ["excel", "xlsx", "xls", "spreadsheet", "formula"]
 categories = ["parser-implementations", "encoding", "wasm"]
 # The npm packages are built from this crate but are not part of it, and the
 # oracle is a Go module used to check our answers against another engine.

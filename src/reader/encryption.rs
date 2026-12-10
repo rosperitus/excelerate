@@ -5,9 +5,15 @@
 //! saying how (MS-OFFCRYPTO 2.3.4.10, "agile" encryption). Decrypting gives
 //! back the zip, which the ordinary readers take from there.
 //!
-//! ponytail: agile only. The "standard" encryption of Excel 2007 and the RC4
-//! of xls are refused with [`Error::Encrypted`]; there is no file of either
-//! here to check a decryptor against.
+//! Excel 2007 encrypted the same package with "standard" encryption: AES in
+//! ECB mode under a key from 50,000 rounds of SHA-1. An xls is encrypted
+//! inside its workbook stream instead, record by record, behind a
+//! `FILEPASS` record; Excel 2002 and later use RC4 with a key made the `CryptoAPI` way
+//! ([`decrypt_biff`]).
+//!
+//! ponytail: the XOR obfuscation and the plain RC4 of Excel 95 and 97 are
+//! refused with [`Error::Encrypted`]; the second needs MD5, and no file of
+//! it was at hand to check against.
 
 use crate::error::{Error, Result};
 use crate::model::protection::unbase64;
@@ -49,9 +55,12 @@ pub fn decrypt(bytes: &[u8], password: &str) -> Result<Vec<u8>> {
     // encryption of Excel 2007.
     match info.get(..4) {
         Some([4, 0, 4, 0]) => {}
+        Some([2..=4, 0, 2, 0]) => {
+            return standard(info.get(4..).unwrap_or_default(), &package, password);
+        }
         _ => {
             return Err(Error::Encrypted(
-                "only the agile encryption of Excel 2010 and later is read".to_owned(),
+                "this version of encryption is not read".to_owned(),
             ));
         }
     }
@@ -64,7 +73,7 @@ pub fn decrypt(bytes: &[u8], password: &str) -> Result<Vec<u8>> {
 
 /// A hash the descriptor may name.
 #[derive(Debug, Clone, Copy)]
-enum Hash {
+pub(crate) enum Hash {
     Sha1,
     Sha256,
     Sha384,
@@ -83,7 +92,7 @@ impl Hash {
     }
 
     /// The hash of the parts one after another.
-    fn of(self, parts: &[&[u8]]) -> Vec<u8> {
+    pub(crate) fn of(self, parts: &[&[u8]]) -> Vec<u8> {
         fn run<D: Digest>(parts: &[&[u8]]) -> Vec<u8> {
             let mut d = D::new();
             for part in parts {
@@ -124,12 +133,12 @@ struct Agile {
 }
 
 /// Block keys of MS-OFFCRYPTO 2.3.4.13, one per thing the password unlocks.
-const VERIFIER_INPUT_BLOCK: [u8; 8] = [0xFE, 0xA7, 0xD2, 0x76, 0x3B, 0x4B, 0x9E, 0x79];
-const VERIFIER_HASH_BLOCK: [u8; 8] = [0xD7, 0xAA, 0x0F, 0x6D, 0x30, 0x61, 0x34, 0x4E];
-const KEY_VALUE_BLOCK: [u8; 8] = [0x14, 0x6E, 0x0B, 0xE7, 0xAB, 0xAC, 0xD0, 0xD6];
+pub(crate) const VERIFIER_INPUT_BLOCK: [u8; 8] = [0xFE, 0xA7, 0xD2, 0x76, 0x3B, 0x4B, 0x9E, 0x79];
+pub(crate) const VERIFIER_HASH_BLOCK: [u8; 8] = [0xD7, 0xAA, 0x0F, 0x6D, 0x30, 0x61, 0x34, 0x4E];
+pub(crate) const KEY_VALUE_BLOCK: [u8; 8] = [0x14, 0x6E, 0x0B, 0xE7, 0xAB, 0xAC, 0xD0, 0xD6];
 
 /// The bytes a package is cut into, each encrypted with its own IV.
-const SEGMENT: usize = 4096;
+pub(crate) const SEGMENT: usize = 4096;
 
 impl Agile {
     fn parse(xml: &str) -> Result<Self> {
@@ -265,7 +274,7 @@ impl Agile {
 
 /// A hash cut or padded to `len` bytes, as MS-OFFCRYPTO 2.3.4.12 derives a
 /// key or an IV.
-fn fit(mut bytes: Vec<u8>, len: usize, pad: u8) -> Vec<u8> {
+pub(crate) fn fit(mut bytes: Vec<u8>, len: usize, pad: u8) -> Vec<u8> {
     bytes.resize(len, pad);
     bytes
 }
@@ -301,4 +310,249 @@ fn cbc_decrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>> {
         32 => run::<aes::Aes256>(key, iv, data),
         n => Err(Error::Encrypted(format!("an AES key of {n} bytes"))),
     }
+}
+
+/// A little-endian `u32` at `at`, if the bytes reach that far.
+fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(
+        bytes.get(at..at.checked_add(4)?)?.try_into().ok()?,
+    ))
+}
+
+/// The salt, encrypted verifier and encrypted verifier hash of an
+/// `EncryptionVerifier` (MS-OFFCRYPTO 2.3.3), the hash `hash_len` long.
+fn verifier(bytes: &[u8], hash_len: usize) -> Option<(&[u8], &[u8], &[u8])> {
+    let salt = bytes.get(4..20)?;
+    let verifier = bytes.get(20..36)?;
+    let hash = bytes.get(40..40 + hash_len)?;
+    Some((salt, verifier, hash))
+}
+
+/// The `EncryptionHeader` of standard and `CryptoAPI` encryption, after its
+/// flags: the algorithm, the key size in bits, and what follows it.
+fn header(bytes: &[u8]) -> Result<(u32, u32, &[u8])> {
+    let bad = || Error::Encrypted("EncryptionHeader too short".to_owned());
+    let size = usize::try_from(u32_at(bytes, 4).ok_or_else(bad)?).map_err(|_| bad())?;
+    let header = bytes
+        .get(8..8usize.checked_add(size).ok_or_else(bad)?)
+        .ok_or_else(bad)?;
+    let algorithm = u32_at(header, 8).ok_or_else(bad)?;
+    let bits = u32_at(header, 16).ok_or_else(bad)?;
+    Ok((algorithm, bits, bytes.get(8 + size..).unwrap_or_default()))
+}
+
+fn utf16(password: &str) -> Vec<u8> {
+    password.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+/// Standard encryption of Excel 2007 (MS-OFFCRYPTO 2.3.4.5 and 2.3.4.7):
+/// `info` is the `EncryptionInfo` stream after its version.
+fn standard(info: &[u8], package: &[u8], password: &str) -> Result<Vec<u8>> {
+    let (algorithm, bits, rest) = header(info)?;
+    if !(0x660E..=0x6610).contains(&algorithm) {
+        return Err(Error::Encrypted(format!(
+            "cipher {algorithm:#x} is not supported"
+        )));
+    }
+    let (salt, encrypted_verifier, encrypted_hash) = verifier(rest, 32)
+        .ok_or_else(|| Error::Encrypted("EncryptionVerifier too short".to_owned()))?;
+    let sha1 = Hash::Sha1;
+    let mut h = sha1.of(&[salt, &utf16(password)]);
+    for i in 0..50_000u32 {
+        h = sha1.of(&[&i.to_le_bytes(), &h]);
+    }
+    let last = sha1.of(&[&h, &0u32.to_le_bytes()]);
+    let pad = |byte: u8| {
+        let mut buf = [byte; 64];
+        for (b, x) in buf.iter_mut().zip(&last) {
+            *b ^= x;
+        }
+        sha1.of(&[&buf])
+    };
+    let mut key = pad(0x36);
+    key.extend(pad(0x5C));
+    key.truncate(usize::try_from(bits / 8).unwrap_or(0));
+    let plain = ecb_decrypt(&key, encrypted_verifier)?;
+    let expected = ecb_decrypt(&key, encrypted_hash)?;
+    if expected.get(..20) != Some(sha1.of(&[&plain]).as_slice()) {
+        return Err(Error::WrongPassword);
+    }
+    let (size, body) = package
+        .split_first_chunk::<8>()
+        .ok_or_else(|| Error::Encrypted("EncryptedPackage too short".to_owned()))?;
+    let whole = body.len() - body.len() % 16;
+    let mut out = ecb_decrypt(&key, &body[..whole])?;
+    let size = usize::try_from(u64::from_le_bytes(*size)).unwrap_or(usize::MAX);
+    out.truncate(size);
+    Ok(out)
+}
+
+/// AES in ECB mode, without padding.
+fn ecb_decrypt(key: &[u8], data: &[u8]) -> Result<Vec<u8>> {
+    fn run<C: BlockCipherDecrypt<BlockSize = aes::cipher::consts::U16> + KeyInit>(
+        key: &[u8],
+        data: &[u8],
+    ) -> Result<Vec<u8>> {
+        let cipher =
+            C::new_from_slice(key).map_err(|_| Error::Encrypted("key length".to_owned()))?;
+        let mut out = Vec::with_capacity(data.len());
+        for chunk in data.chunks(16) {
+            let Ok(block) = <[u8; 16]>::try_from(chunk) else {
+                return Err(Error::Encrypted("data is not whole blocks".to_owned()));
+            };
+            let mut plain = block.into();
+            cipher.decrypt_block(&mut plain);
+            out.extend_from_slice(&plain);
+        }
+        Ok(out)
+    }
+    match key.len() {
+        16 => run::<aes::Aes128>(key, data),
+        24 => run::<aes::Aes192>(key, data),
+        32 => run::<aes::Aes256>(key, data),
+        n => Err(Error::Encrypted(format!("an AES key of {n} bytes"))),
+    }
+}
+
+/// `FILEPASS`, the record an encrypted xls carries after its first `BOF`.
+const FILEPASS: u16 = 0x002F;
+
+/// Records an xls never encrypts (MS-XLS 2.2.10): `BOF`, `FILEPASS`,
+/// `USREXCL`, `FILELOCK`, `INTERFACEHDR`, `RRDINFO`, `RRDHEAD`.
+const CLEAR: [u16; 7] = [0x0809, FILEPASS, 0x0194, 0x0195, 0x00E1, 0x0196, 0x0138];
+
+/// `BOUNDSHEET`, whose first four bytes - the sheet's offset - stay clear.
+const BOUNDSHEET: u16 = 0x0085;
+
+/// The bytes of RC4 the stream is encrypted with in each 1024 of it.
+const RC4_BLOCK: usize = 1024;
+
+/// An xls workbook stream decrypted, if it is encrypted: `None` when it
+/// has no `FILEPASS`. The `FILEPASS` record becomes an empty record of the
+/// same length, so every offset in the stream still holds.
+///
+/// # Errors
+/// [`Error::WrongPassword`] when the password does not open it, and
+/// [`Error::Encrypted`] for the XOR obfuscation and the plain RC4 of older
+/// versions, which are not read.
+pub fn decrypt_biff(stream: &[u8], password: &str) -> Result<Option<Vec<u8>>> {
+    let record = |at: usize| {
+        let id = u16::from_le_bytes(stream.get(at..at + 2)?.try_into().ok()?);
+        let len = usize::from(u16::from_le_bytes(
+            stream.get(at + 2..at + 4)?.try_into().ok()?,
+        ));
+        Some((id, at + 4, len))
+    };
+    // `FILEPASS` stands among the first records of the globals.
+    let mut at = 0;
+    let filepass = loop {
+        let Some((id, data, len)) = record(at) else {
+            return Ok(None);
+        };
+        match id {
+            FILEPASS => break (at, data, len),
+            0x000A => return Ok(None),
+            _ => at = data + len,
+        }
+    };
+    let info = stream
+        .get(filepass.1..filepass.1 + filepass.2)
+        .unwrap_or_default();
+    let unread = |what: &str| Err(Error::Encrypted(format!("{what} is not read")));
+    let key_for = match (info.get(..2), info.get(2..6)) {
+        (Some([1, 0]), Some([2..=4, 0, 2, 0])) => {
+            cryptoapi(info.get(6..).unwrap_or_default(), password)?
+        }
+        (Some([1, 0]), _) => return unread("the RC4 encryption of Excel 97"),
+        _ => return unread("the XOR obfuscation of Excel 95"),
+    };
+    // Which bytes are encrypted: the data of every record but the clear
+    // ones, and of `BOUNDSHEET` all but its first four bytes.
+    let mut encrypted = vec![false; stream.len()];
+    let mut at = 0;
+    while let Some((id, data, len)) = record(at) {
+        let end = (data + len).min(stream.len());
+        let from = match id {
+            id if CLEAR.contains(&id) => end,
+            BOUNDSHEET => (data + 4).min(end),
+            _ => data,
+        };
+        encrypted[from..end].fill(true);
+        at = data + len;
+    }
+    let mut out = stream.to_vec();
+    for (block, chunk) in out.chunks_mut(RC4_BLOCK).enumerate() {
+        let start = block * RC4_BLOCK;
+        if !encrypted[start..start + chunk.len()].contains(&true) {
+            continue;
+        }
+        let block = u32::try_from(block)
+            .map_err(|_| Error::Encrypted("workbook stream too long".to_owned()))?;
+        let stream = rc4(&key_for(block), chunk.len());
+        for (i, byte) in chunk.iter_mut().enumerate() {
+            if encrypted[start + i] {
+                *byte ^= stream[i];
+            }
+        }
+    }
+    let (at, data, len) = filepass;
+    out[at..at + 2].fill(0);
+    out[data..(data + len).min(stream.len())].fill(0);
+    Ok(Some(out))
+}
+
+/// The key of each 1024-byte block of RC4 `CryptoAPI` encryption (MS-OFFCRYPTO
+/// 2.3.5.2), checked against the verifier first. `info` is the `FILEPASS`
+/// data after the encryption type and version.
+fn cryptoapi(info: &[u8], password: &str) -> Result<impl Fn(u32) -> Vec<u8>> {
+    let (_, bits, rest) = header(info)?;
+    // Zero means 40 bits, as in the first CryptoAPI providers.
+    let bits = if bits == 0 { 40 } else { bits };
+    let (salt, encrypted_verifier, encrypted_hash) = verifier(rest, 20)
+        .ok_or_else(|| Error::Encrypted("EncryptionVerifier too short".to_owned()))?;
+    let base = Hash::Sha1.of(&[salt, &utf16(password)]);
+    let key_for = move |block: u32| {
+        let mut key = Hash::Sha1.of(&[&base, &block.to_le_bytes()]);
+        if bits == 40 {
+            key.truncate(5);
+            key.resize(16, 0);
+        } else {
+            key.truncate(usize::try_from(bits / 8).unwrap_or(16));
+        }
+        key
+    };
+    let stream = rc4(&key_for(0), 36);
+    let plain: Vec<u8> = encrypted_verifier
+        .iter()
+        .zip(&stream)
+        .map(|(a, b)| a ^ b)
+        .collect();
+    let hash: Vec<u8> = encrypted_hash
+        .iter()
+        .zip(&stream[16..])
+        .map(|(a, b)| a ^ b)
+        .collect();
+    if Hash::Sha1.of(&[&plain]) != hash {
+        return Err(Error::WrongPassword);
+    }
+    Ok(key_for)
+}
+
+/// `len` bytes of the RC4 keystream of `key`.
+fn rc4(key: &[u8], len: usize) -> Vec<u8> {
+    let mut s: [u8; 256] = std::array::from_fn(|i| u8::try_from(i).unwrap_or(0));
+    let mut j = 0u8;
+    for i in 0..256 {
+        j = j.wrapping_add(s[i]).wrapping_add(key[i % key.len()]);
+        s.swap(i, usize::from(j));
+    }
+    let (mut i, mut j) = (0u8, 0u8);
+    (0..len)
+        .map(|_| {
+            i = i.wrapping_add(1);
+            j = j.wrapping_add(s[usize::from(i)]);
+            s.swap(usize::from(i), usize::from(j));
+            s[usize::from(s[usize::from(i)].wrapping_add(s[usize::from(j)]))]
+        })
+        .collect()
 }

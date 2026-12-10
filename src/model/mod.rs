@@ -46,6 +46,7 @@ pub const SHEET_TITLE_INVALID_CHARS: [char; 7] = ['*', ':', '/', '\\', '?', '[',
 /// Replaces the string type tags the formats use (`'n'`, `'s'`, `'f'`, ...):
 /// what was a convention there is checked by the compiler here.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 pub enum CellValue {
     /// An empty cell.
     #[default]
@@ -1716,6 +1717,16 @@ pub struct Worksheet {
     /// range, the cell in its own row or column: Excel calls this implicit
     /// intersection.
     pub array_formulas: Vec<Range>,
+    /// The top-left cells of those areas whose formula is a dynamic array
+    /// (Excel 365): its answer spills over as many cells as it has, rather
+    /// than filling an area the user selected. Excel marks them in the file
+    /// with `cm` on the cell, pointing at a `XLDAPR` entry of
+    /// `xl/metadata.xml`; without the mark it opens the formula as a
+    /// Ctrl+Shift+Enter one and shows it in braces.
+    ///
+    /// [`Worksheet::set_dynamic_array`] writes one. Recalculation sizes the
+    /// area to the answer, or shows `#SPILL!` where something is in the way.
+    pub dynamic_arrays: std::collections::BTreeSet<CellRef>,
     /// Column runs, in the order the file lists them.
     pub columns: Vec<ColumnRun>,
     /// Per-row properties, for rows that have any.
@@ -1838,8 +1849,49 @@ impl Worksheet {
     ///
     /// For a literal address, [`at!`](crate::at) checks it while compiling:
     /// `sheet.set(at!("A1"), 123)`.
+    ///
+    /// A value written into the spill of a dynamic array takes the spill
+    /// away, as typing there does in Excel: the array's other cells empty and
+    /// its formula shows `#SPILL!` when next computed. A value written over
+    /// the formula itself takes the array away.
     pub fn set(&mut self, at: CellRef, value: impl Into<CellValue>) {
-        self.entry(at).value = value.into();
+        let value = value.into();
+        self.break_spill(at, &value);
+        self.entry(at).value = value;
+    }
+
+    /// What writing `value` at `at` does to a dynamic array there; see
+    /// [`Worksheet::set`].
+    fn break_spill(&mut self, at: CellRef, value: &CellValue) {
+        if self.dynamic_arrays.is_empty() {
+            return;
+        }
+        let Some(position) = self
+            .array_formulas
+            .iter()
+            .position(|a| a.contains(at) && self.dynamic_arrays.contains(&a.start))
+        else {
+            return;
+        };
+        let area = self.array_formulas[position];
+        if at == area.start {
+            // A new formula is a new dynamic array, sized when computed.
+            if matches!(value, CellValue::Formula { .. }) {
+                return;
+            }
+            self.array_formulas.remove(position);
+            self.dynamic_arrays.remove(&at);
+        } else if value.is_empty() {
+            // Clearing a cell of the spill clears nothing: it is the spill.
+            return;
+        } else {
+            self.array_formulas[position] = Range::new(area.start, area.start);
+        }
+        for cell in area.cells().skip(1) {
+            if cell != at && self.get(cell).is_some() {
+                self.entry(cell).value = CellValue::Empty;
+            }
+        }
     }
 
     /// The same by row and column counted from one, as Excel shows them:
@@ -1881,9 +1933,40 @@ impl Worksheet {
     /// # Ok::<(), excelerate::Error>(())
     /// ```
     pub fn set_styled(&mut self, at: CellRef, value: impl Into<CellValue>, style: StyleId) {
+        let value = value.into();
+        self.break_spill(at, &value);
         let cell = self.entry(at);
-        cell.value = value.into();
+        cell.value = value;
         cell.style = style;
+    }
+
+    /// Writes a formula whose answer spills, as Excel 365 does with any
+    /// formula: `SEQUENCE(3)` in `A1` fills `A1:A3` when the book is
+    /// recalculated. The formula is text without `=`.
+    ///
+    /// ```
+    /// use excelerate::formula::eval::recalculate;
+    /// use excelerate::model::{Spreadsheet, Worksheet};
+    /// use excelerate::progress::Options;
+    /// use excelerate::at;
+    ///
+    /// let mut sheet = Worksheet::new("Sheet1")?;
+    /// sheet.set_dynamic_array(at!("A1"), "SEQUENCE(3)");
+    /// let mut book = Spreadsheet::empty();
+    /// book.add_sheet(sheet)?;
+    /// recalculate(&mut book, None, &Options::default());
+    ///
+    /// assert_eq!(book.sheets()[0].array_formulas[0].to_string(), "A1:A3");
+    /// assert_eq!(book.formatted(0, at!("A3")), "3");
+    /// # Ok::<(), excelerate::Error>(())
+    /// ```
+    pub fn set_dynamic_array(&mut self, at: CellRef, formula: &str) {
+        self.set(at, CellValue::formula(formula));
+        if !self.dynamic_arrays.contains(&at) {
+            self.array_formulas.retain(|a| a.start != at);
+            self.array_formulas.push(Range::new(at, at));
+            self.dynamic_arrays.insert(at);
+        }
     }
 
     /// Writes a run of values along a row, starting at `from`.
@@ -1925,6 +2008,10 @@ impl Worksheet {
     }
 
     /// The cell at `at` for modification, created empty if absent.
+    ///
+    /// Unlike [`Worksheet::set`], a value written here into the spill of a
+    /// dynamic array does not take the spill away: this is how the engine
+    /// lays the spill out. Write what a user types with `set`.
     pub fn entry(&mut self, at: CellRef) -> &mut Cell {
         // A new row reserves room for as many cells as the row before it
         // holds: rows of one sheet tend to be alike, and a row grown by pushes
