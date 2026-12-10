@@ -146,6 +146,7 @@ most of what they do writes.
 | `documentProperties()` / `setDocumentProperties(patch)` | title, author, dates, company and the user's own fields; the patch sets what it names, `null` clears, `custom` replaces the list |
 | `dataValidations(sheet)` / `conditionalFormats(sheet)` / `autoFilter(sheet)` | the rules over a sheet |
 | `pivotTables(sheet)` / `arrayFormulas(sheet)` / `externalBooks()` | pivot reports, array areas, the workbooks this one reads |
+| `dynamicArrays(sheet)` / `setDynamicArray(sheet, address, formula)` | formulas that spill as in Excel 365; `recalculate` sizes the area or gives `#SPILL!` |
 | `protectSheet(sheet, password?)` / `unprotectSheet` / `sheetProtection(sheet)` / `verifySheetPassword` | the lock Excel offers under "Protect Sheet" - it stops editing, it does not encrypt |
 | `protectWorkbook(password?, windows?)` / `unprotectWorkbook` / `workbookProtection()` | the same for the workbook's structure |
 | `Book.readCsv(bytes, options)` / `toCsv(sheet, options)` | CSV with the delimiter and the rest stated rather than guessed |

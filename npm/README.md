@@ -336,6 +336,7 @@ class Book {
   autoFilter(sheet: number): SheetAutoFilter | undefined;
   pivotTables(sheet: number): SheetPivotTable[];
   arrayFormulas(sheet: number): string[];       // ["B2:B4"]
+  dynamicArrays(sheet: number): string[];       // ["B2"], formulas that spill
   externalBooks(): (string | undefined)[];
 
   // Locks - they stop editing, they do not encrypt
@@ -349,6 +350,7 @@ class Book {
 
   // Calculation
   evaluate(sheet: number, address: string, formula: string): CellValue;
+  setDynamicArray(sheet: number, address: string, formula: string): void; // spills on recalculate
   recalculate(sheet?: number | null, onProgress?: (p: Progress) => void): number;
   recalculateCell(sheet: number, address: string): boolean;
   recalculateFrom(sheet: number, address: string): number;
@@ -443,6 +445,13 @@ missing sheet, a truncated package.
   evaluated, a range as a grid. A built-in name stays the built-in's, an
   unregistered one reads `#NAME?`, and a function that throws gives
   `#VALUE!` rather than an exception out of the formula.
+- **Dynamic arrays.** `book.setDynamicArray(0, "A1", "=SEQUENCE(4)")` writes a
+  formula that spills as in Excel 365: after `recalculate()` it fills
+  `A1:A4`, `arrayFormulas` names the area and `=SUM(A1#)` reads it. A value
+  `set` into the spill blocks it, and the formula shows `#SPILL!` until the
+  cell is cleared. Formulas are typed bare (`XLOOKUP`, `LET`, `FILTER`):
+  `toXlsx` adds the `_xlfn.` prefixes Excel needs. `getFormula` on a file
+  read from Excel shows them, as they are stored.
 - **Circular references.** A formula that reads itself through others
   computes `#REF!`; `book.circularReferences()` lists them as
   `[{ sheet, address }]`. `book.setIteration({ maxIterations: 100, tolerance:

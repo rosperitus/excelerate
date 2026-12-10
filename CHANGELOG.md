@@ -28,6 +28,10 @@
   keeps these errors in `xl/richData`, and a cell that says `#SPILL!` makes it
   repair the sheet. The reader follows the cell's `vm` there and reads such a
   cell as `#SPILL!` or `#CALC!` rather than the `#VALUE!` it says.
+- `Worksheet::set_dynamic_array(at, formula)` writes a formula that spills;
+  in JS `setDynamicArray(sheet, address, formula)`, and `dynamicArrays(sheet)`
+  lists them (in both packages). Documented in `docs/formulas.md`
+  ("Dynamic arrays") and a recipe.
 - A value written into a dynamic array's spill with `Worksheet::set`,
   `set_styled` or `set_row` (and `set` in JS) takes the spill away, as typing
   there does in Excel: the other cells of the spill empty and the formula

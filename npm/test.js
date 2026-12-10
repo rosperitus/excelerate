@@ -1025,3 +1025,34 @@ test("data validation rules, checked", () => {
     /not a validation operator/,
   );
 });
+
+test("a dynamic array spills, blocks and goes out as Excel reads it", () => {
+  const book = new Book();
+  book.setDynamicArray(0, "A1", "=SEQUENCE(4)");
+  book.set(0, "C1", "=SUM(A1#)");
+  book.recalculate();
+  assert.deepStrictEqual(book.dynamicArrays(0), ["A1"]);
+  assert.deepStrictEqual(book.arrayFormulas(0), ["A1:A4"]);
+  assert.strictEqual(book.get(0, "A4"), 4);
+  assert.strictEqual(book.get(0, "C1"), 10);
+
+  // A value typed into the spill blocks it, as in Excel.
+  book.set(0, "A3", "in the way");
+  book.recalculate();
+  assert.strictEqual(book.get(0, "A1"), "#SPILL!");
+  assert.strictEqual(book.get(0, "A2"), null);
+
+  // Taken away, the spill comes back; the file keeps it dynamic.
+  book.clear(0, "A3");
+  book.recalculate();
+  const back = Book.read(book.toXlsx());
+  assert.deepStrictEqual(back.dynamicArrays(0), ["A1"]);
+  assert.deepStrictEqual(back.arrayFormulas(0), ["A1:A4"]);
+  assert.strictEqual(back.getFormula(0, "A1"), "_xlfn.SEQUENCE(4)");
+
+  // The same through the object layer, chained.
+  const { Workbook } = require("excelerate");
+  const sheet = new Workbook().sheet(0).setDynamicArray("B2", "UNIQUE({1;2;2;3})");
+  sheet.workbook.recalculate();
+  assert.deepStrictEqual(sheet.arrayFormulas(), ["B2:B4"]);
+});

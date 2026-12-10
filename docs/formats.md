@@ -82,6 +82,12 @@ Not modelled, but carried through byte for byte with their relationships:
 connectors and other drawing objects, document properties, links to other
 workbooks.
 
+Formulas go out in the form Excel stores: functions newer than 2007 under
+`_xlfn.`, `LET`/`LAMBDA` parameters under `_xlpm.`, `@` and `A1#` as the calls
+Excel writes for them. Dynamic arrays keep their `cm` mark and
+`xl/metadata.xml`; `#SPILL!` and `#CALC!` are read from `xl/richData`. See
+[formulas.md](formulas.md#dynamic-arrays).
+
 Two deliberate calls:
 
 - `calcChain.xml` is dropped. It states the order formulas were evaluated in;

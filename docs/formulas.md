@@ -159,15 +159,75 @@ pub enum Value {
 ```
 
 Excel's own coercion rules apply throughout, including the comparison order
-that trips people up: numbers < text < `FALSE` < `TRUE`. A formula that returns
-an array shows its top-left value in a cell - there is no spill range here, and
-one cell is one cell. A reference to that cell reads the value it shows;
-`A1#` (`ANCHORARRAY`) reads the array behind it.
+that trips people up: numbers < text < `FALSE` < `TRUE`. An ordinary formula
+that returns an array shows its top-left value in its cell; one written as a
+dynamic array spills (next section). A reference to the cell reads the value
+it shows; `A1#` (`ANCHORARRAY`) reads the whole array behind it.
 
 An array is shared, not owned: a range is read once and handed to every
 formula that asks for it, so `INDEX(Data, ROW(), 1)` down forty thousand rows
 does not copy `Data` forty thousand times. Make one with `Value::array(rows)`;
 take the rows out with `Rc::unwrap_or_clone`.
+
+## Dynamic arrays
+
+Excel 365 lets any formula spill: `=SEQUENCE(3)` in `A1` fills `A1:A3`, and
+the area grows or shrinks with the answer. Here a spilling formula is a cell
+in `Worksheet::dynamic_arrays`, whose area is kept in `array_formulas` like a
+Ctrl+Shift+Enter one. `set_dynamic_array` writes one:
+
+```rust
+use excelerate::formula::eval::recalculate;
+use excelerate::model::{CellValue, Spreadsheet, Worksheet};
+use excelerate::progress::Options;
+use excelerate::at;
+
+let mut sheet = Worksheet::new("Sheet1")?;
+sheet.set_dynamic_array(at!("A1"), "SEQUENCE(4)");
+sheet.set(at!("C1"), CellValue::formula("SUM(A1#)"));
+let mut book = Spreadsheet::empty();
+book.add_sheet(sheet)?;
+recalculate(&mut book, None, &Options::default());
+assert_eq!(book.formatted(0, at!("A4")), "4");
+assert_eq!(book.formatted(0, at!("C1")), "10");
+
+// A value typed into the spill blocks it, as in Excel.
+book.sheet_mut(0).unwrap().set(at!("A3"), "in the way");
+recalculate(&mut book, None, &Options::default());
+assert_eq!(book.formatted(0, at!("A1")), "#SPILL!");
+assert_eq!(book.formatted(0, at!("A2")), "");
+# Ok::<(), excelerate::Error>(())
+```
+
+What recalculation does with one:
+
+- the area becomes the size of the answer; cells it no longer covers are
+  emptied, and formulas reading cells it reached or left are computed again;
+- a cell holding something, a merged cell or the sheet's edge in the way
+  makes the formula `#SPILL!`, with nothing spilled;
+- `recalculate_cell` and `recalculate_from` lay the answer out the same way.
+
+Writing with `Worksheet::set` (or `set_styled`, `set_row`) behaves like
+typing in Excel: a value inside somebody's spill takes the spill away, so the
+next recalculation shows `#SPILL!`; an empty value there changes nothing; a
+value over the formula itself removes the array. `Worksheet::entry` writes
+without any of this: it is how the engine lays a spill out.
+
+In formula text, `A1#` is the spill of the array at `A1` and `@A1:A9` asks for
+one value of a range, the cell in the formula's own row or column.
+
+**In the file.** Excel stores newer functions under prefixes (`_xlfn.XLOOKUP`,
+`_xlfn._xlws.FILTER`), `LET` and `LAMBDA` parameters as `_xlpm.x`, `@x` as
+`_xlfn.SINGLE(x)` and `A1#` as `_xlfn.ANCHORARRAY(A1)`, and a file without
+them opens with `#NAME?`. The xlsx writer adds them, so formulas are written
+the way people type them; formulas read from a file already have them and go
+back unchanged. A dynamic array is marked by `cm` on its cell and an entry of
+`xl/metadata.xml`, which the writer adds when the book has none. `#SPILL!`
+and `#CALC!` are kept by Excel in `xl/richData`, not in the cell: they are
+read from there, and written as a formula with no stored value, which Excel
+computes on opening. All of this was checked by opening the written files in
+Excel 365. xls and ODS have no dynamic arrays: there the area is written as an
+ordinary array formula of its current size.
 
 ## About that cached result
 

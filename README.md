@@ -64,7 +64,9 @@ takes numbers, and `CellRef::parse` takes text that arrives at run time.
   opens as xlsx. The extension only gets a vote when the bytes stay quiet.
 - **Formulas actually run.** Recalculate the whole book, one sheet, or just
   what an edit touched - the incremental path is roughly 20x cheaper on a book
-  with 20k formulas.
+  with 20k formulas. Dynamic arrays spill as in Excel 365, `#SPILL!` included,
+  and formulas typed bare (`XLOOKUP`, `LET`, `FILTER`) are written with the
+  prefixes Excel needs to open them.
 - **Round-trips without eating your file.** Read -> write -> read keeps styles,
   merges, conditional formatting, protection, autofilters with their sort
   state, sparklines and print setup; text with a colour or font change

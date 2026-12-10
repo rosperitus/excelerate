@@ -1723,6 +1723,9 @@ pub struct Worksheet {
     /// with `cm` on the cell, pointing at a `XLDAPR` entry of
     /// `xl/metadata.xml`; without the mark it opens the formula as a
     /// Ctrl+Shift+Enter one and shows it in braces.
+    ///
+    /// [`Worksheet::set_dynamic_array`] writes one. Recalculation sizes the
+    /// area to the answer, or shows `#SPILL!` where something is in the way.
     pub dynamic_arrays: std::collections::BTreeSet<CellRef>,
     /// Column runs, in the order the file lists them.
     pub columns: Vec<ColumnRun>,
@@ -1937,6 +1940,35 @@ impl Worksheet {
         cell.style = style;
     }
 
+    /// Writes a formula whose answer spills, as Excel 365 does with any
+    /// formula: `SEQUENCE(3)` in `A1` fills `A1:A3` when the book is
+    /// recalculated. The formula is text without `=`.
+    ///
+    /// ```
+    /// use excelerate::formula::eval::recalculate;
+    /// use excelerate::model::{Spreadsheet, Worksheet};
+    /// use excelerate::progress::Options;
+    /// use excelerate::at;
+    ///
+    /// let mut sheet = Worksheet::new("Sheet1")?;
+    /// sheet.set_dynamic_array(at!("A1"), "SEQUENCE(3)");
+    /// let mut book = Spreadsheet::empty();
+    /// book.add_sheet(sheet)?;
+    /// recalculate(&mut book, None, &Options::default());
+    ///
+    /// assert_eq!(book.sheets()[0].array_formulas[0].to_string(), "A1:A3");
+    /// assert_eq!(book.formatted(0, at!("A3")), "3");
+    /// # Ok::<(), excelerate::Error>(())
+    /// ```
+    pub fn set_dynamic_array(&mut self, at: CellRef, formula: &str) {
+        self.set(at, CellValue::formula(formula));
+        if !self.dynamic_arrays.contains(&at) {
+            self.array_formulas.retain(|a| a.start != at);
+            self.array_formulas.push(Range::new(at, at));
+            self.dynamic_arrays.insert(at);
+        }
+    }
+
     /// Writes a run of values along a row, starting at `from`.
     ///
     /// Building a sheet from records means writing a row at a time, and doing
@@ -1976,6 +2008,10 @@ impl Worksheet {
     }
 
     /// The cell at `at` for modification, created empty if absent.
+    ///
+    /// Unlike [`Worksheet::set`], a value written here into the spill of a
+    /// dynamic array does not take the spill away: this is how the engine
+    /// lays the spill out. Write what a user types with `set`.
     pub fn entry(&mut self, at: CellRef) -> &mut Cell {
         // A new row reserves room for as many cells as the row before it
         // holds: rows of one sheet tend to be alike, and a row grown by pushes
