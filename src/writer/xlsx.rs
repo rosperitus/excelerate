@@ -11,7 +11,7 @@
 //! small, their shape is fixed, and escaping is the only subtlety - which
 //! `escape` handles in one place.
 
-use crate::error::{Error, Result};
+use crate::error::{CellError, Error, Result};
 use crate::model::{CellValue, Spreadsheet};
 use crate::progress::{Options, Stage};
 use crate::style::{
@@ -2799,6 +2799,28 @@ impl<'a> ArrayFormulas<'a> {
     }
 }
 
+/// Whether Excel stores this error as a rich value rather than in the cell.
+///
+/// `#SPILL!` and `#CALC!` are newer than the schema's list of errors: Excel
+/// writes the cell as `#VALUE!` with `vm`, an index into `xl/richData`, where
+/// the real error type lives (`tests/fixtures/dynarrays_spill.xlsx`). The
+/// error itself in `<v>` makes Excel repair the sheet.
+fn is_rich(error: CellError) -> bool {
+    matches!(error, CellError::Spill | CellError::Calc)
+}
+
+/// The text of an error in a cell that holds it as a value.
+// ponytail: a rich error goes out as the `#VALUE!` Excel keeps beside it,
+// without the rich value that names it; write `xl/richData` when a value
+// cell holding `#SPILL!` or `#CALC!` matters.
+fn file_error(error: CellError) -> &'static str {
+    if is_rich(error) {
+        "#VALUE!"
+    } else {
+        error.as_str()
+    }
+}
+
 /// Renders one `<c>` element.
 fn cell_xml(
     at: crate::coordinate::CellRef,
@@ -2817,7 +2839,7 @@ fn cell_xml(
         CellValue::Empty => format!("<c{attrs}/>"),
         CellValue::Number(n) => format!("<c{attrs}><v>{}</v></c>", number(*n)),
         CellValue::Bool(b) => format!(r#"<c{attrs} t="b"><v>{}</v></c>"#, u8::from(*b)),
-        CellValue::Error(e) => format!(r#"<c{attrs} t="e"><v>{}</v></c>"#, escape(e.as_str())),
+        CellValue::Error(e) => format!(r#"<c{attrs} t="e"><v>{}</v></c>"#, file_error(*e)),
         CellValue::RichText(runs) => match pool.rich.get(&rich_key(runs)) {
             Some(i) => format!(r#"<c{attrs} t="s"><v>{i}</v></c>"#),
             None => format!("<c{attrs}/>"),
@@ -2851,6 +2873,8 @@ fn cell_xml(
                 Some(CellValue::Number(n)) => format!("<v>{}</v>", number(*n)),
                 Some(CellValue::Bool(b)) => format!("<v>{}</v>", u8::from(*b)),
                 Some(CellValue::Text(t)) => format!("<v>{}</v>", escape(t)),
+                // Excel recomputes a formula that comes with no value.
+                Some(CellValue::Error(e)) if is_rich(*e) => String::new(),
                 Some(CellValue::Error(e)) => format!("<v>{}</v>", escape(e.as_str())),
                 _ => String::new(),
             };
@@ -2859,10 +2883,12 @@ fn cell_xml(
             let t = match cached.as_deref() {
                 Some(CellValue::Text(_)) => r#" t="str""#,
                 Some(CellValue::Bool(_)) => r#" t="b""#,
-                Some(CellValue::Error(_)) => r#" t="e""#,
+                Some(CellValue::Error(e)) if !is_rich(*e) => r#" t="e""#,
                 _ => "",
             };
             let f = match arrays.starts.get(&at) {
+                // One cell is written as one cell, as Excel writes it.
+                Some(r) if r.start == r.end => format!(r#"<f t="array" ref="{}">"#, r.start),
                 Some(r) => format!(r#"<f t="array" ref="{r}">"#),
                 None => "<f>".to_owned(),
             };

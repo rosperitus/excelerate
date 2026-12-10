@@ -2545,6 +2545,11 @@ impl SheetReader<'_> {
                         "r" => self.at = CellRef::parse(&v).ok(),
                         "t" => self.kind = CellKind::from_attr(&v),
                         "cm" => self.cell_mark = v.parse().ok(),
+                        // ponytail: `vm` points into `xl/richData`, where Excel
+                        // keeps `#SPILL!` and `#CALC!` (`errorType` 8 is
+                        // `#SPILL!`); the cell itself says `#VALUE!` and is read
+                        // so. Follow `vm` when a stored spill error has to be
+                        // seen without recalculating.
                         "s" => {
                             self.style = v.parse().map(StyleId::from_index).unwrap_or_default();
                         }

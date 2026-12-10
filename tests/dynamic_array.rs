@@ -320,3 +320,46 @@ fn formulas_typed_bare_are_written_the_way_excel_stores_them() {
         }
     }
 }
+
+/// The workbook `examples/probe_dynamic.rs` writes, opened and saved by
+/// Excel 365: every formula typed bare there came back understood.
+const EXCEL_SAVED: &str = "tests/fixtures/dynarrays_spill.xlsx";
+
+#[test]
+fn excel_kept_every_formula_and_spill_we_wrote() {
+    let book = reader::read(EXCEL_SAVED).unwrap();
+    let spill = &book.sheets()[2];
+    let areas: Vec<String> = spill
+        .array_formulas
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        areas,
+        [
+            "A2:A5", "C2:C4", "E2:E8", "G2:G4", "I2:J4", "L2:L4", "N2:N2"
+        ]
+    );
+    // Excel computed what this engine computed, NETWORKDAYS.INTL and
+    // WORKDAY.INTL written bare included; column C holds our answers.
+    for row in 2..=15 {
+        let ours = book.formatted(1, CellRef::parse(&format!("C{row}")).unwrap());
+        let excel = book.formatted(1, CellRef::parse(&format!("B{row}")).unwrap());
+        assert_eq!(excel, ours, "row {row}");
+    }
+}
+
+#[test]
+fn a_blocked_spill_goes_out_without_a_value_and_comes_back_as_spill() {
+    let mut book = reader::read(EXCEL_SAVED).unwrap();
+    recalc(&mut book);
+    let n2 = at!("N2");
+    assert_eq!(book.formatted(2, n2), "#SPILL!");
+    // Excel repairs a sheet whose cell says `#SPILL!`; it keeps that error in
+    // xl/richData. Without a value Excel computes the cell itself.
+    let xml = part(&written(&book), "xl/worksheets/sheet3.xml").unwrap();
+    let cell = &xml[xml.find(r#"<c r="N2""#).unwrap()..];
+    let cell = &cell[..cell.find("</c>").unwrap()];
+    assert!(!cell.contains("<v>") && !cell.contains("t=\"e\""), "{cell}");
+    assert!(cell.contains(r#"ref="N2""#), "{cell}");
+}

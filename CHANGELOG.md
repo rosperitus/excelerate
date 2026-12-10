@@ -23,7 +23,10 @@
   again. `recalculate_cell` now lays an array formula's answer over its
   area too.
 - `CellError::Spill` (`#SPILL!`; `ERROR.TYPE` 9). xls has no code for it and
-  writes `#N/A`.
+  writes `#N/A`. In xlsx a formula whose answer is `#SPILL!` or `#CALC!` goes
+  out with no stored value and a value cell holding one as `#VALUE!`: Excel
+  keeps these errors in `xl/richData`, and a cell that says `#SPILL!` makes it
+  repair the sheet.
 - `A1#` in a formula: the spill of the dynamic array at A1, the call
   `_xlfn.ANCHORARRAY(A1)` Excel stores for it.
 - `@` in a formula: `@A1:A9` is implicit intersection, the call
