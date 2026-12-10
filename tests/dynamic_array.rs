@@ -141,3 +141,142 @@ fn the_formulas_excel_spilled_give_the_same_arrays() {
     let at = Origin::new(0, at!("I2"));
     assert!(matches!(engine.eval(at, "@C2:C8"), Value::Text(t) if &*t == "Москва"));
 }
+
+/// A one-sheet book with a dynamic array formula at `anchor`, its area as
+/// `area` says it was last time.
+fn spilling(formula: &str, anchor: &str, area: &str) -> Spreadsheet {
+    let mut sheet = Worksheet::new("S").unwrap();
+    let at = CellRef::parse(anchor).unwrap();
+    sheet.set(at, CellValue::formula(formula));
+    sheet.array_formulas.push(Range::parse(area).unwrap());
+    sheet.dynamic_arrays.insert(at);
+    let mut book = Spreadsheet::empty();
+    book.add_sheet(sheet).unwrap();
+    book
+}
+
+fn recalc(book: &mut Spreadsheet) {
+    excelerate::formula::eval::recalculate(book, None, &excelerate::progress::Options::default());
+}
+
+fn shown(book: &Spreadsheet, cell: &str) -> String {
+    book.formatted(0, CellRef::parse(cell).unwrap())
+}
+
+fn area(book: &Spreadsheet) -> String {
+    book.sheets()[0].array_formulas[0].to_string()
+}
+
+#[test]
+fn a_spill_grows_to_the_size_of_the_answer() {
+    let mut book = spilling("SEQUENCE(3,2)", "A1", "A1");
+    recalc(&mut book);
+    assert_eq!(area(&book), "A1:B3");
+    assert_eq!(shown(&book, "A1"), "1");
+    assert_eq!(shown(&book, "B3"), "6");
+}
+
+#[test]
+fn a_spill_that_shrinks_leaves_its_old_cells_empty() {
+    let mut book = spilling("SEQUENCE(2)", "A1", "A1:A5");
+    for row in 2..=5 {
+        book.sheet_mut(0).unwrap().set_at(row, 1, 99.0).unwrap();
+    }
+    recalc(&mut book);
+    assert_eq!(area(&book), "A1:A2");
+    assert_eq!(shown(&book, "A2"), "2");
+    assert_eq!(shown(&book, "A3"), "");
+    assert_eq!(shown(&book, "A5"), "");
+}
+
+#[test]
+fn a_cell_in_the_way_is_a_spill_error() {
+    let mut book = spilling("SEQUENCE(3)", "A1", "A1");
+    book.sheet_mut(0).unwrap().set(at!("A3"), "in the way");
+    recalc(&mut book);
+    assert_eq!(shown(&book, "A1"), "#SPILL!");
+    assert_eq!(area(&book), "A1:A1");
+    assert_eq!(shown(&book, "A2"), "");
+    assert_eq!(shown(&book, "A3"), "in the way");
+
+    // Clear the way and it spills.
+    book.sheet_mut(0).unwrap().set(at!("A3"), CellValue::Empty);
+    recalc(&mut book);
+    assert_eq!(area(&book), "A1:A3");
+    assert_eq!(shown(&book, "A3"), "3");
+}
+
+#[test]
+fn a_merge_or_the_sheet_edge_is_a_spill_error() {
+    let mut book = spilling("SEQUENCE(1,3)", "A1", "A1");
+    book.sheet_mut(0)
+        .unwrap()
+        .merges
+        .push(Range::parse("C1:D1").unwrap());
+    recalc(&mut book);
+    assert_eq!(shown(&book, "A1"), "#SPILL!");
+
+    let mut book = spilling("SEQUENCE(3)", "A1048575", "A1048575");
+    recalc(&mut book);
+    assert_eq!(shown(&book, "A1048575"), "#SPILL!");
+}
+
+#[test]
+fn what_reads_a_newly_covered_cell_is_computed_again() {
+    // C1 reads a cell that holds nothing until the spill reaches it.
+    let mut book = spilling("SEQUENCE(3)", "A1", "A1");
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet.set(at!("C1"), CellValue::formula("A3*10"));
+    sheet.set(at!("C2"), CellValue::formula("SUM(A1#)"));
+    recalc(&mut book);
+    assert_eq!(shown(&book, "C1"), "30");
+    assert_eq!(shown(&book, "C2"), "6");
+}
+
+#[test]
+fn an_edit_resizes_the_spill_of_what_reads_it() {
+    let mut book = spilling("SEQUENCE(B1)", "A1", "A1");
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet.set(at!("B1"), 2.0);
+    sheet.set(at!("C1"), CellValue::formula("COUNT(A1:A10)"));
+    recalc(&mut book);
+    assert_eq!(area(&book), "A1:A2");
+    assert_eq!(shown(&book, "C1"), "2");
+
+    let deps = excelerate::formula::eval::Dependencies::of(&book);
+    book.sheet_mut(0).unwrap().set(at!("B1"), 4.0);
+    deps.recalculate_from(&mut book, &[(0, at!("B1"))]);
+    assert_eq!(area(&book), "A1:A4");
+    assert_eq!(shown(&book, "A4"), "4");
+    assert_eq!(shown(&book, "C1"), "4");
+}
+
+#[test]
+fn recalculating_the_excel_file_changes_nothing() {
+    let mut book = reader::read(FIXTURE).unwrap();
+    let before: Vec<(String, Vec<String>)> = (0..2)
+        .map(|s| {
+            let sheet = &book.sheets()[s];
+            let areas = sheet
+                .array_formulas
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            let cells = sheet.iter().map(|(at, _)| book.formatted(s, at)).collect();
+            (areas, cells)
+        })
+        .map(|(a, c): (Vec<String>, Vec<String>)| (a.join(" "), c))
+        .collect();
+    recalc(&mut book);
+    for (s, (areas, cells)) in before.iter().enumerate() {
+        let sheet = &book.sheets()[s];
+        let now: Vec<String> = sheet
+            .array_formulas
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(&now.join(" "), areas);
+        let now: Vec<String> = sheet.iter().map(|(at, _)| book.formatted(s, at)).collect();
+        assert_eq!(&now, cells, "sheet {s}");
+    }
+}

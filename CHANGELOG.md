@@ -10,6 +10,16 @@
   the part added when the book had none. Before, the mark was dropped and
   Excel opened the formulas as Ctrl+Shift+Enter arrays in braces.
 
+- Dynamic arrays spill when recalculated: the area grows or shrinks to the
+  size of the answer, the cells it leaves are emptied, and an answer that
+  would cover a cell holding something, a merged cell or the sheet's edge is
+  `#SPILL!`. Formulas reading the cells a spill reached or left are computed
+  again. `recalculate_cell` now lays an array formula's answer over its
+  area too.
+- `CellError::Spill` (`#SPILL!`; `ERROR.TYPE` 9). xls has no code for it and
+  writes `#N/A`.
+- `A1#` in a formula: the spill of the dynamic array at A1, the call
+  `_xlfn.ANCHORARRAY(A1)` Excel stores for it.
 - `@` in a formula: `@A1:A9` is implicit intersection, the call
   `_xlfn.SINGLE(A1:A9)` Excel 365 stores for it.
 

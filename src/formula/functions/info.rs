@@ -138,6 +138,7 @@ pub fn error_type(args: &[Arg]) -> Value {
         Some(CellError::Name) => 5.0,
         Some(CellError::Num) => 6.0,
         Some(CellError::Na) => 7.0,
+        Some(CellError::Spill) => 9.0,
         Some(CellError::Calc) => 14.0,
         None => return Value::Error(CellError::Na),
     };

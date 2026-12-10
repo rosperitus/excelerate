@@ -590,6 +590,7 @@ pub const fn error_code(error: CellError) -> u8 {
         CellError::Ref => 0x17,
         CellError::Name => 0x1D,
         CellError::Num => 0x24,
-        CellError::Na | CellError::Calc => 0x2A,
+        // BIFF8 has no code for the array errors; #N/A is the nearest.
+        CellError::Na | CellError::Calc | CellError::Spill => 0x2A,
     }
 }

@@ -1432,7 +1432,7 @@ pub fn recalculate(book: &mut Spreadsheet, sheet: Option<usize>, options: &Optio
             }
         }
     }
-    store(book, results)
+    store(book, results, options)
 }
 
 /// Computes `nodes` and answers what each one worked out, in waves so that a
@@ -1673,16 +1673,60 @@ fn settles(before: &Value, after: &Value, tolerance: f64) -> bool {
 
 /// Writes what a pass worked out into the cells' caches, and answers how many
 /// there were.
-fn store(book: &mut Spreadsheet, results: Vec<(usize, CellRef, Value)>) -> usize {
-    let computed = results.len();
+///
+/// A dynamic array whose answer changed size covers cells it did not, or
+/// leaves cells it covered; the formulas reading those are computed again,
+/// round after round until the spills hold still.
+fn store(
+    book: &mut Spreadsheet,
+    results: Vec<(usize, CellRef, Value)>,
+    options: &Options<'_>,
+) -> usize {
+    let mut computed = results.len();
+    let mut moved = lay_out(book, results);
+    // ponytail: the index is rebuilt each round, which costs what building
+    // it costs (a second on the largest book in the corpus); only a spill
+    // that changed size pays it. A spill whose size depends on what reads it
+    // is a cycle, and the cap ends it where Excel would show it.
+    for _ in 0..MAX_SPILL_ROUNDS {
+        if moved.is_empty() {
+            break;
+        }
+        let deps = Dependencies::of(book);
+        let results = deps.compute_from(book, &moved, options);
+        computed += results.len();
+        moved = lay_out(book, results);
+    }
+    computed
+}
+
+/// How many times a change of spill size is followed through its readers.
+const MAX_SPILL_ROUNDS: usize = 16;
+
+/// Puts results into the cells' caches and lays the arrays out over their
+/// areas. Answers the cells a dynamic array newly covers or no longer does.
+fn lay_out(book: &mut Spreadsheet, results: Vec<(usize, CellRef, Value)>) -> Vec<(usize, CellRef)> {
+    let mut moved = Vec::new();
     for (index, at, value) in results {
         let Some(sheet) = book.sheet_mut(index) else {
             continue;
         };
+        if !matches!(
+            sheet.get(at).map(|c| &c.value),
+            Some(CellValue::Formula { .. })
+        ) {
+            continue;
+        }
+        if sheet.dynamic_arrays.contains(&at) {
+            let (shown, changed) = spill(sheet, at, &value);
+            if let CellValue::Formula { cached, .. } = &mut sheet.entry(at).value {
+                *cached = Some(Box::new(stored(&shown)));
+            }
+            moved.extend(changed.into_iter().map(|cell| (index, cell)));
+            continue;
+        }
         if let CellValue::Formula { cached, .. } = &mut sheet.entry(at).value {
             *cached = Some(Box::new(stored(&value)));
-        } else {
-            continue;
         }
         // The rest of an array formula's area holds the rest of its answer.
         let Some(area) = sheet
@@ -1697,7 +1741,68 @@ fn store(book: &mut Spreadsheet, results: Vec<(usize, CellRef, Value)>) -> usize
             sheet.entry(cell).value = stored(&area_value(&value, area, cell));
         }
     }
-    computed
+    moved
+}
+
+/// Spills a dynamic array's answer from its formula's cell, as Excel 365
+/// does: the area is as large as the answer, and an answer that would cover a
+/// cell holding something, a merged cell or the sheet's edge is `#SPILL!`
+/// with nothing spilled. Answers what the formula's own cell shows and the
+/// cells whose part in the spill changed.
+fn spill(sheet: &mut crate::model::Worksheet, at: CellRef, value: &Value) -> (Value, Vec<CellRef>) {
+    let position = sheet.array_formulas.iter().position(|a| a.start == at);
+    let before = position.map_or_else(|| Range::new(at, at), |p| sheet.array_formulas[p]);
+    let (height, width) = match value {
+        Value::Array(rows) if !rows.is_empty() => (
+            rows.len(),
+            rows.iter().map(Vec::len).max().unwrap_or(1).max(1),
+        ),
+        _ => (1, 1),
+    };
+    let end = u32::try_from(height - 1)
+        .ok()
+        .and_then(|h| Row::new(at.row.index().checked_add(h)?))
+        .zip(
+            u32::try_from(width - 1)
+                .ok()
+                .and_then(|w| Col::new(at.col.index().checked_add(w)?)),
+        );
+    let after = end
+        .filter(|_| height.saturating_mul(width) <= MAX_RANGE_CELLS)
+        .map(|(row, col)| Range::new(at, CellRef::new(col, row)))
+        .filter(|area| {
+            // Cells the spill covered already are its own; anything else that
+            // holds a value is in the way.
+            let free = area.cells().skip(1).all(|cell| {
+                before.contains(cell)
+                    || sheet
+                        .get(cell)
+                        .is_none_or(|c| matches!(c.value, CellValue::Empty))
+            });
+            free && !sheet.merges.iter().any(|m| m.intersects(area))
+        });
+    let (area, shown) = match after {
+        Some(area) => (area, area_value(value, area, at)),
+        None => (Range::new(at, at), Value::Error(CellError::Spill)),
+    };
+    let mut changed = Vec::new();
+    for cell in before.cells().skip(1) {
+        if !area.contains(cell) {
+            sheet.entry(cell).value = CellValue::Empty;
+            changed.push(cell);
+        }
+    }
+    for cell in area.cells().skip(1) {
+        if !before.contains(cell) {
+            changed.push(cell);
+        }
+        sheet.entry(cell).value = stored(&area_value(value, area, cell));
+    }
+    match position {
+        Some(p) => sheet.array_formulas[p] = area,
+        None => sheet.array_formulas.push(area),
+    }
+    (shown, changed)
 }
 
 /// The areas of the workbook's array formulas wider than one cell, by their
@@ -1783,14 +1888,8 @@ pub fn recalculate_cell_with(
         };
         engine.eval(Origin::new(sheet, at), &formula)
     };
-    let Some(s) = book.sheet_mut(sheet) else {
-        return false;
-    };
-    let CellValue::Formula { cached, .. } = &mut s.entry(at).value else {
-        return false;
-    };
-    *cached = Some(Box::new(stored(&value)));
-    true
+    // Through `store`, so that an array formula lays its answer out too.
+    store(book, vec![(sheet, at, value)], options) > 0
 }
 
 /// How long an engine waits for another to finish a formula it wants, in
@@ -2441,6 +2540,18 @@ impl Dependencies {
         changed: &[(usize, CellRef)],
         options: &Options<'_>,
     ) -> usize {
+        let results = self.compute_from(book, changed, options);
+        store(book, results, options)
+    }
+
+    /// What the formulas reading one of `changed` work out to, without
+    /// storing it.
+    fn compute_from(
+        &self,
+        book: &Spreadsheet,
+        changed: &[(usize, CellRef)],
+        options: &Options<'_>,
+    ) -> Vec<(usize, CellRef, Value)> {
         let nodes = self.affected(changed);
         let stale: HashSet<(usize, CellRef)> = nodes
             .iter()
@@ -2468,15 +2579,14 @@ impl Dependencies {
         let placed: HashMap<usize, usize> =
             nodes.iter().enumerate().map(|(k, &i)| (i, k)).collect();
         let blank = Expr::Missing;
-        let results = pass(
+        pass(
             book,
             self,
             &nodes,
             &|i| placed.get(&i).map_or(&blank, |&k| &trees[k]),
             Some(&stale),
             options,
-        );
-        store(book, results)
+        )
     }
 
     /// The pass as it was before the waves: one formula at a time, in an order
@@ -2484,10 +2594,10 @@ impl Dependencies {
     /// under the index.
     fn recompute_one_by_one(
         &self,
-        book: &mut Spreadsheet,
+        book: &Spreadsheet,
         nodes: &[usize],
         options: &Options<'_>,
-    ) -> usize {
+    ) -> Vec<(usize, CellRef, Value)> {
         let order = self.ordered(nodes);
         let mut results = Vec::new();
         {
@@ -2509,7 +2619,7 @@ impl Dependencies {
                 results.push((sheet, at, value));
             }
         }
-        store(book, results)
+        results
     }
 }
 

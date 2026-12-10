@@ -272,6 +272,9 @@ enum Op {
     RBrace,
     /// `@`, implicit intersection, written `_xlfn.SINGLE(...)` in a file.
     At,
+    /// `#` straight after a reference: the whole spill of the dynamic array
+    /// there, written `_xlfn.ANCHORARRAY(...)` in a file.
+    Hash,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -314,6 +317,22 @@ fn lex(s: &str) -> Result<Vec<Lexed>> {
         }
         let tok = match ch {
             '"' => Tok::Str(lex_quoted(&c, &mut i, '"', "unterminated string")?),
+            // `A1#` is the spill of A1; `#N/A` and its kin are errors.
+            '#' if !spaced
+                && matches!(
+                    out.last(),
+                    Some(Lexed {
+                        tok: Tok::Ident { .. },
+                        ..
+                    })
+                )
+                && !ERROR_LITERALS
+                    .iter()
+                    .any(|lit| c[i..].iter().copied().take(lit.len()).eq(lit.chars())) =>
+            {
+                i += 1;
+                Tok::Op(Op::Hash)
+            }
             '#' => lex_error(&c, &mut i)?,
             '0'..='9' | '.' => lex_number(&c, &mut i)?,
             '\'' => lex_quoted_sheet(&c, &mut i)?,
@@ -631,8 +650,8 @@ fn lex_op(c: &[char], i: &mut usize) -> Result<Op> {
 
 /// Every error literal Excel writes, longest first so `#N/A` cannot shadow a
 /// longer one that starts the same way.
-const ERROR_LITERALS: [&str; 8] = [
-    "#DIV/0!", "#VALUE!", "#NAME?", "#NULL!", "#CALC!", "#REF!", "#NUM!", "#N/A",
+const ERROR_LITERALS: [&str; 9] = [
+    "#DIV/0!", "#VALUE!", "#NAME?", "#NULL!", "#CALC!", "#REF!", "#NUM!", "#N/A", "#SPILL!",
 ];
 
 /// Characters a name, a function name or a reference may be made of.
@@ -664,6 +683,7 @@ struct Parser {
 /// How tightly an operator binds.
 const fn lbp(op: Op) -> u8 {
     match op {
+        Op::Hash => 95,
         Op::Colon => 90,
         Op::Comma => 70,
         Op::Percent => 50,
@@ -780,6 +800,13 @@ impl Parser {
             self.at += 1;
             if op == Op::Percent {
                 lhs = Expr::Unary(UnaryOp::Percent, Box::new(lhs));
+                continue;
+            }
+            if op == Op::Hash {
+                lhs = Expr::Call {
+                    name: "ANCHORARRAY".to_owned(),
+                    args: vec![lhs],
+                };
                 continue;
             }
             let binary = match op {
@@ -1171,6 +1198,11 @@ mod tests {
         // `@` is the call Excel stores for it, over the whole range.
         shows("@A1:A3", "(SINGLE A1:A3)");
         shows("@A1:A3*2", "(* (SINGLE A1:A3) 2)");
+        // `#` after a reference is its spill, the call Excel stores.
+        shows("SUM(A1#)", "(SUM (ANCHORARRAY A1:A1))");
+        shows("Sheet2!B3#*2", "(* (ANCHORARRAY Sheet2!B3:B3) 2)");
+        shows("IFERROR(A1,#N/A)", "(IFERROR A1:A1 #N/A)");
+        shows("#SPILL!", "#SPILL!");
         // Inside brackets `@` is still `#This Row`.
         shows("Sales[@Amount]", r#"Sales[ThisRowSome(("Amount", None))]"#);
     }
