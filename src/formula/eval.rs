@@ -312,7 +312,7 @@ impl<'a> Engine<'a> {
     /// takes when that branch is one of these.
     ///
     /// ponytail: a reference built any other way (`INDEX` with computed
-    /// positions, `XLOOKUP` returning a range, `LET` naming one) arrives as an
+    /// positions, `LET` naming one) arrives as an
     /// array and shows its top left value, because values carry no address.
     /// Narrowing those means a reference value in `Value`.
     pub(crate) fn eval_value(&mut self, origin: Origin, expr: &Expr) -> Value {
@@ -443,6 +443,9 @@ impl<'a> Engine<'a> {
                 let (sheet, range) = self.resolve_table(origin, reference).ok()?;
                 (Some(sheet), range)
             }
+            // `A1:INDEX(A:A, n)`: each side is any reference, one cell or
+            // computed, and the answer is the rectangle covering both.
+            Expr::Binary(BinaryOp::Span, a, b) => self.span_area(origin, a, b, depth)?,
             // A name standing for a name is followed, but not for ever.
             Expr::Name(name)
                 if depth < 8 && !self.scope.iter().any(|(b, _)| b.eq_ignore_ascii_case(name)) =>
@@ -511,6 +514,14 @@ impl<'a> Engine<'a> {
                 let taken = args.get(index as usize)?;
                 return self.area_within(origin, taken, depth, single);
             }
+            // `XLOOKUP` answers with a row or column of its return range, so
+            // `XLOOKUP(...):A9` and `SUM(XLOOKUP(...))` read cells.
+            Expr::Call { name, args } if name == "XLOOKUP" && args.len() >= 3 => {
+                if !single && !may_be_area(&args[2]) {
+                    return None;
+                }
+                self.xlookup_area(origin, args, depth)?
+            }
             // Built at run time, so a single cell is returned too: the caller
             // would otherwise compute the reference a second time to read it.
             Expr::Call { name, args } if name == "OFFSET" => {
@@ -522,6 +533,67 @@ impl<'a> Engine<'a> {
             _ => return None,
         };
         (single || area.start != area.end).then_some((sheet, area))
+    }
+
+    /// The rectangle covering both sides of `:`, each any reference.
+    fn span_area(
+        &mut self,
+        origin: Origin,
+        a: &Expr,
+        b: &Expr,
+        depth: u8,
+    ) -> Option<(Option<String>, Range)> {
+        let (left, x) = self.area_within(origin, a, depth, true)?;
+        let (right, y) = self.area_within(origin, b, depth, true)?;
+        // Two sheets named apart is not one rectangle.
+        if let (Some(l), Some(r)) = (&left, &right)
+            && !same_name(l, r)
+        {
+            return None;
+        }
+        let area = Range {
+            start: CellRef::new(x.start.col.min(y.start.col), x.start.row.min(y.start.row)),
+            end: CellRef::new(x.end.col.max(y.end.col), x.end.row.max(y.end.row)),
+        };
+        Some((left.or(right), area))
+    }
+
+    /// The row or column of its return range that `XLOOKUP` answers with.
+    fn xlookup_area(
+        &mut self,
+        origin: Origin,
+        args: &[Expr],
+        depth: u8,
+    ) -> Option<(Option<String>, Range)> {
+        let (_, lookup) = self.area_within(origin, &args[1], depth, true)?;
+        let (sheet, back) = self.area_within(origin, &args[2], depth, true)?;
+        let mut wanted = vec![args[0].clone(), args[1].clone()];
+        wanted.extend(args.get(4..).into_iter().flatten().cloned());
+        let call = Expr::Call {
+            name: "XMATCH".into(),
+            args: wanted,
+        };
+        let at = self.eval_value(origin, &call).number().ok()?;
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a position XMATCH found, within the sheet"
+        )]
+        let k = (at as u32).checked_sub(1)?;
+        let area = if lookup.height() == 1 && lookup.width() > 1 {
+            let col = Col::new(back.start.col.index().checked_add(k)?)?;
+            (col <= back.end.col).then_some(Range {
+                start: CellRef::new(col, back.start.row),
+                end: CellRef::new(col, back.end.row),
+            })?
+        } else {
+            let row = Row::new(back.start.row.index().checked_add(k)?)?;
+            (row <= back.end.row).then_some(Range {
+                start: CellRef::new(back.start.col, row),
+                end: CellRef::new(back.end.col, row),
+            })?
+        };
+        Some((sheet, area))
     }
 
     /// An `INDEX` position computed: 0 or left out for the whole row or
@@ -1145,11 +1217,14 @@ impl<'a> Engine<'a> {
     /// `A1:A2:B1` is `A1:B2`: a colon between two areas spans them, the same
     /// as it does between two cells.
     fn span(&mut self, origin: Origin, a: &Expr, b: &Expr) -> Value {
-        let Some((sheet, range)) = spanned(&Expr::Binary(
-            BinaryOp::Span,
-            Box::new(a.clone()),
-            Box::new(b.clone()),
-        )) else {
+        let whole = Expr::Binary(BinaryOp::Span, Box::new(a.clone()), Box::new(b.clone()));
+        let Some((sheet, range)) = self.reference_of(origin, &whole) else {
+            // A side that fails says why, as `INDEX` past its range says `#REF!`.
+            for side in [a, b] {
+                if let Some(e) = self.eval_expr(origin, side).error() {
+                    return Value::Error(e);
+                }
+            }
             return Value::Error(CellError::Value);
         };
         self.range(origin, sheet.as_deref(), range)
@@ -1195,7 +1270,7 @@ fn may_be_area(expr: &Expr) -> bool {
         Expr::Range { range, .. } => range.start != range.end,
         Expr::Structured(_) | Expr::Name(_) => true,
         Expr::Call { name, args } => match name.as_str() {
-            "INDEX" | "OFFSET" | "INDIRECT" => true,
+            "INDEX" | "OFFSET" | "INDIRECT" | "XLOOKUP" => true,
             "IF" | "CHOOSE" => args.iter().skip(1).any(may_be_area),
             _ => false,
         },

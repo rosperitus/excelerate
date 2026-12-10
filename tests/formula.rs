@@ -501,6 +501,28 @@ fn a_colon_between_areas_spans_them() {
 }
 
 #[test]
+fn a_reference_a_function_returns_can_end_a_range() {
+    check(&[
+        // The running-total idiom of financial models.
+        ("SUM(A1:INDEX(A:A,2))", "3"),
+        ("SUM(INDEX(A1:A3,2):A3)", "5"),
+        ("SUM(INDEX(A1:A3,1):INDEX(D1:D3,3))", "#DIV/0!"),
+        ("ROWS(A1:INDEX(A:A,4))", "4"),
+        ("SUM(A1:CHOOSE(2,A2,A3))", "6"),
+        ("SUM(A1:IF(TRUE,A2,A3))", "3"),
+        ("SUM(A1:OFFSET(A1,2,0))", "6"),
+        ("SUM(Data!A1:INDEX(Data!A1:A3,2))", "3"),
+        // A side that fails says why.
+        ("SUM(A1:INDEX(A1:A3,9))", "#REF!"),
+        // XLOOKUP answers with a row or column of the return range.
+        ("SUM(XLOOKUP(2,A1:A3,A1:A3):A3)", "5"),
+        ("SUM(XLOOKUP(2,A1:A3,A1:D3))", "22"),
+        ("SUM(XLOOKUP(3,A1:A3,D1:D3):D1)", "60"),
+        ("ROWS(OFFSET(A1:INDEX(A1:A3,2),1,0))", "2"),
+    ]);
+}
+
+#[test]
 fn statistics_other_engines_leave_out() {
     // Every expectation here is excelize's, which is the only other engine
     // that knows these names; the ones does know are fixtures.

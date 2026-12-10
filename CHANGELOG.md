@@ -10,6 +10,12 @@
   as `_xlfn.ANCHORARRAY(A1)`. A formula typed as `XLOOKUP(...)` used to open
   in Excel as `#NAME?`. Text that already has the prefixes is left as it is.
   The parser reads `_xlpm.x` as `x`.
+- A reference a function returns can end a range: `SUM(A1:INDEX(A:A,n))`,
+  `INDEX(...):INDEX(...)`, `A1:CHOOSE(...)`, `A1:OFFSET(...)` and
+  `XLOOKUP(...):A9` read the rectangle between the two, where they answered
+  `#VALUE!`; `ROWS`, `COLUMNS` and `OFFSET` measure and move such a
+  reference too. `XLOOKUP` over a range of several columns gives back that
+  row as cells, so `SUM(XLOOKUP(...))` adds it up.
 - The xlsx reader shows formulas as Excel's formula bar does:
   `UNIQUE(B2:B8)`, `LET(x,2,x+1)`, `@C2:C8`, `A1#` instead of the stored
   `_xlfn.`, `_xlpm.`, `_xlfn.SINGLE` and `_xlfn.ANCHORARRAY` forms, in cells,

@@ -77,7 +77,7 @@ fn size(engine: &mut Engine<'_>, origin: Origin, args: &[Expr], want_rows: bool)
     };
     // The size of the reference as written, chains of `:` included, rather
     // than of the values behind it.
-    if let Some((_, range)) = crate::formula::eval::spanned(arg) {
+    if let Some((_, range)) = engine.reference_of(origin, arg) {
         let n = if want_rows {
             range.height()
         } else {
@@ -1149,8 +1149,11 @@ pub(crate) fn offset_area(
         [reference, rest @ ..] if (2..=4).contains(&rest.len()) => (reference, rest),
         _ => return Err(CellError::Value),
     };
-    let Some((sheet, base)) = crate::formula::eval::spanned(reference) else {
-        return Err(CellError::Ref);
+    let Some((sheet, base)) = engine.reference_of(origin, reference) else {
+        return Err(engine
+            .eval_expr(origin, reference)
+            .error()
+            .unwrap_or(CellError::Ref));
     };
     let mut numbers = Vec::with_capacity(rest.len());
     for arg in rest {
@@ -1351,7 +1354,7 @@ pub fn single(engine: &mut Engine<'_>, origin: Origin, args: &[Expr]) -> Value {
     let [reference] = args else {
         return Value::Error(CellError::Value);
     };
-    let Some((sheet, range)) = crate::formula::eval::spanned(reference) else {
+    let Some((sheet, range)) = engine.reference_of(origin, reference) else {
         // Not a reference at all: a single value already stands for itself.
         return engine.eval_expr(origin, reference);
     };
