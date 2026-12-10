@@ -66,6 +66,7 @@ fn ours(value: &excelerate::formula::value::Value) -> String {
         Value::Bool(b) => if *b { "ИСТИНА" } else { "ЛОЖЬ" }.to_owned(),
         Value::Error(e) => e.as_str().to_owned(),
         Value::Lambda(_) => "(функция)".to_owned(),
+        _ => "(?)".to_owned(),
     }
 }
 
@@ -82,6 +83,6 @@ fn shown(value: &CellValue) -> String {
         CellValue::Bool(b) => if *b { "ИСТИНА" } else { "ЛОЖЬ" }.to_owned(),
         CellValue::Error(e) => e.as_str().to_owned(),
         rich @ CellValue::RichText(_) => rich.plain_text().unwrap_or_default(),
-        CellValue::Empty | CellValue::Formula { .. } => String::new(),
+        _ => String::new(),
     }
 }

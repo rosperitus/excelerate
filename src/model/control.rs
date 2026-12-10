@@ -14,6 +14,7 @@ use crate::style::Font;
 
 /// What sort of form control it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ControlKind {
     /// A push button, usually running a macro.
     Button,

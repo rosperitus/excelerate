@@ -163,11 +163,11 @@ sheet.set_styled(at!("B4"), CellValue::formula("SUM(B2:B3)"), money);
 // 4. A wider first column, and the header row frozen when scrolling.
 sheet.set_column_width(Col::from_letters("A")?, Some(18.0));
 sheet.view.pane = Some(Pane {
-    x_split: 0,
     y_split: 1,
     top_left_cell: Some(at!("A2")),
     active_pane: PanePosition::BottomLeft,
     state: PaneState::Frozen,
+    ..Pane::default()
 });
 book.add_sheet(sheet)?;
 
@@ -380,7 +380,7 @@ sheet.comments.insert(b2, Comment {
     author: "Sales".to_owned(),
     text: vec![TextRun { text: "Check the rate on the day of shipping".to_owned(), font: None }],
     visible: true, // shown all the time, not only on hover
-    size: None,    // Excel's default box
+    ..Comment::default() // Excel's default box, and any field added later
 });
 
 // 2. A link on A1.

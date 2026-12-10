@@ -2,7 +2,7 @@
 //!
 //! An xls is a stream of records - a two-byte number, a two-byte length, then
 //! that many bytes - kept in the `Workbook` stream of an OLE compound file (see
-//! [`super::ole`]). The globals come first and hold the shared strings, the
+//! `reader::ole`). The globals come first and hold the shared strings, the
 //! formats and the list of sheets; each sheet is a substream that starts where
 //! its `BOUNDSHEET` record says.
 //!
@@ -13,7 +13,7 @@
 //! heights, the workbook's base date, formulas and defined names.
 //!
 //! A formula is stored as tokens rather than text and comes back as text
-//! through [`super::xls_formula`], beside the result the file cached for it.
+//! through `reader::xls_formula`, beside the result the file cached for it.
 //! Shared formulas (`SHRFMLA`) are expanded onto each cell, the way the xlsx
 //! reader expands them. A formula that does not decompile - a data table, an
 //! unknown token - keeps only its cached result.
@@ -22,7 +22,7 @@
 //! character in the workbook's code page rather than UTF-16, one byte per
 //! column, the relative flags of a reference on its row, and sixteen-byte `XF`
 //! records - and named the sheet of a 3D reference inside the token instead of
-//! in an `EXTERNSHEET` entry. All of that is read; [`Biff`] is what tells the
+//! in an `EXTERNSHEET` entry. All of that is read; `Biff` is what tells the
 //! two apart, from the version in the first `BOF`.
 //!
 //! What is not read, and why:

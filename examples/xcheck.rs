@@ -81,6 +81,7 @@ fn main() {
             Value::Blank => String::new(),
             Value::Array(_) => "#ARRAY".to_owned(),
             Value::Lambda(_) => "#LAMBDA".to_owned(),
+            _ => "#?".to_owned(),
         };
         println!("{formula}\t{shown}");
     }

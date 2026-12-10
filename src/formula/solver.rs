@@ -49,6 +49,7 @@ pub enum SolverGoal {
 
 /// How the model is solved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum SolverMethod {
     /// For smooth nonlinear models: a local optimum.
     #[default]
@@ -133,6 +134,7 @@ impl SolverModel {
 
 /// How a solve ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SolverStatus {
     /// "Solver found a solution. All constraints and optimality conditions
     /// are satisfied."

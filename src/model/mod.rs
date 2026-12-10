@@ -46,6 +46,7 @@ pub const SHEET_TITLE_INVALID_CHARS: [char; 7] = ['*', ':', '/', '\\', '?', '[',
 /// Replaces the string type tags the formats use (`'n'`, `'s'`, `'f'`, ...):
 /// what was a convention there is checked by the compiler here.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
 pub enum CellValue {
     /// An empty cell.
     #[default]

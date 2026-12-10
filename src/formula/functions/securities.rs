@@ -2,7 +2,7 @@
 //!
 //! These all rest on two things the rest of the finance module does without: a
 //! day-count basis, which decides what a "year" is worth (see
-//! [`super::date::year_fraction`]), and a coupon calendar, which walks
+//! `date::year_fraction`), and a coupon calendar, which walks
 //! backwards from maturity in whole periods to find the coupon dates around a
 //! settlement date. Both live here, and every function below is written in
 //! terms of them.
@@ -713,7 +713,7 @@ fn macaulay(epoch: Epoch, args: &[Arg]) -> Result<(f64, f64), CellError> {
 /// count months of thirty days, the rest count the days there actually are.
 ///
 /// A share of a quasi-period has to be measured this way rather than through
-/// [`super::date::year_fraction`]: basis 1 divides by the average length of
+/// `date::year_fraction`: basis 1 divides by the average length of
 /// the years a span touches, and two spans inside one period would then be
 /// measured against slightly different years.
 fn days_between(epoch: Epoch, from: f64, to: f64, basis: i32) -> Result<f64, CellError> {

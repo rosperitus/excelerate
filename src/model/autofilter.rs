@@ -178,7 +178,7 @@ pub enum ColumnFilter {
     /// `<colorFilter>`: keep the rows whose cell or font is painted a colour.
     Color {
         /// `dxfId`: the colour, as an index into the workbook's differential
-        /// styles ([`crate::style::Styles::differential`]).
+        /// styles ([`StyleTable::differential`](crate::style::StyleTable::differential)).
         dxf: Option<u32>,
         /// `cellColor`: the fill rather than the font. Defaults to on.
         cell_color: bool,

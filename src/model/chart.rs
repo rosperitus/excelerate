@@ -1831,6 +1831,7 @@ pub struct ExLegend {
 
 /// What a [`ChartEx`] series draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SeriesLayout {
     /// Box and whisker.
     BoxWhisker,
@@ -1932,6 +1933,7 @@ impl Dimension {
 
 /// What a dimension of chart data is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DimensionRole {
     /// Category labels.
     Categories,

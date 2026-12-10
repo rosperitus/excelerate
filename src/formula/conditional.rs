@@ -1,7 +1,7 @@
 //! What conditional formatting does to a cell: which rules match, and the
 //! fill, font and borders, colour scale, data bar and icon they give it.
 //!
-//! The rules are a sheet's [`ConditionalFormat`] blocks, as read from a file
+//! The rules are a sheet's [`ConditionalFormat`](crate::model::ConditionalFormat) blocks, as read from a file
 //! or built by hand; this module only applies them.
 //!
 //! ```

@@ -90,6 +90,8 @@ match sheet.get(at!("A1")).map(|c| &c.value) {
     }
     Some(CellValue::RichText(runs)) => println!("{} runs", runs.len()),
     Some(CellValue::Empty) | None => println!("nothing"),
+    // `CellValue` is `#[non_exhaustive]`: a kind added later lands here.
+    Some(other) => println!("something else: {other:?}"),
 }
 # Ok::<(), excelerate::Error>(())
 ```

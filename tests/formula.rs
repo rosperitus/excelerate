@@ -97,6 +97,7 @@ fn show(v: &Value) -> String {
                 .collect();
             format!("{{{}}}", rows.join("; "))
         }
+        other => format!("{other:?}"),
     }
 }
 

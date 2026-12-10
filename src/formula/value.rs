@@ -23,6 +23,7 @@ pub struct Lambda {
 
 /// A value a formula can hold.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum Value {
     /// An empty cell, or an argument left out.
     Blank,

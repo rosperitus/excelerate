@@ -14,7 +14,7 @@
 //! selects on `(Tree = Apple AND Height > 10) OR (Tree = Pear)`.
 //!
 //! The conditions themselves are the ones `COUNTIF` takes, so they are read by
-//! the same [`Criterion`](super::Criterion).
+//! the same `Criterion`.
 
 use super::{Arg, Criterion, cells};
 use crate::error::CellError;

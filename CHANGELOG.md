@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `CellValue`, `formula::value::Value`, `ControlKind`, `SeriesLayout`,
+  `DimensionRole`, `SolverMethod` and `SolverStatus` are `#[non_exhaustive]`.
+  A `match` on them outside the crate needs a `_` arm. These are the enums
+  whose set Excel or the crate still grows: `Value::Lambda` arrived in an
+  earlier release and broke every exhaustive `match` downstream.
+
+### Fixed
+
+- `cargo doc` builds without warnings in both feature sets: links to private
+  items and two unresolved links no longer leave dead links on docs.rs. CI
+  now fails on a rustdoc warning.
+
 ## 0.18.0
 
 ### Added

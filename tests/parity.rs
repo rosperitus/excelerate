@@ -215,6 +215,7 @@ fn xlsx_cells_match_excel() {
             CellValue::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_owned(),
             CellValue::Error(e) => e.to_string(),
             CellValue::Formula { formula, .. } => format!("={formula}"),
+            other => panic!("{title}!{coord}: no recorded form for {other:?}"),
         };
         assert_eq!(actual, expected, "{title}!{coord} (type {kind})");
     }

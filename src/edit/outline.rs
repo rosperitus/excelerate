@@ -503,7 +503,7 @@ pub struct Subtotals {
 /// whose `group_by` cells show the same text (without regard to case), so
 /// sort the list first. Each total row is a whole inserted row, as in Excel,
 /// so formulas across the workbook move with the cells they read. Its label,
-/// "<name> Total" (or Count, Average... as [`SubtotalFunction::label`] says),
+/// "`<name>` Total" (or Count, Average... as [`SubtotalFunction::label`] says),
 /// goes in the `group_by` column in bold; each total is a `SUBTOTAL` formula,
 /// which a grand total over it does not count twice. Recalculate for their
 /// values. The outline gets two levels: the detail rows of each group, and

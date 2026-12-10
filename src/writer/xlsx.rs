@@ -9,7 +9,7 @@
 //!
 //! XML is written by hand rather than through a serializer: the documents are
 //! small, their shape is fixed, and escaping is the only subtlety - which
-//! [`escape`] handles in one place.
+//! `escape` handles in one place.
 
 use crate::error::{Error, Result};
 use crate::model::{CellValue, Spreadsheet};
