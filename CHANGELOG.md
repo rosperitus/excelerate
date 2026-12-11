@@ -12,6 +12,17 @@
   written. All five reports of a foreign test workbook now lay out as Excel
   did, and the tabular report of `tests/pivot.xlsx` matches in full where
   it used to need its filter replaced.
+- Pivot refresh writes the page filters above the report, as Excel does: a
+  row per filter with the field's name and "(All)", "(Multiple Items)" or
+  the item (`PivotCaptions::all`, `multiple_items`), then a blank row. A
+  report at the top of the sheet moves down to make room; a filter taken
+  off the report takes its cells with it. `rowPageCount` and
+  `colPageCount` are written, and `GETPIVOTDATA` finds a report from a
+  cell of its filters.
+- Functions and comparisons in a calculated field's formula are computed
+  through the formula engine (`IF(Sales>100, Sales*0.1, 0)`), per record
+  and, in a total, over the sums. A report that shows such a field used to
+  be refused; it still is without the `formulas` feature.
 
 ### Fixed
 

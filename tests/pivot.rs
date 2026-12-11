@@ -715,7 +715,7 @@ fn a_page_filter_keeps_its_item() {
     // Fields as Excel makes them: compact form, "Row Labels" over the labels.
     table.fields = vec![PivotField::default(); 4];
     table.fields[2].page_item = Some("2025".into());
-    let (book, area) = refresh(&sales(), table.clone());
+    let (mut book, area) = refresh(&sales(), table.clone());
     assert_eq!(
         grid(&book, 1, area),
         [
@@ -725,9 +725,26 @@ fn a_page_filter_keeps_its_item() {
             "Grand Total|11"
         ]
     );
+    // The filter stands above the report, which moved down to make room.
+    assert_eq!(area.to_string(), "A3:B6");
+    assert_eq!(
+        grid(&book, 1, Range::parse("A1:B2").unwrap()),
+        ["Year|2025", "|"]
+    );
+    // A filter taken off the report takes its cells with it.
+    book.sheet_mut(1).unwrap().pivot_tables[0]
+        .page_fields
+        .clear();
+    let area = refresh_pivot(&mut book, 1, 0, &PivotCaptions::default()).unwrap();
+    assert_eq!(area.to_string(), "A3:B6");
+    assert_eq!(grid(&book, 1, Range::parse("A1:B2").unwrap()), ["|", "|"]);
     // An item the source does not have shows everything.
     table.fields[2].page_item = Some("1999".into());
     let (book, area) = refresh(&sales(), table);
+    assert_eq!(
+        grid(&book, 1, Range::parse("A1:B1").unwrap()),
+        ["Year|(All)"]
+    );
     assert_eq!(
         grid(&book, 1, area),
         [
@@ -1044,6 +1061,10 @@ fn hidden_items_and_a_group_of_chosen_items_lay_out_and_survive_a_cycle() {
         ["Tea"],
         "spelled as the source"
     );
+    assert_eq!(
+        grid(&book, 1, Range::parse("A1:B1").unwrap()),
+        ["Year|(Multiple Items)"]
+    );
 
     let (mut back, _) = cycle(&book);
     let read = &back.sheet(1).unwrap().pivot_tables[0];
@@ -1079,8 +1100,9 @@ fn reports_with_unticked_items_and_chosen_groups_lay_out_as_excel_did() {
             let (name, area) = (table.name.clone(), table.location.unwrap());
             // As shown: one sum differs from Excel's in its last bit,
             // added in an order Excel does not say.
+            // From the sheet's first row: the page filters stand above.
             let shown = |book: &Spreadsheet| {
-                let rows = area.start.row.one_based()..=area.end.row.one_based();
+                let rows = 1..=area.end.row.one_based();
                 rows.map(|r| {
                     (area.start.col.one_based()..=area.end.col.one_based())
                         .map(|c| book.formatted_at(sheet, r, c))

@@ -431,6 +431,15 @@ fn render_table(table: &PivotTable, cache: &PivotCache) -> String {
         table.first_data_row.max(1),
         table.first_data_col.max(1)
     );
+    if !table.page_fields.is_empty() {
+        // The page filters, a row each in one column, as Excel lays them.
+        s.truncate(s.len() - 2);
+        let _ = write!(
+            s,
+            r#" rowPageCount="{}" colPageCount="1"/>"#,
+            table.page_fields.len()
+        );
+    }
 
     render_fields(&mut s, table, &fields);
 

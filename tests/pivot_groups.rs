@@ -336,8 +336,7 @@ fn a_calculated_field_applies_its_formula_to_the_sums() {
     );
     assert_eq!(
         eval_pivot_formula("SUM('A')", &[("A".into(), 6.0)]),
-        None,
-        "no functions in a calculated field, as Excel"
+        Some(6.0)
     );
 }
 
@@ -443,27 +442,31 @@ fn a_read_group_keeps_its_level_fields_on_the_axis_through_another_refresh() {
     assert_eq!(grid(&again, 1, range), before);
 }
 
+/// Excel allows worksheet functions in a calculated field: they apply to
+/// each record and, in a total, to the sums, as the arithmetic does.
 #[test]
-fn a_formula_with_functions_only_stops_the_report_that_shows_it() {
-    let mut book = dated_book(Grouping {
-        parts: vec![DatePart::Years],
-        range: None,
-        parent: None,
-        ..Grouping::default()
-    });
-    book.pivot_caches[0].fields.push(CacheField {
-        name: "Bonus".into(),
-        formula: Some("IF(Сумма>20,Сумма,0)".into()),
-        ..CacheField::default()
-    });
-    refresh_pivot(&mut book, 1, 0, &PivotCaptions::default())
-        .expect("a report without the field lays out");
-    let table = &mut book.sheet_mut(1).unwrap().pivot_tables[0];
-    table.data_fields.push(DataField {
-        field: 3,
-        ..DataField::default()
-    });
-    assert!(refresh_pivot(&mut book, 1, 0, &PivotCaptions::default()).is_err());
+fn a_formula_with_functions_lays_out() {
+    let mut book = calculated_book("IF('A'*B>30, A, -1)");
+    let range = refresh_pivot(&mut book, 1, 0, &PivotCaptions::default()).unwrap();
+    assert_eq!(
+        grid(&book, 1, range),
+        [
+            ["A", "Sum of C"],
+            ["5", "-1"],
+            ["10", "-1"],
+            ["20", "20"],
+            ["Grand Total", "35"],
+        ],
+        "a total is the formula over the sums: 35*9 > 30"
+    );
+    let row = [("Сумма".to_owned(), 25.0), ("Ставка %".to_owned(), 0.1)];
+    assert_eq!(
+        eval_pivot_formula("ROUND(Сумма*'Ставка %',1)", &row),
+        Some(2.5)
+    );
+    // A field's name inside quotes is text, and text is no number.
+    assert_eq!(eval_pivot_formula(r#"IF(Сумма>20,"Сумма",1)"#, &row), None);
+    assert_eq!(eval_pivot_formula("'Нет такого'+1", &row), None);
 }
 
 #[test]
