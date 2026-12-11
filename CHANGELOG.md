@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `move_range` to another sheet rewrites the formulas elsewhere in the
+  workbook that read the moved cells: `=A1` on the old sheet becomes
+  `=Other!B2`, and `Data!A1` on a third sheet follows too. They used to keep
+  pointing at the emptied cells. A moved formula qualifies a range once
+  (`Data!A1:A3`, not `Data!A1:Data!A3`), and a qualified range read from
+  another sheet moves as one: the second half of `Data!A1:A3` lost its
+  qualifier and stayed put when Data's cells moved within Data.
+
 ## 0.19.0
 
 ### Added

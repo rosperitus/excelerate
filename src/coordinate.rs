@@ -417,13 +417,38 @@ pub(crate) fn scan_references(
 pub(crate) fn scan_formula(
     formula: &str,
     mut rewrite: impl FnMut(Option<&str>, &[char]) -> Option<(usize, String)>,
+    rename: impl FnMut(&[String]) -> Option<String>,
+) -> String {
+    scan(
+        formula,
+        |qualifier, s| rewrite(qualifier, s).map(|(len, text)| (len, text, false)),
+        rename,
+    )
+}
+
+/// The same walk, where `rewrite` may replace the qualifier in front of the
+/// reference along with the reference: its answer says so with `true`, and
+/// then its text stands for both. A reference moved to another sheet needs
+/// this, as its qualifier is written out before the reference is read.
+pub(crate) fn scan_requalifying(
+    formula: &str,
+    rewrite: impl FnMut(Option<&str>, &[char]) -> Option<(usize, String, bool)>,
+) -> String {
+    scan(formula, rewrite, |_| None)
+}
+
+fn scan(
+    formula: &str,
+    mut rewrite: impl FnMut(Option<&str>, &[char]) -> Option<(usize, String, bool)>,
     mut rename: impl FnMut(&[String]) -> Option<String>,
 ) -> String {
     let chars: Vec<char> = formula.chars().collect();
     let mut out = String::with_capacity(formula.len());
     let mut i = 0;
-    // The sheet named just before the reference being read, if any.
+    // The sheet named just before the reference being read, if any, and
+    // where its text starts in `out`.
     let mut qualifier: Option<String> = None;
+    let mut qualifier_at = 0;
     while i < chars.len() {
         let c = chars[i];
         // A reference cannot start in the middle of a longer name, and neither
@@ -437,6 +462,7 @@ pub(crate) fn scan_formula(
                 out.push_str(&text);
                 qualifier = None;
             } else {
+                qualifier_at = out.len();
                 out.extend(&chars[i..i + len]);
                 qualifier = names.last().cloned();
             }
@@ -458,7 +484,12 @@ pub(crate) fn scan_formula(
             qualifier = None;
             continue;
         }
-        if !joined && let Some((len, text)) = rewrite(qualifier.as_deref(), &chars[i..]) {
+        if !joined
+            && let Some((len, text, requalified)) = rewrite(qualifier.as_deref(), &chars[i..])
+        {
+            if requalified && qualifier.is_some() {
+                out.truncate(qualifier_at);
+            }
             out.push_str(&text);
             i += len;
             qualifier = None;

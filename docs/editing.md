@@ -94,11 +94,13 @@ block, both may overlap their own source, and both empty a target cell the
 source had nothing in - which is what pasting a block does. A block that would
 land off the sheet is an error rather than a silent clamp.
 
-Two limits worth knowing. A move to another sheet qualifies what the moved
-formulas read without naming a sheet, so `=Z9` becomes `=Data!Z9` - right, but
-spelled out per reference, so a range reads `Data!A1:Data!A3`. And a move to
-another sheet leaves the references *from elsewhere* alone; within one sheet
-they follow the cells.
+A move to another sheet names sheets where it has to. A moved formula
+qualifies what it read without naming a sheet, so `=Z9` becomes `=Data!Z9`,
+and a range is qualified once: `Data!A1:A3`. A formula elsewhere that read a
+moved cell now names the sheet the cell went to, `=A1` becoming
+`=Other!B2`. Only a range lying wholly inside the block follows it to the
+other sheet, since a range cannot span two; within one sheet each corner
+inside the block moves on its own.
 
 ## Inserting cells, not rows
 

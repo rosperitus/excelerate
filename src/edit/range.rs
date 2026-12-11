@@ -12,7 +12,8 @@
 use super::Axis;
 use super::quote_sheet_name;
 use crate::coordinate::{
-    CellRef, Col, MAX_COL, MAX_ROW, Range, Row, parse_ref_at, scan_formula, shift_references,
+    CellRef, Col, MAX_COL, MAX_ROW, Range, RefParts, Row, parse_ref_at, scan_requalifying,
+    shift_references,
 };
 use crate::error::{Error, Result};
 use crate::model::{Cell, CellValue, Spreadsheet};
@@ -71,23 +72,17 @@ pub fn move_range(
     if d_col == 0 && d_row == 0 && from_sheet == to_sheet {
         return Ok(());
     }
-    // The name the moved formulas need for what they used to read without
-    // naming it: on a move to another sheet, `=Z9` means Z9 of the sheet it
-    // came from.
-    let from_name = book
-        .sheet(from_sheet)
-        .map_or_else(String::new, |ws| ws.title().to_owned());
-    let source_name = (from_sheet != to_sheet).then(|| quote_sheet_name(&from_name));
+    // On a move to another sheet the moved formulas name both sheets: `=Z9`
+    // means Z9 of the sheet they came from, and a reference into the block
+    // the sheet they went to.
+    let title = |index: usize| {
+        book.sheet(index)
+            .map_or_else(String::new, |ws| ws.title().to_owned())
+    };
+    let (from_name, to_name) = (title(from_sheet), title(to_sheet));
+    let crossed = (from_sheet != to_sheet).then_some(to_name.as_str());
     let taken = read_block(book, from_sheet, from, |formula| {
-        retarget(
-            formula,
-            None,
-            &from_name,
-            from,
-            d_col,
-            d_row,
-            source_name.as_deref(),
-        )
+        retarget(formula, None, &from_name, from, d_col, d_row, crossed)
     });
     // The source goes before the target is written: the two may overlap.
     for at in from.cells() {
@@ -505,8 +500,15 @@ fn place_merges(book: &mut Spreadsheet, sheet: usize, area: Range, merges: Vec<R
 ///
 /// `on` is the sheet the formula itself sits on, `None` when the formula is
 /// one of the cells being moved - either way an unqualified reference means
-/// that sheet. `qualify` names the sheet an unqualified reference used to
-/// mean, for a move that crosses sheets.
+/// that sheet. `to` names the sheet the block lands on, for a move that
+/// crosses sheets: a reference that follows the block there takes its name,
+/// and one that stays behind, in a formula that left, takes the name of the
+/// sheet it was written on.
+///
+/// A range is read whole, both halves under the one qualifier. On the same
+/// sheet each corner inside the block moves on its own, which is how an
+/// inserted cell stretches `A1:A10`; across sheets only a range wholly
+/// inside goes, since a range cannot span two sheets.
 fn retarget(
     formula: &str,
     on: Option<&str>,
@@ -514,30 +516,59 @@ fn retarget(
     source: Range,
     d_col: i64,
     d_row: i64,
-    qualify: Option<&str>,
+    to: Option<&str>,
 ) -> String {
+    let moved = on.is_none();
     let names_source = |qualifier: Option<&str>| match qualifier {
         Some(name) => name.eq_ignore_ascii_case(source_sheet),
         None => on.is_none_or(|sheet| sheet.eq_ignore_ascii_case(source_sheet)),
     };
-    scan_formula(
-        formula,
-        |qualifier, s| {
-            let (len, r) = parse_ref_at(s)?;
-            if names_source(qualifier) && source.contains(CellRef::new(r.col, r.row)) {
-                let col = Col::new(shifted(r.col.index(), d_col))?;
-                let row = Row::new(shifted(r.row.index(), d_row))?;
-                return Some((len, r.render(col, row)));
-            }
-            // It stayed where it was - but a move to another sheet takes the
-            // old sheet's name along for what named no sheet at all.
-            match (qualifier, qualify) {
-                (None, Some(name)) => Some((len, format!("{name}!{}", r.render(r.col, r.row)))),
-                _ => None,
-            }
-        },
-        |_| None,
-    )
+    let inside = |r: &RefParts| source.contains(CellRef::new(r.col, r.row));
+    scan_requalifying(formula, |qualifier, s| {
+        let (first_len, first) = parse_ref_at(s)?;
+        let (len, second) = match s.get(first_len) {
+            Some(':') => match parse_ref_at(&s[first_len + 1..]) {
+                Some((second_len, second)) => (first_len + 1 + second_len, Some(second)),
+                None => (first_len, None),
+            },
+            _ => (first_len, None),
+        };
+        let ends: Vec<RefParts> = std::iter::once(first).chain(second).collect();
+        let whole = ends.iter().all(inside);
+        if names_source(qualifier) && (whole || (to.is_none() && ends.iter().any(inside))) {
+            let text = ends
+                .iter()
+                .map(|r| {
+                    if !inside(r) {
+                        return Some(r.render(r.col, r.row));
+                    }
+                    Some(r.render(
+                        Col::new(shifted(r.col.index(), d_col))?,
+                        Row::new(shifted(r.row.index(), d_row))?,
+                    ))
+                })
+                .collect::<Option<Vec<_>>>()?
+                .join(":");
+            return Some(match to {
+                Some(to) if qualifier.is_some() || !moved => (
+                    len,
+                    format!("{}!{text}", quote_sheet_name(to)),
+                    qualifier.is_some(),
+                ),
+                _ => (len, text, false),
+            });
+        }
+        // It stayed where it was - but a formula that left for another sheet
+        // takes the old sheet's name along for what named no sheet at all.
+        (qualifier.is_none() && moved && to.is_some()).then(|| {
+            let text: String = s[..len].iter().collect();
+            (
+                len,
+                format!("{}!{text}", quote_sheet_name(source_sheet)),
+                false,
+            )
+        })
+    })
 }
 
 /// Points every formula in the workbook at where the moved cells went.
@@ -549,32 +580,26 @@ fn follow_the_cells(
     d_col: i64,
     d_row: i64,
 ) {
-    // ponytail: a move to another sheet leaves the references from elsewhere
-    // alone. Following them would mean rewriting the sheet qualifier in front
-    // of each, which the scanner hands out before it knows which reference
-    // follows; lift it when someone needs it.
-    if from_sheet != to_sheet {
-        return;
-    }
-    let Some(source_name) = book.sheet(from_sheet).map(|ws| ws.title().to_owned()) else {
+    let title = |index: usize| book.sheet(index).map(|ws| ws.title().to_owned());
+    let (Some(source_name), Some(to_name)) = (title(from_sheet), title(to_sheet)) else {
         return;
     };
+    let to = (from_sheet != to_sheet).then_some(to_name.as_str());
     let target = target_of(source, d_col, d_row);
     for index in 0..book.sheets().len() {
         let Some(ws) = book.sheet_mut(index) else {
             continue;
         };
         let on = ws.title().to_owned();
-        let own = index == from_sheet;
+        let landed = index == to_sheet;
         let rewritten: Vec<(CellRef, String)> = ws
             .iter()
             // The cells just written are the moved formulas themselves, which
             // were rewritten as they travelled.
-            .filter(|(at, _)| !(own && target.contains(*at)))
+            .filter(|(at, _)| !(landed && target.contains(*at)))
             .filter_map(|(at, cell)| match &cell.value {
                 CellValue::Formula { formula, .. } => {
-                    let text =
-                        retarget(formula, Some(&on), &source_name, source, d_col, d_row, None);
+                    let text = retarget(formula, Some(&on), &source_name, source, d_col, d_row, to);
                     (&text != formula).then_some((at, text))
                 }
                 _ => None,
