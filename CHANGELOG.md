@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- Implicit intersection reaches `INDEX` with computed positions and `LET`:
+  `=INDEX(A1:B9,0,Z1)` and `=LET(r,A1:A9,r+1)` in row 5 read row 5, as in
+  Excel, where they used to read the first row. A `LET` name bound to a
+  range is a reference, so `r:B9` and `OFFSET(r,1,0)` work on it.
 - `move_range` to another sheet rewrites the formulas elsewhere in the
   workbook that read the moved cells: `=A1` on the old sheet becomes
   `=Other!B2`, and `Data!A1` on a third sheet follows too. They used to keep

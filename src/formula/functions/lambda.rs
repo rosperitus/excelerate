@@ -45,6 +45,18 @@ pub fn lambda(engine: &mut Engine<'_>, _origin: Origin, args: &[Expr]) -> Value 
 /// name; the body sees them all. A name bound here shadows a defined name of
 /// the workbook.
 pub fn let_(engine: &mut Engine<'_>, origin: Origin, args: &[Expr]) -> Value {
+    let_in(engine, origin, args, false)
+}
+
+/// `LET`, its body computed as one value (`narrow`), where a reference it
+/// answers with stands for the cell in the formula's row or column, or as
+/// whatever it is.
+pub(crate) fn let_in(
+    engine: &mut Engine<'_>,
+    origin: Origin,
+    args: &[Expr],
+    narrow: bool,
+) -> Value {
     // Pairs of name and value, then the body: an even count means the body is
     // missing, and one argument means there are no bindings at all.
     if args.len() < 3 || args.len().is_multiple_of(2) {
@@ -62,13 +74,20 @@ pub fn let_(engine: &mut Engine<'_>, origin: Origin, args: &[Expr]) -> Value {
             return Value::Error(CellError::Value);
         };
         // Each value is computed with the names bound so far in view.
-        let computed = engine.scoped(bound.clone(), |engine| engine.eval_expr(origin, value));
+        let (computed, reference) =
+            engine.scoped_refs(bound.clone(), |engine| engine.bind(origin, value));
         if let Some(e) = computed.error() {
             return Value::Error(e);
         }
-        bound.push((name.clone(), computed));
+        bound.push((name.clone(), computed, reference));
     }
-    engine.scoped(bound, |engine| engine.eval_expr(origin, body))
+    engine.scoped_refs(bound, |engine| {
+        if narrow {
+            engine.eval_value(origin, body)
+        } else {
+            engine.eval_expr(origin, body)
+        }
+    })
 }
 
 /// `MAP(array, [array, ...], lambda)` - the lambda applied to each element.

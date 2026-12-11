@@ -932,3 +932,57 @@ fn a_cycle_can_keep_its_values_as_excel_leaves_them() {
         CellValue::Formula { cached: Some(ref v), .. } if matches!(**v, CellValue::Error(_))
     ));
 }
+
+/// What `INDEX` with computed positions and `LET` naming a range hand back
+/// is a reference, so it narrows and `ROWS` sees its size.
+#[test]
+fn computed_references_narrow_and_keep_their_size() {
+    let mut book = Spreadsheet::empty();
+    let mut sheet = Worksheet::new("S").unwrap();
+    for (i, n) in [10.0, 20.0, 30.0].into_iter().enumerate() {
+        sheet.set(at(&format!("A{}", i + 1)), n);
+        sheet.set(at(&format!("B{}", i + 1)), n * 10.0);
+    }
+    sheet.set(at("Z1"), 2.0);
+    sheet.set(at("C2"), formula("INDEX(A1:B3,0,Z1)"));
+    sheet.set(at("D2"), formula("INDEX(A1:B3,0,1+0)*2"));
+    sheet.set(at("E2"), formula("LET(r,A1:A3,r)"));
+    sheet.set(at("F2"), formula("LET(r,A1:A3,r+1)"));
+    sheet.set(at("G2"), formula("LET(r,A1:B3,ROWS(r)*10+COLUMNS(r))"));
+    sheet.set(at("H2"), formula("ROWS(INDEX(A1:B3,0,Z1))"));
+    sheet.set(at("I2"), formula("LET(r,A1:A3,SUM(r))"));
+    sheet.set(at("J2"), formula("LET(n,Z1,INDEX(A1:B3,0,n))"));
+    sheet.set(at("K2"), formula("LET(r,A1:A3,s,r,s)"));
+    sheet.set(at("L2"), formula("SUM(LET(r,A1:A3,r))"));
+    sheet.set(at("M2"), formula("LET(r,A1:A3,INDEX(r,3))"));
+    sheet.set(at("N2"), formula("LET(r,A1:A3,ROWS(r:B3))"));
+    sheet.set(at("O2"), formula("LET(r,A1:A3,OFFSET(r,2,1,1,1))"));
+    book.add_sheet(sheet).unwrap();
+    recalculate(&mut book, None, &Options::default());
+
+    let wrong = [
+        ("C2", 200.0),
+        ("D2", 40.0),
+        ("E2", 20.0),
+        ("F2", 21.0),
+        ("G2", 32.0),
+        ("H2", 3.0),
+        ("I2", 60.0),
+        ("J2", 200.0),
+        ("K2", 20.0),
+        ("L2", 60.0),
+        ("M2", 30.0),
+        ("N2", 3.0),
+        ("O2", 300.0),
+    ]
+    .into_iter()
+    .filter_map(|(cell, want)| {
+        let got = match &book.sheet(0).unwrap().get(at(cell)).unwrap().value {
+            CellValue::Formula { cached, .. } => cached.as_deref().cloned(),
+            _ => None,
+        };
+        (got != Some(CellValue::Number(want))).then(|| format!("{cell}: {got:?}, want {want}"))
+    })
+    .collect::<Vec<_>>();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
