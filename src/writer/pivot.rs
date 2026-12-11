@@ -303,6 +303,7 @@ fn expand_fields(cache: &PivotCache) -> CacheFields<'_> {
                     parts: vec![*part],
                     range: None,
                     parent: Some(parent),
+                    discrete: Vec::new(),
                 }),
             }));
             generated.push(true);
@@ -366,8 +367,45 @@ fn field_group(s: &mut String, fields: &CacheFields<'_>, at: usize, grouping: &G
         );
     } else if let Some(finest) = grouping.parts.iter().copied().max() {
         let _ = write!(s, r#"<rangePr groupBy="{}"/>"#, finest.as_str());
+    } else if !grouping.discrete.is_empty() {
+        discrete_groups(s, fields, grouping);
     }
     s.push_str("</fieldGroup>");
+}
+
+/// A grouping of chosen items: for each shared item of the base, the index
+/// of its group among the `groupItems`, which list each group once, in the
+/// order the base's items first reach it. An item in no group is a group
+/// of its own, labelled with itself.
+fn discrete_groups(s: &mut String, fields: &CacheFields<'_>, grouping: &Grouping) {
+    let base = grouping
+        .parent
+        .and_then(|p| usize::try_from(p).ok())
+        .and_then(|p| fields.fields.get(p))
+        .map_or(&[][..], |f| f.shared_items.as_slice());
+    let mut labels: Vec<&str> = Vec::new();
+    let mut index = Vec::with_capacity(base.len());
+    for item in base {
+        let label = grouping
+            .discrete
+            .iter()
+            .find(|(value, _)| value.eq_ignore_ascii_case(item))
+            .map_or(item.as_str(), |(_, label)| label.as_str());
+        let at = labels.iter().position(|l| *l == label).unwrap_or_else(|| {
+            labels.push(label);
+            labels.len() - 1
+        });
+        index.push(at);
+    }
+    let _ = write!(s, r#"<discretePr count="{}">"#, index.len());
+    for x in index {
+        let _ = write!(s, r#"<x v="{x}"/>"#);
+    }
+    let _ = write!(s, r#"</discretePr><groupItems count="{}">"#, labels.len());
+    for label in labels {
+        let _ = write!(s, r#"<s v="{}"/>"#, escape(label));
+    }
+    s.push_str("</groupItems>");
 }
 
 #[expect(clippy::too_many_lines, reason = "the part in schema order")]
@@ -543,8 +581,13 @@ fn render_fields(s: &mut String, table: &PivotTable, fields: &CacheFields<'_>) {
         let items = shared + usize::from(model.is_some_and(|f| f.default_subtotal));
         if axis.is_some() && items > 0 {
             let _ = write!(s, r#"><items count="{items}">"#);
-            for x in 0..shared {
-                let _ = write!(s, r#"<item x="{x}"/>"#);
+            let hidden = model.map_or(&[][..], |f| f.hidden_items.as_slice());
+            for (x, item) in field.shared_items.iter().enumerate() {
+                if hidden.iter().any(|h| h.eq_ignore_ascii_case(item)) {
+                    let _ = write!(s, r#"<item h="1" x="{x}"/>"#);
+                } else {
+                    let _ = write!(s, r#"<item x="{x}"/>"#);
+                }
             }
             if items > shared {
                 s.push_str(r#"<item t="default"/>"#);

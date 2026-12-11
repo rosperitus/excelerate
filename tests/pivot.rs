@@ -896,37 +896,34 @@ fn a_report_lays_out_as_excel_laid_it_out() {
 }
 
 /// A report Excel laid out in tabular form, with subtotals and Russian
-/// captions. Its cache reads another workbook; the same data stands on the
-/// report's sheet, so the cache is pointed there. Excel's report hides all
-/// but two departments and one education; here the education is a page
-/// filter instead, and the two departments, first in order, are compared.
+/// captions, that hides all but two departments and one education. Its
+/// cache reads another workbook; the same data stands on the report's
+/// sheet, so the cache is pointed there.
 #[test]
 fn a_tabular_report_lays_out_as_excel_laid_it_out() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/pivot.xlsx");
     let mut book = excelerate::reader::read(path).unwrap();
     let title = "Исходная таблица2+решение";
     let sheet = book.sheet_index_by_name(title).unwrap();
-    let excel = grid(&book, sheet, Range::parse("A68:C75").unwrap());
+    let area = book.sheet(sheet).unwrap().pivot_tables[0].location.unwrap();
+    let excel = grid(&book, sheet, area);
     let cache = book.pivot_caches.iter_mut().find(|c| c.id == 41).unwrap();
     cache.source = CacheSource {
         sheet: Some(title.into()),
         range: Some(Range::parse("E12:N62").unwrap()),
         name: None,
     };
-    let table = &mut book.sheet_mut(sheet).unwrap().pivot_tables[0];
-    assert_eq!(table.column_fields, [8]);
-    table.column_fields.clear();
-    table.page_fields = vec![8];
-    table.fields[8].page_item = Some("высшее".into());
+    let table = &book.sheet(sheet).unwrap().pivot_tables[0];
+    assert_eq!(table.fields[2].hidden_items.len(), 5, "departments");
+    assert_eq!(table.fields[8].hidden_items.len(), 2, "educations");
     let captions = PivotCaptions {
         grand_total: "Общий итог".into(),
         total: "{} Итог".into(),
         ..PivotCaptions::default()
     };
-    let area = refresh_pivot(&mut book, sheet, 0, &captions).unwrap();
-    let ours = grid(&book, sheet, area);
-    assert_eq!(ours[0], "Отдел|Должность|Минимум по полю Оклад");
-    assert_eq!(ours[1..=excel.len()], excel[..]);
+    let new = refresh_pivot(&mut book, sheet, 0, &captions).unwrap();
+    assert_eq!(new, area);
+    assert_eq!(grid(&book, sheet, new), excel);
 }
 
 /// Two reports Excel laid out in compact form: all row fields in one
@@ -993,4 +990,111 @@ fn an_extension_does_not_overwrite_the_report() {
     assert_eq!(table.name, "PivotTable1");
     assert_eq!(table.cache_id, 2);
     assert!(table.row_grand_totals && table.column_grand_totals);
+}
+
+/// Unticked items filter the records out, on a page filter showing several
+/// items and on a field of the report, and a grouping of chosen items puts
+/// North into "Group1" while South stands alone. All of it survives a
+/// write and a read.
+#[test]
+fn hidden_items_and_a_group_of_chosen_items_lay_out_and_survive_a_cycle() {
+    use excelerate::model::pivot::Grouping;
+
+    let mut table = PivotTable {
+        row_fields: vec![4],
+        column_fields: vec![1],
+        page_fields: vec![2],
+        data_fields: vec![sum_of(3)],
+        ..totals()
+    };
+    table.fields = vec![PivotField::default(); 5];
+    // The page filter shows 2025 and 2026, of which the source has 2025.
+    table.fields[2].hidden_items = vec!["2024".into()];
+    table.fields[1].hidden_items = vec!["tea".into()];
+    let rows = sales();
+    let rows: Vec<&[CellValue]> = rows.iter().map(Vec::as_slice).collect();
+    let mut book = source(&rows, table);
+    book.pivot_caches[0].fields = ["Region", "Product", "Year", "Sales", "Region2"]
+        .into_iter()
+        .map(|name| CacheField {
+            name: name.into(),
+            ..CacheField::default()
+        })
+        .collect();
+    book.pivot_caches[0].fields[4].grouping = Some(Grouping {
+        parent: Some(0),
+        discrete: vec![("North".into(), "Group1".into())],
+        ..Grouping::default()
+    });
+    let area = refresh_pivot(&mut book, 1, 0, &PivotCaptions::default()).unwrap();
+    let laid = grid(&book, 1, area);
+    assert_eq!(
+        laid,
+        [
+            "Sum of Sales|Column Labels|",
+            "Row Labels|Coffee|Grand Total",
+            "Group1|7|7",
+            "South|3|3",
+            "Grand Total|10|10",
+        ]
+    );
+    let table = &book.sheet(1).unwrap().pivot_tables[0];
+    assert_eq!(
+        table.fields[1].hidden_items,
+        ["Tea"],
+        "spelled as the source"
+    );
+
+    let (mut back, _) = cycle(&book);
+    let read = &back.sheet(1).unwrap().pivot_tables[0];
+    assert_eq!(read.fields[1].hidden_items, ["Tea"]);
+    assert_eq!(read.fields[2].hidden_items, ["2024"]);
+    assert_eq!(
+        back.pivot_caches[0].fields[4].grouping,
+        book.pivot_caches[0].fields[4].grouping
+    );
+    let again = refresh_pivot(&mut back, 1, 0, &PivotCaptions::default()).unwrap();
+    assert_eq!(grid(&back, 1, again), laid);
+}
+
+/// A workbook of another reader's test set with five reports: a page filter
+/// showing two dates of nine, a grouping of chosen items on the rows and as
+/// a value, a calculated field. Each lays out as Excel laid it out, cell for
+/// cell. The workbook is in the corpus, which git does not carry.
+#[test]
+fn reports_with_unticked_items_and_chosen_groups_lay_out_as_excel_did() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/corpus/foreign/pivots.xlsx"
+    );
+    if !std::path::Path::new(path).exists() {
+        return;
+    }
+    let book = excelerate::reader::read(path).unwrap();
+    let mut seen = 0;
+    for sheet in 0..book.sheets().len() {
+        for index in 0..book.sheet(sheet).unwrap().pivot_tables.len() {
+            let mut ours = book.clone();
+            let table = &ours.sheet(sheet).unwrap().pivot_tables[index];
+            let (name, area) = (table.name.clone(), table.location.unwrap());
+            // As shown: one sum differs from Excel's in its last bit,
+            // added in an order Excel does not say.
+            let shown = |book: &Spreadsheet| {
+                let rows = area.start.row.one_based()..=area.end.row.one_based();
+                rows.map(|r| {
+                    (area.start.col.one_based()..=area.end.col.one_based())
+                        .map(|c| book.formatted_at(sheet, r, c))
+                        .collect::<Vec<_>>()
+                        .join("|")
+                })
+                .collect::<Vec<_>>()
+            };
+            let excel = shown(&book);
+            let new = refresh_pivot(&mut ours, sheet, index, &PivotCaptions::default()).unwrap();
+            assert_eq!(new, area, "{name}");
+            assert_eq!(shown(&ours), excel, "{name}");
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 5);
 }

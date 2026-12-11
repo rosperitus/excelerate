@@ -388,7 +388,11 @@ lays a report out in the cells, as Excel's Refresh does: it reads the source,
 writes labels and numbers in Excel's tabular form from the report's top-left
 corner, clears the old report and brings the definition and its cache up to
 date. `PivotCaptions` carries the words ("Grand Total", "Sum of {}",
-"Years", "Qtr{}", "(other)"), English by default.
+"Years", "Qtr{}", "(other)"), English by default. Items unticked in a
+field's filter (`PivotField::hidden_items`, a page filter's "Select Multiple
+Items" too) leave their records out, and a grouping of chosen items
+(`Grouping::discrete`, Excel's Group Selection) puts each value of its base
+field under its group's label.
 
 ```rust
 # use excelerate::Range;

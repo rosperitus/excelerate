@@ -1056,27 +1056,41 @@ fn read_table<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, path: &str) -> Resul
 struct ReadPivot {
     table: PivotTable,
     /// Per field, the `x` of each `<item>`: an index into the cache field's
-    /// shared items; `None` for a subtotal item.
-    items: Vec<Vec<Option<usize>>>,
+    /// shared items; `None` for a subtotal item. Beside it, whether the item
+    /// is hidden (`h="1"`).
+    items: Vec<Vec<(Option<usize>, bool)>>,
     /// Per page filter, its field and the index of the item it shows.
     pages: Vec<(usize, usize)>,
 }
 
 impl ReadPivot {
-    /// The page filters' items, as text out of the cache's shared items.
+    /// The page filters' items and the hidden ones, as text out of the
+    /// cache's shared items.
     fn resolve(mut self, caches: &[(PivotCache, Vec<Vec<Option<String>>>)]) -> PivotTable {
         let raw = caches
             .iter()
             .find(|(c, _)| c.id == self.table.cache_id)
             .map(|(_, raw)| raw);
+        let text = |field: usize, x: usize| raw?.get(field)?.get(x).cloned().flatten();
         for (field, item) in self.pages {
-            let text = self
+            let item = self
                 .items
                 .get(field)
-                .and_then(|items| items.get(item).copied().flatten())
-                .and_then(|x| raw?.get(field)?.get(x).cloned().flatten());
+                .and_then(|items| items.get(item))
+                .and_then(|&(x, _)| x)
+                .and_then(|x| text(field, x));
             if let Some(f) = self.table.fields.get_mut(field) {
-                f.page_item = text;
+                f.page_item = item;
+            }
+        }
+        for (field, items) in self.items.iter().enumerate() {
+            let hidden = items
+                .iter()
+                .filter(|&&(_, hidden)| hidden)
+                .filter_map(|&(x, _)| text(field, x?))
+                .collect();
+            if let Some(f) = self.table.fields.get_mut(field) {
+                f.hidden_items = hidden;
             }
         }
         self.table
@@ -1089,7 +1103,7 @@ fn read_pivot_table<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, path: &str) ->
     let xml = read_part(zip, path)?;
     let mut reader = Reader::from_str(&xml);
     let mut out = PivotTable::default();
-    let mut items: Vec<Vec<Option<usize>>> = Vec::new();
+    let mut items: Vec<Vec<(Option<usize>, bool)>> = Vec::new();
     let mut pages = Vec::new();
     let mut root = false;
     // Which list of field indexes is being read: the same `<field x="n"/>`
@@ -1126,6 +1140,7 @@ fn read_pivot_table<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, path: &str) ->
                         default_subtotal: attr(e, "defaultSubtotal").is_none_or(|v| is_true(&v)),
                         show_all: attr(e, "showAll").is_some_and(|v| is_true(&v)),
                         page_item: None,
+                        hidden_items: Vec::new(),
                         form: if !attr(e, "outline").is_none_or(|v| is_true(&v)) {
                             PivotForm::Tabular
                         } else if attr(e, "compact").is_none_or(|v| is_true(&v)) {
@@ -1139,7 +1154,10 @@ fn read_pivot_table<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, path: &str) ->
                 // Only a field's `<items>` hold `<item>`.
                 "item" => {
                     if let Some(list) = items.last_mut() {
-                        list.push(attr(e, "x").and_then(|v| v.parse().ok()));
+                        list.push((
+                            attr(e, "x").and_then(|v| v.parse().ok()),
+                            attr(e, "h").is_some_and(|v| is_true(&v)),
+                        ));
                     }
                 }
                 "rowFields" => axis = Some(PivotAxis::Row),
@@ -1223,6 +1241,11 @@ fn read_pivot_cache<R: Read + Seek>(
     // The `base` of the `<fieldGroup>` being read: the field whose values
     // the grouping derives its levels from.
     let mut group_base = None;
+    // Inside `<discretePr>`, and per field grouped that way, its base and
+    // the group of each of the base's shared items, by index into the
+    // field's `groupItems`.
+    let mut in_discrete = false;
+    let mut discrete: Vec<(usize, usize, Vec<usize>)> = Vec::new();
     loop {
         match reader.read_event() {
             Ok(Event::Start(ref e) | Event::Empty(ref e)) => match e.local_name().as_ref() {
@@ -1251,6 +1274,21 @@ fn read_pivot_cache<R: Read + Seek>(
                 "fieldGroup" => {
                     group_base = attr(e, "base").and_then(|v| v.parse().ok());
                     in_shared = false;
+                }
+                "discretePr" => {
+                    in_discrete = true;
+                    let base = group_base.and_then(|b: u32| usize::try_from(b).ok());
+                    if let (Some(base), Some(own)) = (base, out.fields.len().checked_sub(1)) {
+                        discrete.push((own, base, Vec::new()));
+                    }
+                }
+                "x" if in_discrete => {
+                    if let (Some((_, _, groups)), Some(x)) = (
+                        discrete.last_mut(),
+                        attr(e, "v").and_then(|v| v.parse().ok()),
+                    ) {
+                        groups.push(x);
+                    }
                 }
                 "groupItems" => {
                     in_group = true;
@@ -1289,12 +1327,45 @@ fn read_pivot_cache<R: Read + Seek>(
             },
             Ok(Event::End(e)) if e.local_name().as_ref() == "sharedItems" => in_shared = false,
             Ok(Event::End(e)) if e.local_name().as_ref() == "groupItems" => in_group = false,
+            Ok(Event::End(e)) if e.local_name().as_ref() == "discretePr" => in_discrete = false,
             Ok(Event::Eof) => break,
             Err(e) => return Err(Error::Xlsx(format!("{path}: {e}"))),
             _ => {}
         }
     }
+    discrete_groupings(&mut out, &raw, discrete);
     Ok((out, raw))
+}
+
+/// The groupings of chosen items in words: per field grouped that way, its
+/// base and the group of each of the base's shared items, by index into the
+/// field's `groupItems`, become the base's items beside the label of their
+/// group. A group of one item, labelled with the item, is no group, and the
+/// model leaves it out.
+fn discrete_groupings(
+    out: &mut PivotCache,
+    raw: &[Vec<Option<String>>],
+    discrete: Vec<(usize, usize, Vec<usize>)>,
+) {
+    for (own, base, groups) in discrete {
+        let labels = raw.get(own).cloned().unwrap_or_default();
+        let pairs = raw
+            .get(base)
+            .into_iter()
+            .flatten()
+            .zip(groups)
+            .filter_map(|(item, group)| Some((item.clone()?, labels.get(group)?.clone()?)))
+            .filter(|(item, label)| item != label)
+            .collect();
+        if let Some(field) = out.fields.get_mut(own) {
+            field.grouping = Some(Grouping {
+                parts: Vec::new(),
+                range: None,
+                parent: u32::try_from(base).ok(),
+                discrete: pairs,
+            });
+        }
+    }
 }
 
 /// The grouping a `<rangePr>` spells: one part of a date, or the span
@@ -1319,6 +1390,7 @@ fn range_group(
             parts: vec![p],
             range: None,
             parent,
+            discrete: Vec::new(),
         })
     };
     match attr(e, "groupBy").as_deref() {
@@ -1347,6 +1419,7 @@ fn range_group(
                         interval,
                     }),
                     parent,
+                    discrete: Vec::new(),
                 })
         }
         _ => None,

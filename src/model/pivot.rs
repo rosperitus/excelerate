@@ -130,6 +130,11 @@ pub struct PivotField {
     /// For a page filter, the one item it shows, as the item's text; `None`
     /// shows them all. An item the source no longer has also shows all.
     pub page_item: Option<String>,
+    /// The items unticked in its filter, as text, the way `page_item` names
+    /// one: records holding them are left out of the report, totals
+    /// included. On a page filter this is Excel's "Select Multiple Items".
+    /// A field off the report filters nothing.
+    pub hidden_items: Vec<String>,
     /// How its labels are laid out on the rows: Excel's Report Layout.
     pub form: PivotForm,
     /// Whether its subtotals stand under each group rather than on the
@@ -340,7 +345,8 @@ pub struct RangeGroup {
 }
 
 /// How a cache field's values are grouped for the report: Excel's date and
-/// number grouping, the parts the report asks for.
+/// number grouping, the parts the report asks for, or groups of chosen
+/// items.
 ///
 /// A grouped field keeps its own values; the report derives a level per
 /// date part from them, senior parts first, or folds numbers into spans of
@@ -359,6 +365,10 @@ pub struct Grouping {
     /// The field whose values the parts or spans are taken from; `None`
     /// groups this field's own values.
     pub parent: Option<u32>,
+    /// A grouping of chosen items, Excel's Group Selection: each value of
+    /// `parent`, as text, beside the group it falls in. A value not listed
+    /// stands in a group of its own. Without parts or a range.
+    pub discrete: Vec<(String, String)>,
 }
 
 /// One column of the source data, as the cache describes it.

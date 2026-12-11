@@ -36,13 +36,20 @@
 //! its own, with its subtotal on it unless `subtotals_below`; a compact
 //! field hands its label column on to the next field.
 //!
+//! A **grouping of chosen items** ([`Grouping::discrete`](crate::model::pivot::Grouping::discrete)) gives its field a
+//! column of the groups' labels, an item in no group standing as itself; it
+//! goes on an axis or into the values like any field. Items **unticked** in
+//! a field's filter ([`PivotField::hidden_items`]) leave their records out,
+//! totals included, as a page filter's one item does.
+//!
 //! ponytail: a calculated field summarised by anything but a sum is
-//! computed row by row; `show_all`, hidden items,
-//! number formats on the values, sorting by value, grouping over seconds,
-//! minutes or hours and a day grouping with a step above one day are not
-//! laid out; a grouping over a discrete list of items (`discretePr`) reads
-//! as no grouping. Excel lays the report out again on open anyway, as the
-//! writer marks the cache `refreshOnLoad`.
+//! computed row by row; `show_all`, the cells of the page filters above the
+//! report, number formats on the values, sorting by value, grouping over
+//! seconds, minutes or hours and a day grouping with a step above one day
+//! are not laid out; items unticked in a grouped field's own items are
+//! lost on write, as the writer lists its items from shared ones. Excel
+//! lays the report out again on open anyway, as the writer marks the cache
+//! `refreshOnLoad`.
 
 use crate::coordinate::{CellRef, Col, Range, Row};
 use crate::error::{CellError, Error, Result};
@@ -385,6 +392,7 @@ pub fn refresh_pivot(
     let mut data = records(src, source, width, &read)?;
     let height = data.iter().map(Vec::len).max().unwrap_or(0);
     calculated_columns(&mut data, &cache_fields, height);
+    discrete_columns(&mut data, &cache_fields, epoch);
 
     // The axes as the report lays them out: a grouped field contributes one
     // level per part, senior first, or one span level; the columns they
@@ -392,13 +400,8 @@ pub fn refresh_pivot(
     let plans = Plans::build(&def, &cache_fields, &names, captions, epoch, &mut data);
 
     // The page filters, and the cache's items for every field on an axis.
-    let mut shared: Vec<Vec<String>> = vec![Vec::new(); count];
-    for &f in &on_axis {
-        if f < count {
-            shared[f] = items_of(&data[f]);
-        }
-    }
-    let kept = page_filter(&mut def, &plans, &data, height);
+    let shared = shared_items(&on_axis, &cache_fields, &data, count);
+    let kept = filter(&mut def, &plans, &data, height, epoch);
 
     let layout = Layout::new(&def, &plans, &data, &kept);
     let rows = layout.header_rows + layout.rows.len();
@@ -436,6 +439,7 @@ pub fn refresh_pivot(
     // level fields a foreign file adds per level of a grouping - keep their
     // places, and so do the indexes that point at them.
     fields.extend(old_fields.into_iter().skip(count));
+    respell_discrete(&mut fields, &data, epoch);
     cache.fields = fields;
 
     let ws = book
@@ -461,6 +465,8 @@ pub fn refresh_pivot(
 /// One level a field on an axis contributes: the column its labels come
 /// from and the header over them.
 struct Slot {
+    /// The field it lays out; `usize::MAX` for the values field.
+    field: usize,
     /// The place of the column in the data.
     column: usize,
     /// The header the labels sit under.
@@ -538,7 +544,8 @@ impl Plans {
 }
 
 /// Expands one axis's fields into their entries: a field with a grouping
-/// becomes one entry per level, any other field stands for its own column,
+/// becomes one entry per level, any other field stands for its own column
+/// (a grouping of chosen items included: its column is made beforehand),
 /// and the values field's `-2` rides along as it is. The derived columns
 /// the levels need grow onto `data`.
 fn expand_axis(
@@ -558,6 +565,7 @@ fn expand_axis(
             // The values field: its header is the word for it, and the
             // axis's entries know `-2` on their own.
             slots.push(Slot {
+                field: usize::MAX,
                 column: usize::MAX,
                 header: captions.values.clone(),
                 // Its axis's form, or the rows' when it stands alone.
@@ -587,16 +595,19 @@ fn expand_axis(
                 .cloned()
                 .unwrap_or_else(|| captions.values.clone())
         };
+        let slot = |column, header| Slot {
+            field: f,
+            column,
+            header,
+            form,
+            below,
+        };
         let Some(grouping) = cache_fields
             .get(f)
             .and_then(|field| field.grouping.as_ref())
+            .filter(|g| g.discrete.is_empty())
         else {
-            slots.push(Slot {
-                column: f,
-                header: own_header(),
-                form,
-                below,
-            });
+            slots.push(slot(f, own_header()));
             entries.push(x);
             subtotals.push(subtotal);
             continue;
@@ -616,12 +627,7 @@ fn expand_axis(
         if let Some(range) = &grouping.range {
             let column = data.len();
             data.push(span_column(&values, range, &captions.other));
-            slots.push(Slot {
-                column,
-                header: own_header(),
-                form,
-                below,
-            });
+            slots.push(slot(column, own_header()));
             entries.push(level_index(column));
             subtotals.push(subtotal);
         }
@@ -645,12 +651,7 @@ fn expand_axis(
             } else {
                 own_header()
             };
-            slots.push(Slot {
-                column,
-                header,
-                form,
-                below,
-            });
+            slots.push(slot(column, header));
             entries.push(level_index(column));
             subtotals.push(subtotal);
         }
@@ -664,15 +665,20 @@ fn level_index(column: usize) -> i32 {
     i32::try_from(column).unwrap_or(i32::MAX)
 }
 
-/// The records the page filters let through. A filter whose item the source
-/// no longer has shows everything again, as in Excel. A grouped field's
-/// filter matches its senior-most level.
-fn page_filter(
+/// The records the filters let through: a page filter's one item, and the
+/// items unticked in any field on the report. A page filter whose item the
+/// source no longer has shows everything again, as in Excel. A grouped
+/// field filters on its finest level, and its page filter on its
+/// senior-most. What is kept is spelled again as the layout spells the
+/// items, so the cache's shared items, written from the same, find them.
+fn filter(
     def: &mut PivotTable,
     plans: &Plans,
     data: &[Vec<Item>],
     height: usize,
+    epoch: Epoch,
 ) -> Vec<usize> {
+    let item = |column: usize, r: usize| data.get(column).and_then(|c| c.get(r));
     let mut kept: Vec<usize> = (0..height).collect();
     for (i, &p) in def.page_fields.iter().enumerate() {
         let Ok(p) = usize::try_from(p) else {
@@ -682,21 +688,157 @@ fn page_filter(
             continue;
         };
         let field = &mut def.fields[p];
-        if let Some(wanted) = &field.page_item {
-            let shown = |r: usize| {
-                data.get(column)
-                    .and_then(|c| c.get(r))
-                    .map_or(String::new(), |i| i.text().to_lowercase())
-            };
-            let wanted = wanted.to_lowercase();
-            if (0..height).any(|r| shown(r) == wanted) {
-                kept.retain(|&r| shown(r) == wanted);
-            } else {
-                field.page_item = None;
+        if let Some(wanted) = field.page_item.take() {
+            let shown = |r: usize| item(column, r).is_some_and(|it| same_item(it, &wanted, epoch));
+            if let Some(first) = (0..height).find(|&r| shown(r)) {
+                field.page_item = item(column, first).map(Item::text);
+                kept.retain(|&r| shown(r));
             }
         }
     }
+    // Each field's finest level: the last slot it has on an axis.
+    let mut columns: Vec<(usize, usize)> = Vec::new();
+    for slot in plans.rows.iter().chain(&plans.cols) {
+        match columns.iter_mut().find(|(f, _)| *f == slot.field) {
+            Some(entry) => entry.1 = slot.column,
+            None => columns.push((slot.field, slot.column)),
+        }
+    }
+    for (&p, &column) in def.page_fields.iter().zip(&plans.pages) {
+        if let Ok(p) = usize::try_from(p) {
+            columns.push((p, column));
+        }
+    }
+    for (f, column) in columns {
+        let Some(field) = def.fields.get_mut(f) else {
+            continue;
+        };
+        if field.hidden_items.is_empty() {
+            continue;
+        }
+        let hidden = |r: usize| {
+            item(column, r)
+                .is_some_and(|it| field.hidden_items.iter().any(|h| same_item(it, h, epoch)))
+        };
+        kept.retain(|&r| !hidden(r));
+        // The hidden items the source still has, spelled as its items.
+        let mut spelled: Vec<String> = (0..height)
+            .filter(|&r| hidden(r))
+            .filter_map(|r| item(column, r).map(Item::text))
+            .collect();
+        spelled.sort();
+        spelled.dedup();
+        field.hidden_items = spelled;
+    }
     kept
+}
+
+/// Whether an item is the one a cache's text names: the same text without
+/// regard to case, or the same number, a date included, which the cache
+/// spells `2024-01-31T00:00:00` where the source holds its serial number.
+fn same_item(item: &Item, text: &str, epoch: Epoch) -> bool {
+    match item {
+        Item::Number(n) => text.parse::<f64>().ok().or_else(|| iso_serial(text, epoch)) == Some(*n),
+        _ => item.text().to_lowercase() == text.to_lowercase(),
+    }
+}
+
+/// The serial number of a date as a cache spells it, `2024-01-31T00:00:00`.
+fn iso_serial(text: &str, epoch: Epoch) -> Option<f64> {
+    let (day, time) = text.split_once('T')?;
+    let mut ymd = day.splitn(3, '-');
+    let mut hms = time.splitn(3, ':');
+    let dt = date::DateTime {
+        year: ymd.next()?.parse().ok()?,
+        month: ymd.next()?.parse().ok()?,
+        day: ymd.next()?.parse().ok()?,
+        hour: hms.next()?.parse().ok()?,
+        minute: hms.next()?.parse().ok()?,
+        second: hms.next()?.parse().ok()?,
+    };
+    date::to_serial(dt, epoch).ok()
+}
+
+/// The values a grouping of chosen items lists, spelled as the source's
+/// items are, which is how the cache's shared items are written: a date the
+/// file spelled `2024-01-31T00:00:00` becomes its serial number. A value the
+/// source no longer has keeps its spelling.
+fn respell_discrete(fields: &mut [CacheField], data: &[Vec<Item>], epoch: Epoch) {
+    for field in fields {
+        let Some(grouping) = field.grouping.as_mut() else {
+            continue;
+        };
+        let Some(values) = grouping
+            .parent
+            .and_then(|p| usize::try_from(p).ok())
+            .and_then(|p| data.get(p))
+        else {
+            continue;
+        };
+        for (value, _) in &mut grouping.discrete {
+            if let Some(item) = values.iter().find(|item| same_item(item, value, epoch)) {
+                *value = item.text();
+            }
+        }
+    }
+}
+
+/// The columns of the groupings of chosen items: each value of the parent
+/// field in the label of its group, or as itself where it is in none.
+fn discrete_columns(data: &mut [Vec<Item>], fields: &[CacheField], epoch: Epoch) {
+    for (f, field) in fields.iter().enumerate() {
+        let Some(grouping) = field.grouping.as_ref().filter(|g| !g.discrete.is_empty()) else {
+            continue;
+        };
+        let Some(parent) = grouping.parent.and_then(|p| usize::try_from(p).ok()) else {
+            continue;
+        };
+        let Some(values) = data.get(parent) else {
+            continue;
+        };
+        let column = values
+            .iter()
+            .map(|item| {
+                grouping
+                    .discrete
+                    .iter()
+                    .find(|(value, _)| same_item(item, value, epoch))
+                    // A group of one keeps its item, a number among numbers.
+                    .filter(|(value, label)| value != label)
+                    .map_or_else(|| item.clone(), |(_, label)| Item::Text(label.clone()))
+            })
+            .collect();
+        if let Some(slot) = data.get_mut(f) {
+            *slot = column;
+        }
+    }
+}
+
+/// The cache's shared items for every field on an axis, and for the base of
+/// each grouping of chosen items: it lists the base's items by place, so the
+/// base keeps them even off the report.
+fn shared_items(
+    on_axis: &[usize],
+    fields: &[CacheField],
+    data: &[Vec<Item>],
+    count: usize,
+) -> Vec<Vec<String>> {
+    let mut shared = vec![Vec::new(); count];
+    let bases = fields
+        .iter()
+        .filter_map(|f| {
+            f.grouping
+                .as_ref()
+                .filter(|g| !g.discrete.is_empty())?
+                .parent
+        })
+        .filter_map(|p| usize::try_from(p).ok());
+    for f in on_axis.iter().copied().chain(bases) {
+        if let (Some(slot), Some(column)) = (shared.get_mut(f), data.get(f)) {
+            *slot = items_of(column);
+        }
+    }
+    shared
 }
 
 /// A field's distinct items in order, as text, blanks left out.
@@ -776,7 +918,20 @@ fn check_grouping(fields: &[CacheField], count: usize) -> Result<()> {
                 )));
             }
         }
-        if grouping.parts.is_empty() && grouping.range.is_none() {
+        let discrete = !grouping.discrete.is_empty();
+        if discrete && (!grouping.parts.is_empty() || grouping.range.is_some()) {
+            return Err(bad(format!(
+                "cache field {:?} groups chosen items and dates or numbers at once",
+                field.name
+            )));
+        }
+        if discrete && grouping.parent.is_none() {
+            return Err(bad(format!(
+                "cache field {:?} groups chosen items of no field",
+                field.name
+            )));
+        }
+        if grouping.parts.is_empty() && grouping.range.is_none() && !discrete {
             return Err(bad(format!("cache field {:?} groups nothing", field.name)));
         }
         match grouping.parent {

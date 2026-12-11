@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Added
+
+- Pivot refresh honours unticked items: `PivotField::hidden_items`, read
+  from `h="1"` and written back, leaves out the records holding them, on a
+  field of the report and on a page filter showing several items. A
+  grouping of chosen items (`Grouping::discrete`, `discretePr` in the file,
+  Excel's Group Selection) is read, laid out on an axis or as a value, and
+  written. All five reports of a foreign test workbook now lay out as Excel
+  did, and the tabular report of `tests/pivot.xlsx` matches in full where
+  it used to need its filter replaced.
+
 ### Fixed
 
 - Implicit intersection reaches `INDEX` with computed positions and `LET`:

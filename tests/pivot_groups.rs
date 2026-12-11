@@ -132,6 +132,7 @@ fn a_date_group_lays_years_quarters_and_months_out() {
         parts: vec![DatePart::Years, DatePart::Quarters, DatePart::Months],
         range: None,
         parent: None,
+        ..Grouping::default()
     });
     let range = refresh_pivot(&mut book, 1, 0, &PivotCaptions::default()).unwrap();
     assert_eq!(
@@ -197,6 +198,7 @@ fn a_number_group_folds_spans_and_the_rest() {
                     interval: 10.0,
                 }),
                 parent: None,
+                ..Grouping::default()
             }),
             ..CacheField::default()
         },
@@ -354,6 +356,7 @@ fn grouping_and_formulas_round_trip_xlsx() {
         parts: vec![DatePart::Years],
         range: None,
         parent: None,
+        ..Grouping::default()
     });
     // The calculated field rides in the same cache: the third field computes.
     book.pivot_caches[0].fields[2].formula = Some("'Имя'*0".into());
@@ -381,6 +384,7 @@ fn a_multi_part_group_round_trips_and_lays_out_again() {
         parts: vec![DatePart::Years, DatePart::Months],
         range: None,
         parent: None,
+        ..Grouping::default()
     });
     let before_range = refresh_pivot(&mut book, 1, 0, &PivotCaptions::default()).unwrap();
     let before = grid(&book, 1, before_range);
@@ -421,6 +425,7 @@ fn a_read_group_keeps_its_level_fields_on_the_axis_through_another_refresh() {
         parts: vec![DatePart::Years, DatePart::Months],
         range: None,
         parent: None,
+        ..Grouping::default()
     });
     let range = refresh_pivot(&mut book, 1, 0, &PivotCaptions::default()).unwrap();
     let before = grid(&book, 1, range);
@@ -444,6 +449,7 @@ fn a_formula_with_functions_only_stops_the_report_that_shows_it() {
         parts: vec![DatePart::Years],
         range: None,
         parent: None,
+        ..Grouping::default()
     });
     book.pivot_caches[0].fields.push(CacheField {
         name: "Bonus".into(),
@@ -468,6 +474,7 @@ fn group_items_are_not_read_as_shared_items() {
         parts: vec![DatePart::Years, DatePart::Months],
         range: None,
         parent: None,
+        ..Grouping::default()
     });
     let mut bytes = Vec::new();
     write_xlsx_to(&book, Cursor::new(&mut bytes)).unwrap();
