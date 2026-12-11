@@ -1,6 +1,7 @@
 //! Builds the workbooks that ask Excel what it does, where this crate had to
 //! guess: fraction formats, a locale tag, the newest functions, the objects
-//! written from the model, an array formula in three formats, a password.
+//! written from the model, an array formula in three formats, a password,
+//! pivots laid out in each form, a workbook encrypted to open.
 //!
 //! `cargo run --release --example probe -- /tmp/probe`
 //!
@@ -9,12 +10,14 @@
 //! `probe_check` compares Excel's answers with this engine's, cell for cell.
 
 use excelerate::coordinate::{CellRef, Col, Range, Row};
+use excelerate::edit::{PivotCaptions, refresh_pivot};
 use excelerate::formula::eval::{Engine, Origin, recalculate};
 use excelerate::model::chart::{
     Anchor, ChartEx, ChartText, Dimension, DimensionRole, Marker, SeriesLayout,
 };
 use excelerate::model::pivot::{
-    CacheField, CacheSource, DataField, PivotAxis, PivotCache, PivotField, PivotTable, Subtotal,
+    CacheField, CacheSource, DataField, PivotAxis, PivotCache, PivotField, PivotForm, PivotTable,
+    Subtotal,
 };
 use excelerate::model::protection::PasswordHash;
 use excelerate::model::shape::Shape;
@@ -37,6 +40,8 @@ fn main() -> Fallible {
     edited(&dir)?;
     arrays(&dir)?;
     protected(&dir)?;
+    pivot_forms(&dir)?;
+    encrypted(&dir)?;
     instructions(&dir)?;
     println!("Файлы лежат в {dir}");
     Ok(())
@@ -681,6 +686,113 @@ fn protected(dir: &str) -> Fallible {
     Ok(())
 }
 
+/// One report per form, laid out by `refresh_pivot` with the captions a
+/// Russian Excel uses: two row fields with subtotals, so the forms differ.
+fn pivot_forms(dir: &str) -> Fallible {
+    let captions = PivotCaptions {
+        grand_total: "Общий итог".into(),
+        row_labels: "Названия строк".into(),
+        column_labels: "Названия столбцов".into(),
+        total: "{} Итог".into(),
+        blank: "(пусто)".into(),
+        values: "Значения".into(),
+        sum: "Сумма по полю {}".into(),
+        ..PivotCaptions::default()
+    };
+    for (stem, form) in [
+        ("probe-pivot-компактная", PivotForm::Compact),
+        ("probe-pivot-структурная", PivotForm::Outline),
+        ("probe-pivot-табличная", PivotForm::Tabular),
+    ] {
+        let mut book = Spreadsheet::empty();
+        let mut sheet = Worksheet::new("Сводная")?;
+        sheet.set(at("A1")?, "Регион");
+        sheet.set(at("B1")?, "Товар");
+        sheet.set(at("C1")?, "Продажи");
+        for (row, (region, product, sales)) in [
+            ("Север", "Хлеб", 10.0),
+            ("Север", "Молоко", 20.0),
+            ("Юг", "Хлеб", 30.0),
+            ("Юг", "Молоко", 40.0),
+            ("Север", "Хлеб", 50.0),
+            ("Юг", "Сыр", 60.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let row = u32::try_from(row)? + 1;
+            sheet.set(cell(0, row), region);
+            sheet.set(cell(1, row), product);
+            sheet.set(cell(2, row), sales);
+        }
+        let field = |axis| PivotField {
+            axis,
+            form,
+            default_subtotal: true,
+            ..PivotField::default()
+        };
+        sheet.pivot_tables.push(PivotTable {
+            name: "Сводная1".into(),
+            cache_id: 1,
+            location: Some(Range::new(at("E1")?, at("E1")?)),
+            fields: vec![
+                field(PivotAxis::Row),
+                field(PivotAxis::Row),
+                PivotField {
+                    data_field: true,
+                    ..field(PivotAxis::Unused)
+                },
+            ],
+            row_fields: vec![0, 1],
+            data_fields: vec![DataField {
+                name: None,
+                field: 2,
+                subtotal: Subtotal::Sum,
+                number_format: None,
+            }],
+            row_grand_totals: true,
+            column_grand_totals: true,
+            ..PivotTable::default()
+        });
+        book.add_sheet(sheet)?;
+        book.pivot_caches.push(PivotCache {
+            id: 1,
+            source: CacheSource {
+                sheet: Some("Сводная".into()),
+                range: Some(Range::new(at("A1")?, at("C7")?)),
+                name: None,
+            },
+            ..PivotCache::default()
+        });
+        refresh_pivot(&mut book, 0, 0, &captions)?;
+        excelerate::writer::xlsx::write_xlsx(&book, format!("{dir}/{stem}.xlsx"))?;
+    }
+    Ok(())
+}
+
+/// A workbook with a password to open, once with a Latin password and once
+/// with a Cyrillic one: a refusal of the second alone would be the UTF-16
+/// of the password, not the encryption.
+fn encrypted(dir: &str) -> Fallible {
+    for (stem, password) in [
+        ("probe-encrypted-latin", "probe1234"),
+        ("probe-encrypted-кириллица", PASSWORD),
+    ] {
+        let mut book = Spreadsheet::empty();
+        let mut sheet = Worksheet::new("Шифр")?;
+        sheet.set(at("A1")?, format!("Книга открыта паролем «{password}»"));
+        sheet.set(at("A2")?, 42.0);
+        sheet.set(at("A3")?, formula("A2*2"));
+        book.add_sheet(sheet)?;
+        recalculate(&mut book, None, &Options::default());
+        let mut package = std::io::Cursor::new(Vec::new());
+        excelerate::writer::xlsx::write_xlsx_to(&book, &mut package)?;
+        let bytes = excelerate::writer::encryption::encrypt(&package.into_inner(), password)?;
+        std::fs::write(format!("{dir}/{stem}.xlsx"), bytes)?;
+    }
+    Ok(())
+}
+
 /// Asks Excel to compute everything when it opens the file, rather than
 /// trusting the values stored beside the formulas - here, none.
 fn recalculate_on_load(book: &mut Spreadsheet) {
@@ -690,39 +802,25 @@ fn recalculate_on_load(book: &mut Spreadsheet) {
 
 /// What to do with the files, beside them.
 fn instructions(dir: &str) -> Fallible {
-    let text = ("\u{feff}Третий заход\r\n\
-        ============\r\n\r\n\
-        Спасибо, второй заход дал три ответа:\r\n\
-        \x20 - фигура, написанная нами с нуля, открылась молча: рисунок и якоря в\r\n\
-        \x20   порядке, виновата была только рамка диаграммы 2016 года;\r\n\
-        \x20 - все три варианта диаграммы Excel отверг одинаково, значит дело не в\r\n\
-        \x20   заголовке и не в скрытых именах. Теперь рамка повторяет то, что пишет\r\n\
-        \x20   сам Excel: xmlns:r объявлен прямо на <cx:chart> и добавлен mc:Fallback;\r\n\
-        \x20 - xls ронял Excel и с функцией, и без неё: ячейки внутри области массива\r\n\
-        \x20   мы писали значениями, а BIFF требует в каждой запись FORMULA с\r\n\
-        \x20   указателем на верхний левый угол. Исправлено.\r\n\
-        \x20 И ещё: по вашим ответам про форматы теперь понимаются русские коды дат\r\n\
-        \x20 (ДД.ММ.ГГГГ), а месяцы приведены к тому, что показывает Excel.\r\n\r\n\
-        Вопросы этого захода.\r\n\r\n\
-        probe-cx-1-простой.xlsx - каскадная диаграмма с исправленной рамкой.\r\n\
-        probe-cx-5-без-запасной.xlsx - та же рамка, но без mc:Fallback. Если первый\r\n\
-        \x20  откроется, а этот нет - дело было в запасной ветке; если оба откроются -\r\n\
-        \x20  хватало объявления пространства имён.\r\n\
-        probe-cx-2-имена.xlsx, probe-cx-3-заголовок.xlsx - те же две проверки поверх\r\n\
-        \x20  исправленной рамки: скрытые имена и заголовок.\r\n\
-        probe-cx-4-фигура.xlsx - фигура, для порядка (в прошлый раз открылась молча).\r\n\r\n\
-        probe-array.xls и probe-array-простой.xls - ТОТ САМЫЙ xls, из-за которого\r\n\
-        \x20  Excel падал. Если и теперь уронит - больше не открывайте, я уберу\r\n\
-        \x20  запись ARRAY из писателя совсем.\r\n\
-        \x20  Их же .xlsx и .ods - для порядка.\r\n\r\n\
-        probe-formulas.xlsx - форматы в третий раз: русские числовые форматы\r\n\
-        \x20  (# ##0,00) мы пока не понимаем, хочу увидеть, что Excel отвечает на них\r\n\
-        \x20  и на время (Ч:ММ:СС), чтобы дописать таблицу.\r\n\r\n\
-        probe-objects.xlsx, probe-edited.xlsx - с починенными стилями и рамкой:\r\n\
-        \x20  интересно, вернутся ли срезы в probe-edited и переживут ли открытие\r\n\
-        \x20  три диаграммы 2016 года в probe-objects.\r\n\r\n\
-        Как обычно: молча или с журналом, и сохранить с припиской -excel.\r\n\
-        Пароль больше не проверяем - он принят.\r\n")
+    let text = ("\u{feff}Четвёртый заход\r\n\
+        ===============\r\n\r\n\
+        Остальные файлы в папке - от прошлых заходов, их открывать не нужно.\r\n\
+        Нужны только эти пять.\r\n\r\n\
+        probe-encrypted-latin.xlsx - книга с паролем на открытие, пароль probe1234.\r\n\
+        probe-encrypted-кириллица.xlsx - то же, пароль проба.\r\n\
+        \x20 Откроет ли Excel с паролем? Внутри 42 и формула =A2*2 (84).\r\n\
+        \x20 Если откроется только латинская - дело в кодировке пароля, а не в\r\n\
+        \x20 шифровании. Если неверный пароль на обеих - напишите точный текст\r\n\
+        \x20 сообщения.\r\n\r\n\
+        probe-pivot-компактная.xlsx, probe-pivot-структурная.xlsx,\r\n\
+        probe-pivot-табличная.xlsx - одна и та же сводная (Регион, Товар, сумма\r\n\
+        \x20 Продаж), разложенная нами в трёх формах. Откроется ли молча или с\r\n\
+        \x20 журналом восстановления (если с журналом - пришлите его текст)?\r\n\
+        \x20 Excel, скорее всего, перестроит отчёт сам при открытии: ради этого\r\n\
+        \x20 и нужен сохранённый файл - сравню его раскладку с нашей ячейка в\r\n\
+        \x20 ячейку.\r\n\r\n\
+        Как обычно: сохранить с припиской -excel (зашифрованные можно сохранить\r\n\
+        уже без пароля).\r\n")
         .to_owned();
     std::fs::write(format!("{dir}/ЧИТАТЬ.txt"), text)?;
     Ok(())
