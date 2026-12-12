@@ -9,16 +9,25 @@
 //! workbook's style table, exactly as does. The alternative - an
 //! inline `style=` on every cell - repeats the same declarations for every one
 //! of a quarter-million cells.
+//!
+//! Each cell also carries its value twice: in our `data-` attributes, which
+//! our reader reads back, and in the attributes Excel writes on the clipboard
+//! and in a page saved as HTML (`x:num`, `x:str`, `x:bool`, `x:err`, and
+//! `mso-number-format` in the style's rule), so a page copied into Excel or
+//! opened by it gets numbers and formats rather than the text they show.
+//! Formulas go without `x:fmla`: the table starts where the used range does,
+//! not at A1, and Excel would read the references from where the table lands.
 
 use crate::error::{Error, Result};
 use crate::formula::conditional::{CfLook, ConditionalFormatting, IconLook, lerp};
 use crate::formula::eval::{Engine, Origin};
 use crate::formula::value::Value as FormulaValue;
 use crate::model::{CellValue, Hyperlink, LinkTarget, Spreadsheet, TextRun, Worksheet};
+use crate::reader::html::NAMED_FORMATS;
 use crate::style::format::GENERAL;
 use crate::style::{
-    Alignment, Border, BorderStyle, Color, Fill, Font, HorizontalAlign, Pattern, Script, Style,
-    Underline, VerticalAlign,
+    Alignment, Border, BorderStyle, Color, Fill, Font, HorizontalAlign, NumberFormat, Pattern,
+    Script, Style, Underline, VerticalAlign,
 };
 use crate::{CellRef, Col, Range, Row};
 use std::fmt::Write as _;
@@ -61,7 +70,7 @@ pub fn write_html_to<W: Write>(
 
     let mut out = String::new();
     if !options.fragment {
-        out.push_str("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n");
+        out.push_str("<!DOCTYPE html>\n<html xmlns:x=\"urn:schemas-microsoft-com:office:excel\">\n<head>\n<meta charset=\"utf-8\">\n");
         let title = book
             .sheets()
             .first()
@@ -116,7 +125,11 @@ fn stylesheet(book: &Spreadsheet, indices: &[usize], theme: &[u32], out: &mut St
     out.push_str("table { border-collapse: collapse; }\ntd, th { padding: 0 2px; }\n");
 
     for (index, style) in book.styles.all().iter().enumerate() {
-        let declarations = css_of(style, theme);
+        let mut declarations = css_of(style, theme);
+        if style.number_format.code() != GENERAL {
+            let _ = write!(declarations, " {}", mso_number_format(&style.number_format));
+        }
+        let declarations = declarations.trim_start();
         if !declarations.is_empty() {
             let _ = writeln!(out, "td.style{index} {{ {declarations} }}");
         }
@@ -269,9 +282,12 @@ fn cell(
     }
     if let Some(look) = &look {
         inline.push_str(&conditional_css(look, theme));
+        if let Some(format) = &look.style.number_format {
+            let _ = write!(inline, " {}", mso_number_format(format));
+        }
     }
     if !inline.is_empty() {
-        let _ = write!(out, " style=\"{}\"", inline.trim_end());
+        let _ = write!(out, " style=\"{}\"", attribute(inline.trim()));
     }
     let style = book.styles.get(style_id);
     let format_override = look
@@ -371,21 +387,66 @@ fn typed(value: &CellValue, out: &mut String) {
         return;
     }
     let _ = match value {
-        CellValue::Number(n) => write!(out, " data-type=\"n\" data-value=\"{n}\""),
-        CellValue::Bool(b) => write!(out, " data-type=\"b\" data-value=\"{}\"", u8::from(*b)),
-        CellValue::Error(e) => write!(out, " data-type=\"e\" data-value=\"{e}\""),
+        CellValue::Number(n) => write!(out, " data-type=\"n\" data-value=\"{n}\" x:num=\"{n}\""),
+        CellValue::Bool(b) => write!(
+            out,
+            " data-type=\"b\" data-value=\"{}\" x:bool=\"{}\"",
+            u8::from(*b),
+            if *b { "TRUE" } else { "FALSE" }
+        ),
+        CellValue::Error(e) => write!(out, " data-type=\"e\" data-value=\"{e}\" x:err=\"{e}\""),
         CellValue::Text(_) | CellValue::RichText(_) => {
             let text = value.plain_text().unwrap_or_default();
             // A page folds runs of spaces into one, so text that has them
             // keeps its own copy in the attribute.
             let folds = text.contains("  ") || text.trim() != text;
-            if !folds && matches!(crate::reader::csv::value_of(&text), CellValue::Text(_)) {
-                return;
+            if folds {
+                let text = attribute(&text);
+                write!(
+                    out,
+                    " data-type=\"s\" data-value=\"{text}\" x:str=\"{text}\""
+                )
+            } else if matches!(crate::reader::csv::value_of(&text), CellValue::Text(_)) {
+                // Excel reads more as numbers than we do (`1 234,5` and
+                // `12.12.2026` in a Russian Excel), so it gets told every time.
+                write!(out, " x:str")
+            } else {
+                write!(
+                    out,
+                    " data-type=\"s\" data-value=\"{}\" x:str",
+                    attribute(&text)
+                )
             }
-            write!(out, " data-type=\"s\" data-value=\"{}\"", attribute(&text))
         }
         _ => return,
     };
+}
+
+/// Excel's `mso-number-format` declaration for a number format: the Office
+/// name of a built-in format that has one (`Short Date`, which Excel shows in
+/// its own locale), else the code as a CSS string with every punctuation mark
+/// escaped, as Excel writes it (`"0\\.00"`), and a quote as the code point
+/// `\\22 `. The space ends the escape: CSS takes it as part of it, so a
+/// space or a hex digit after it stays the format's own.
+fn mso_number_format(format: &NumberFormat) -> String {
+    if let NumberFormat::Builtin(id) = format
+        && let Some((name, _)) = NAMED_FORMATS.iter().find(|(_, named)| named == id)
+    {
+        return format!("mso-number-format:\"{name}\";");
+    }
+    let mut out = String::from("mso-number-format:\"");
+    for c in format.code().chars() {
+        match c {
+            '"' => out.push_str("\\22 "),
+            c if c.is_ascii_punctuation() => {
+                out.push('\\');
+                out.push(c);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push_str("\";");
+    out
 }
 
 /// Text for inside an attribute: a line break stays a character there.
@@ -1042,5 +1103,89 @@ mod tests {
         // The style table's first entry is the default style, so an unstyled
         // cell points at style 0.
         assert_eq!(StyleId::default().index(), 0);
+    }
+
+    /// The page with our own `data-` attributes taken out: what Excel, which
+    /// knows only its own, has to go on.
+    fn without_our_attributes(html: &str) -> String {
+        let mut out = html.to_owned();
+        for name in [" data-type=\"", " data-value=\"", " data-format=\""] {
+            while let Some(start) = out.find(name) {
+                let value = start + name.len();
+                let end = out[value..]
+                    .find('"')
+                    .map_or(out.len(), |at| value + at + 1);
+                out.replace_range(start..end, "");
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn excel_attributes_carry_the_values_and_formats_alone() {
+        let mut book = Spreadsheet::empty();
+        let rubles = book.styles.intern(Style {
+            number_format: NumberFormat::Custom("#,##0.00\" ₽\";[Red]\\-0.00".into()),
+            ..Style::default()
+        });
+        let date = book.styles.intern(Style {
+            number_format: NumberFormat::Builtin(14),
+            ..Style::default()
+        });
+        let quoted = book.styles.intern(Style {
+            number_format: NumberFormat::Custom("\"A\"0".into()),
+            ..Style::default()
+        });
+        let mut ws = Worksheet::new("S").expect("valid name");
+        ws.set(at("A1"), 1234.5);
+        ws.entry(at("A1")).style = rubles;
+        ws.set(at("B1"), 46_368.0);
+        ws.entry(at("B1")).style = date;
+        ws.set(at("C1"), "00123");
+        ws.set(at("D1"), "label");
+        ws.set(at("E1"), "  two  spaces");
+        ws.set(at("A2"), false);
+        ws.set(at("B2"), CellValue::Error(crate::CellError::Div0));
+        ws.set(at("C2"), 7.0);
+        ws.entry(at("C2")).style = quoted;
+        book.add_sheet(ws).expect("added");
+
+        let html = page(&book);
+        assert!(html.contains("x:num=\"1234.5\""), "{html}");
+        assert!(html.contains("x:str>label</td>"), "{html}");
+        assert!(
+            html.contains(r#"mso-number-format:"\#\,\#\#0\.00\22  ₽\22 \;\[Red\]\\\-0\.00";"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"mso-number-format:"\22 A\22 0";"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"mso-number-format:"Short Date";"#),
+            "{html}"
+        );
+
+        let back = crate::reader::html::read_html_str(&without_our_attributes(&html));
+        let ws = back.sheet(0).expect("one sheet");
+        let cell = |a: &str| ws.get(at(a)).expect("a cell");
+        let format = |a: &str| {
+            back.styles
+                .get(cell(a).style)
+                .expect("a style")
+                .number_format
+                .code()
+                .to_owned()
+        };
+        assert_eq!(cell("A1").value, CellValue::Number(1234.5));
+        assert_eq!(format("A1"), "#,##0.00\" ₽\";[Red]\\-0.00");
+        assert_eq!(cell("B1").value, CellValue::Number(46_368.0));
+        assert_eq!(format("B1"), NumberFormat::Builtin(14).code());
+        assert_eq!(cell("C1").value, CellValue::text("00123"));
+        assert_eq!(cell("D1").value, CellValue::text("label"));
+        assert_eq!(cell("E1").value, CellValue::text("  two  spaces"));
+        assert_eq!(cell("A2").value, CellValue::Bool(false));
+        assert_eq!(cell("B2").value, CellValue::Error(crate::CellError::Div0));
+        assert_eq!(format("C2"), "\"A\"0");
     }
 }
