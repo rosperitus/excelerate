@@ -144,7 +144,10 @@ Three things to keep in mind:
   cancels. `missing_files(&book)` (in JS `missingFiles()`) lists the files
   those formulas ask for, spelled as the link's `path` must be (case aside):
   read the file, push an `ExternalBook` with that path as in the recipe above,
-  recalculate. The name is not matched against other paths - `[prices.xlsx]`
+  recalculate. A cell calling `INDIRECT` is computed for the list, on the
+  results stored beside the cells it reads, so a reference built from text
+  (`INDIRECT("["&B1&"]Sheet1!A1")`) is listed too; on COIN's 651 614
+  formulas the whole call takes about a second. The name is not matched against other paths - `[prices.xlsx]`
   does not find a link to `file:///C:/work/prices.xlsx` - and the formula
   keeps its spelling when written.
 - xlsb links are not read: a formula reading another workbook keeps its

@@ -6,7 +6,9 @@
 
 - `formula::eval::missing_files` (in JS `missingFiles`): the files formulas
   name by file - `[prices.xlsx]Sheet1!A1` - that no link holds, what Excel
-  would ask for. A link whose `path` is that file answers those formulas.
+  would ask for, `INDIRECT` included: a cell calling it is computed to see
+  the reference it builds. A link whose `path` is that file answers those
+  formulas.
 - Solver: the Evolutionary method (`SolverMethod::Evolutionary`) for models
   that are not smooth, a seeded genetic search inside the variables' bounds.
   A model saved by Excel with it (`solver_eng` 3) now reads as Evolutionary

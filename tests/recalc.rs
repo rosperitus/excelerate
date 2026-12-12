@@ -1104,3 +1104,31 @@ fn precedents_are_what_a_formula_spells_out() {
         );
     }
 }
+
+/// A reference `INDIRECT` builds is known only once it is computed, so the
+/// files it asks for are found by computing it, the text from another cell
+/// included; a link with that path then answers it.
+#[test]
+fn files_an_indirect_reference_asks_for_are_listed_too() {
+    let mut book = Spreadsheet::empty();
+    let mut sheet = Worksheet::new("Report").unwrap();
+    sheet.set(at("B1"), CellValue::Text("rates.xlsx".into()));
+    sheet.set(at("A1"), formula(r#"INDIRECT("[prices.xlsx]P!A1")"#));
+    sheet.set(at("A2"), formula(r#"INDIRECT("["&B1&"]P!A1")"#));
+    book.add_sheet(sheet).unwrap();
+    assert_eq!(missing_files(&book), ["prices.xlsx", "rates.xlsx"]);
+
+    let cells = [((at("A1").row, at("A1").col), CellValue::Number(7.0))]
+        .into_iter()
+        .collect();
+    book.external.push(ExternalBook {
+        path: Some("RATES.xlsx".into()),
+        sheets: vec![ExternalSheet {
+            name: "P".into(),
+            cells,
+        }],
+    });
+    assert_eq!(missing_files(&book), ["prices.xlsx"]);
+    recalculate(&mut book, None, &Options::default());
+    assert_eq!(cached(&book, 0, "A2"), Some(7.0));
+}
