@@ -547,6 +547,24 @@ writeFileSync("sales-sorted.xlsx", book.toXlsx());
 The whole JS API is in [docs/wasm.md](docs/wasm.md) and the package's
 [README](npm/README.md).
 
+## From Python
+
+`python/` builds a Python package over the same library with PyO3 and
+maturin; it is not on PyPI yet.
+
+```text
+import excelerate
+
+wb = excelerate.open("report.xlsx")
+ws = wb["Sales"]
+ws["C2"] = "=B2*2"
+wb.recalculate()
+frame = ws.to_pandas()
+wb.save("report.xlsb")
+```
+
+See its [README](python/README.md) for values, dates and building.
+
 ## Formats
 
 | Format | Read | Write |

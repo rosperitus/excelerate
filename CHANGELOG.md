@@ -4,6 +4,13 @@
 
 ### Added
 
+- A Python package in `python/` (its own Cargo workspace, PyO3 and
+  maturin, abi3 wheels from Python 3.9): `excelerate.open`/`load`,
+  `Workbook`, `Sheet`, `Cell`, `ws["B2"]` and `ws["A1:C9"]` in one call,
+  formulas as `"=..."`, dates as `datetime`, errors as `CellError` values,
+  `recalculate`, `save` by extension into xlsx, xlsb, xls, ods, csv and
+  html, `to_pandas`. Reading, writing and recalculating release the GIL.
+  Not on PyPI yet.
 - An xlsb writer, `writer::write_xlsb` and `write_xlsb_to`: values, shared
   strings with their runs, formulas as tokens with cached results (array
   formulas included), defined names, the whole cell style, column widths,
