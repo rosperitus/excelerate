@@ -3,7 +3,7 @@ requires = ["maturin>=1.9,<2"]
 build-backend = "maturin"
 
 [project]
-name = "excelerate"
+name = "excelerate-rs"
 description = "Read, write and recalculate spreadsheets: xlsx, xlsb, xls, ods, csv"
 readme = "README.md"
 license = "MIT"

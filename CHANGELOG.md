@@ -10,7 +10,9 @@
   formulas as `"=..."`, dates as `datetime`, errors as `CellError` values,
   `recalculate`, `save` by extension into xlsx, xlsb, xls, ods, csv and
   html, `to_pandas`. Reading, writing and recalculating release the GIL.
-  Not on PyPI yet.
+  Published to PyPI as `excelerate-rs` (`.github/workflows/python.yml`:
+  wheels for Linux x86_64 and aarch64, Windows x64, macOS Intel and Apple
+  silicon, plus the sdist, on the same `vX.Y.Z` tag as the crate).
 - An xlsb writer, `writer::write_xlsb` and `write_xlsb_to`: values, shared
   strings with their runs, formulas as tokens with cached results (array
   formulas included), defined names, the whole cell style, column widths,

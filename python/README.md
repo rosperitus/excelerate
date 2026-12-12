@@ -4,6 +4,13 @@ Read, write and recalculate spreadsheets from Python. The work is done by
 [excelerate](https://github.com/rosperitus/excelerate), a Rust library;
 this package is a thin layer over it with no Python dependencies.
 
+```text
+pip install excelerate-rs
+```
+
+The distribution is `excelerate-rs` (the name `excelerate` on PyPI belongs
+to another project); the module is imported as `excelerate`.
+
 ```python
 import excelerate
 
