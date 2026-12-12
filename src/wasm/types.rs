@@ -273,6 +273,16 @@ export interface CircularCell {
   sheet: number;
   address: string;
 }
+/** A formula cell, as `dependents` lists the ones reading a cell. */
+export interface FormulaCell {
+  sheet: number;
+  address: string;
+}
+/** A reference a formula reads, as `precedents` lists them: `"A1:B9"`, or `"C3"` for one cell. */
+export interface Precedent {
+  sheet: number;
+  range: string;
+}
 /** How `goalSeek` ended. */
 export interface GoalSeekResult {
   /** The value left in the changing cell: the best one tried. */

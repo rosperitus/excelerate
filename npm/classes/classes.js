@@ -31,6 +31,7 @@ function build(Book) {
     "getRangeAt", "getRangeStyles", "getRangeStylesAt", "getRichText",
     "getRichTextAt", "getRowAt", "goalSeek", "hyperlinks", "imageData", "images",
     "invalidCells", "mergedRanges", "mergedRangesAt", "pivotTables",
+    "precedents", "precedentsAt", "dependents", "dependentsAt",
     "recalculateCell", "recalculateCellAt", "recalculateFrom", "recalculateFromAt",
     "recalculateFromMany", "removeComment", "removeDuplicates", "removeHyperlink",
     "removeTable", "rowHeight", "rowHidden", "rowLevel", "shapes",

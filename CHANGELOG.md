@@ -4,6 +4,10 @@
 
 ### Added
 
+- Trace Precedents and Trace Dependents: `formula::eval::precedents` lists
+  what a formula reads, one rectangle per reference, a defined name followed
+  to its ranges; in JS `precedents`/`precedentsAt` and
+  `dependents`/`dependentsAt` (the latter over `Dependencies::readers`).
 - HTML from Excel and LibreOffice reads as values, not as the text they
   show: `x:num`, `x:str`, `x:bool`, `x:err` and `mso-number-format` (Excel's
   clipboard and Save as Web Page, and the "xls" exports that are really

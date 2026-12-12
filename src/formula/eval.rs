@@ -2787,6 +2787,31 @@ fn formulas_in(
 }
 
 /// The index entry for a cell, if it holds a formula that parses.
+/// The cells a formula reads, as Excel's Trace Precedents draws them: one
+/// (sheet index, rectangle) per reference, in sheet and address order and
+/// without repeats. A defined name counts as the ranges it stands for, a table
+/// reference as the cells the table covers now. Empty when the cell holds no
+/// formula.
+///
+/// Only what the formula spells out is seen: a reference `OFFSET` or
+/// `INDIRECT` builds at evaluation time is not, except `INDIRECT` of literal
+/// text, whose target is known before anything is computed. A reference to
+/// another workbook is left out. The other direction, the formulas reading a
+/// cell, is [`Dependencies::readers`].
+#[must_use]
+pub fn precedents(book: &Spreadsheet, sheet: usize, at: CellRef) -> Vec<(usize, Range)> {
+    let Some(value) = book.sheet(sheet).and_then(|s| s.get(at)).map(|c| &c.value) else {
+        return Vec::new();
+    };
+    let Some((node, _)) = node_of(&mut Refs::new(book), sheet, at, value) else {
+        return Vec::new();
+    };
+    let mut reads = node.reads;
+    reads.sort_unstable_by_key(|&(sheet, range)| (sheet, range.start, range.end));
+    reads.dedup();
+    reads
+}
+
 fn node_of(
     refs: &mut Refs<'_>,
     sheet: usize,

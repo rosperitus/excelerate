@@ -249,6 +249,34 @@ two meanings - and a name that refers to itself yields `#REF!` instead of
 looping. `INDIRECT("Sales")` follows a name that stands for a reference; one
 that stands for a constant is `#REF!`, as in Excel.
 
+## Who reads what
+
+Excel's Trace Precedents and Trace Dependents, without the arrows.
+`precedents` lists what one formula reads, one rectangle per reference, a
+defined name followed to its ranges; `Dependencies::readers` lists the formulas
+reading a cell, directly or through a range or name that holds it:
+
+```rust
+use excelerate::{CellRef, Range};
+use excelerate::formula::eval::{Dependencies, precedents};
+use excelerate::model::{CellValue, Spreadsheet, Worksheet};
+
+let mut sheet = Worksheet::new("Sheet1")?;
+sheet.set(CellRef::parse("A1")?, 1.0);
+sheet.set(CellRef::parse("B1")?, CellValue::Formula { formula: "SUM(A1:A9)*2".into(), cached: None });
+let mut book = Spreadsheet::empty();
+book.add_sheet(sheet)?;
+
+let a1 = CellRef::parse("A1")?;
+assert_eq!(precedents(&book, 0, CellRef::parse("B1")?), [(0, Range::parse("A1:A9")?)]);
+assert_eq!(Dependencies::of(&book).readers(0, a1), [(0, CellRef::parse("B1")?)]);
+# Ok::<(), excelerate::Error>(())
+```
+
+Both see only what the formulas spell out, as Excel's arrows do: a reference
+`OFFSET` or `INDIRECT` builds while computing is not there. For every level,
+walk them: the precedents of each precedent, the readers of each reader.
+
 ## Errors
 
 Errors propagate the way they do in Excel: anything touching `#DIV/0!` becomes
