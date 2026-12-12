@@ -103,6 +103,9 @@ pub struct Engine<'a> {
     deferred: Option<(usize, CellRef)>,
     /// Cells set aside for a deeper one they read, still to be finished.
     waiting: HashSet<(usize, CellRef)>,
+    /// Files a reference named by file asked for and no link held, as
+    /// [`missing_files`] reports them for references built while computing.
+    missing: Vec<String>,
     /// The defined names by their lower-cased name, built on first use. A
     /// book with seven hundred names and formulas naming them on every row
     /// cannot afford a walk of the list per mention.
@@ -233,6 +236,7 @@ impl<'a> Engine<'a> {
             cycle_hits: 0,
             deferred: None,
             waiting: HashSet::new(),
+            missing: Vec::new(),
             name_index: None,
             parsed: HashMap::new(),
             implicit: false,
@@ -1107,6 +1111,11 @@ impl<'a> Engine<'a> {
 
     pub(crate) fn range(&mut self, origin: Origin, sheet: Option<&str>, range: Range) -> Value {
         if let Some((book, name)) = sheet.and_then(|s| external_ref(self.book, s)) {
+            if book >= self.book.external.len()
+                && let Some(file) = sheet.and_then(named_file)
+            {
+                self.missing.push(file);
+            }
             return self.external(book, name, range);
         }
         let Some(index) = self.sheet_index(origin, sheet) else {
@@ -2790,12 +2799,13 @@ fn formulas_in(
 /// The files the book's formulas name and no link holds, as Excel would ask
 /// for them: `prices.xlsx` from `[prices.xlsx]Sheet1!A1`,
 /// `C:\work\prices.xlsx` from `'C:\work\[prices.xlsx]Sheet1'!A1`, each
-/// once, in order of first use. Cells and defined names are read.
+/// once, in order of first use. Cells and defined names are read, and a
+/// cell whose formula calls `INDIRECT` is computed - on the results stored
+/// beside the cells it reads - to see the reference it builds.
 ///
 /// Such a formula is `#REF!` until a link answers it: push an
 /// [`ExternalBook`](crate::model::ExternalBook) whose `path` is the file as
 /// listed here (case does not matter) with the file's values, and recalculate.
-/// A reference built at evaluation time (`INDIRECT`) is not seen.
 #[must_use]
 pub fn missing_files(book: &Spreadsheet) -> Vec<String> {
     fn walk(expr: &Expr, book: &Spreadsheet, out: &mut Vec<String>) {
@@ -2839,6 +2849,21 @@ pub fn missing_files(book: &Spreadsheet) -> Vec<String> {
             && let Ok(expr) = parse(text)
         {
             walk(&expr, book, &mut out);
+        }
+    }
+    let mut engine = Engine::new(book).on_stored_results();
+    for (index, sheet) in book.sheets().iter().enumerate() {
+        for (at, cell) in sheet.iter() {
+            if let CellValue::Formula { formula, .. } = &cell.value
+                && formula.to_ascii_uppercase().contains("INDIRECT")
+            {
+                engine.eval(Origin::new(index, at), formula);
+            }
+        }
+    }
+    for file in engine.missing {
+        if !out.iter().any(|f| f.eq_ignore_ascii_case(&file)) {
+            out.push(file);
         }
     }
     out
