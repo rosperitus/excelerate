@@ -455,3 +455,67 @@ fn no_report_without_a_linear_optimum() {
     model.objective = at!("D1");
     assert!(solve(&mut book, 0, &model).unwrap().sensitivity.is_none());
 }
+
+/// A model with steps and kinks, which GRG cannot follow: |x - 3.7| +
+/// 2|y - 2| plus a penalty step, y whole, x + y <= 5. The best point keeps
+/// y = 2 and pushes x down to 3: 0.7.
+fn kinked() -> (Spreadsheet, SolverModel) {
+    let book = sheet(&[
+        ("A1", CellValue::Number(0.0)),
+        ("B1", CellValue::Number(0.0)),
+        (
+            "C1",
+            CellValue::formula("ABS(A1-3.7)+2*ABS(B1-2)+IF(A1>4.5,5,0)"),
+        ),
+        ("D1", CellValue::formula("A1+B1")),
+    ]);
+    let mut model = SolverModel::new(at!("C1"), SolverGoal::Min, vec![range("A1:B1")]);
+    model.method = SolverMethod::Evolutionary;
+    model.constraints = vec![
+        le("A1:B1", 10.0),
+        le("D1", 5.0),
+        SolverConstraint {
+            cells: range("B1"),
+            relation: Relation::Integer,
+            bound: Bound::None,
+        },
+    ];
+    (book, model)
+}
+
+#[test]
+fn evolutionary_searches_a_model_that_is_not_smooth() {
+    let (mut book, model) = kinked();
+    let solved = solve(&mut book, 0, &model).unwrap();
+    assert_eq!(
+        solved.status,
+        SolverStatus::Feasible,
+        "it proves nothing optimal"
+    );
+    assert!(solved.objective < 0.75, "{solved:?}");
+    assert!((num(&book, "B1") - 2.0).abs() < 1e-9, "{solved:?}");
+    assert!(num(&book, "D1") <= 5.0 + 1e-6, "{solved:?}");
+    assert!(solved.sensitivity.is_none());
+
+    // Seeded the same every time: the same model, the same answer.
+    let (mut again, model) = kinked();
+    assert_eq!(solve(&mut again, 0, &model).unwrap(), solved);
+}
+
+#[test]
+fn evolutionary_wants_every_variable_bounded() {
+    let (mut book, mut model) = kinked();
+    model.constraints.remove(0);
+    let err = solve(&mut book, 0, &model).unwrap_err();
+    assert!(err.to_string().contains("bound"), "{err}");
+}
+
+#[test]
+fn the_evolutionary_method_travels_in_excel_s_names() {
+    let (mut book, model) = kinked();
+    save_model(&mut book, 0, &model);
+    assert_eq!(
+        saved_model(&book, 0).unwrap().method,
+        SolverMethod::Evolutionary
+    );
+}

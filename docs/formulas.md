@@ -434,8 +434,9 @@ data table with the values its formula takes for each input; Excel's live
 
 `solver::solve` finds the values of variable cells that maximise, minimise
 or hit a value in an objective cell under constraints, with Simplex LP for
-linear models (integer and binary constraints included) or GRG Nonlinear
-for smooth ones. The answer is left in the cells.
+linear models (integer and binary constraints included), GRG Nonlinear
+for smooth ones, or Evolutionary for models with steps and kinks (`IF`,
+`ABS`, lookups). The answer is left in the cells.
 
 ```rust
 use excelerate::at;
@@ -473,6 +474,15 @@ assert!((plant3.shadow_price - 1.0).abs() < 1e-9);
 assert!((plant3.allowable_increase - 6.0).abs() < 1e-9);
 # Ok::<(), excelerate::Error>(())
 ```
+
+Evolutionary is a genetic search inside the variables' bounds, so, as in
+Excel, every variable cell needs both an upper and a lower bound, and the
+solve ends `Feasible` at best: it finds a good point and proves nothing.
+It uses Excel's population of 100 and mutation rate of 0.075, meets integer
+constraints by rounding, and is seeded the same every time, so a model
+gives the same answer on every run and every machine. It stops after 2000
+children in a row fail to improve on the best point, or when the trials run
+out.
 
 `solved.sensitivity` is Excel's Sensitivity report as data, for an optimum
 Simplex LP found on a model that maximises or minimises without integer
