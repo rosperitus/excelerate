@@ -37,6 +37,11 @@
 
 ### Fixed
 
+- xls: links to other workbooks are read - the `SUPBOOK` path and sheets
+  and the values cached in `XCT`/`CRN` go into `Spreadsheet::external`, and
+  formulas name the link as `[1]Sheet!A1` instead of `[file.xls]Sheet!A1`.
+  They recalculate from the cache (they gave `#REF!`), and writing the book
+  as xlsx writes an `externalLink` part per link.
 - Number formats: `#` and `?` after the decimal point are optional digits,
   so `0.##` shows 1.5 as `1.5` and `0.??` as `1.5 ` (both gave `1.50`), and
   `?` before the point pads with spaces. The minus of a one-section format

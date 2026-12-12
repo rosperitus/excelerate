@@ -67,7 +67,7 @@ pub fn write_xlsx_to_with<W: Write + Seek>(
     let (prepared, controls) = super::control::prepare(super::comment::prepare(
         super::shape::prepare(super::image::prepare(charts)),
     ));
-    let prepared = super::properties::prepare(prepared);
+    let prepared = super::external::prepare(super::properties::prepare(prepared));
     let (prepared, mark) = super::metadata::prepare(prepared);
     let book: &Spreadsheet = &prepared;
     let mut zip = zip::ZipWriter::new(sink);
@@ -2905,7 +2905,7 @@ fn cell_xml(
 
 /// Renders a number the way xlsx expects: no exponent for ordinary magnitudes,
 /// no trailing `.0` on integers.
-fn number(n: f64) -> String {
+pub(super) fn number(n: f64) -> String {
     if n.fract() == 0.0 && n.abs() < 1e15 {
         format!("{n:.0}")
     } else {

@@ -8,7 +8,9 @@ use excelerate::formula::eval::{
     set_iteration,
 };
 use excelerate::formula::what_if::SeekLimits;
-use excelerate::model::{Attachment, CellValue, OpaquePart, Spreadsheet, Worksheet};
+use excelerate::model::{
+    Attachment, CellValue, ExternalBook, ExternalSheet, OpaquePart, Spreadsheet, Worksheet,
+};
 use excelerate::progress::Options;
 use excelerate::reader::xlsx::read_xlsx_from;
 use excelerate::writer::xlsx::write_xlsx_to;
@@ -229,6 +231,53 @@ fn a_link_to_another_workbook_recalculates_from_its_cache() {
     assert_eq!(cached(&book, 0, "A4"), Some(0.0));
     // A link that is not there at all is a broken reference, not a blank.
     assert!(text("A5").contains("Ref"));
+}
+
+/// A link the model holds with no part behind it - a workbook read from xls,
+/// or built by hand - is written as the part Excel writes, so the cache is
+/// still there for `[1]` when the file is read again.
+#[test]
+fn a_link_held_only_by_the_model_is_written_as_its_part() {
+    let mut book = Spreadsheet::empty();
+    let mut sheet = Worksheet::new("Report").unwrap();
+    sheet.set(at("A1"), formula("'[1]Price list'!B2*2"));
+    sheet.set(at("A2"), formula("[1]Notes!A1"));
+    book.add_sheet(sheet).unwrap();
+    let cells = |pairs: &[(&str, CellValue)]| {
+        pairs
+            .iter()
+            .map(|(a, v)| {
+                let a = at(a);
+                ((a.row, a.col), v.clone())
+            })
+            .collect()
+    };
+    book.external.push(ExternalBook {
+        path: Some("file:///C:\\work\\prices.xls".into()),
+        sheets: vec![
+            ExternalSheet {
+                name: "Price list".into(),
+                cells: cells(&[("B2", CellValue::Number(21.0))]),
+            },
+            ExternalSheet {
+                name: "Notes".into(),
+                cells: cells(&[("A1", CellValue::text("a & b"))]),
+            },
+        ],
+    });
+
+    let mut bytes = Vec::new();
+    write_xlsx_to(&book, Cursor::new(&mut bytes)).unwrap();
+    let mut again = read_xlsx_from(Cursor::new(&bytes)).unwrap();
+    assert_eq!(again.external, book.external);
+    recalculate(&mut again, None, &Options::default());
+    assert_eq!(cached(&again, 0, "A1"), Some(42.0));
+    match &again.sheet(0).unwrap().get(at("A2")).unwrap().value {
+        CellValue::Formula { cached, .. } => {
+            assert_eq!(cached.as_deref(), Some(&CellValue::text("a & b")));
+        }
+        other => panic!("A2 is {other:?}"),
+    }
 }
 
 /// A volatile function is not described by what it reads: `RAND` has no
