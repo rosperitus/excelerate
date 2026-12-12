@@ -58,8 +58,7 @@ Rules of the road:
 | cell is in the cache | its value |
 | cell is not cached | blank - same as the app shows before a refresh |
 | no such sheet, or no such link | `#REF!` |
-| link written by file (`[prices.xlsx]Sheet1!A1`) | the link whose path ends in that file |
-| a file no link points at | `#REF!` |
+| link written by file (`[prices.xlsx]Sheet1!A1`) | `#REF!` - see below |
 
 The cached parts also ride through a write untouched, so saving a book does not
 break its links.
@@ -139,11 +138,12 @@ Three things to keep in mind:
 ## Known limits
 
 - A link spelled by its file - `[prices.xlsx]Sheet1!A1` or
-  `'C:\work\[prices.xlsx]Sheet1'!A1` - finds the link by the file name alone
-  (no case, `%20` read as a space); the folder in front is not compared, so
-  two links to files of one name in different folders both answer to the
-  first. Such a formula is written to xlsx as it is spelled: files Excel
-  writes always hold the number, and the name is not turned into one.
+  `'C:\work\[prices.xlsx]Sheet1'!A1` - is `#REF!`, even when a link to a file
+  of that name is cached. Excel answers such a formula by reading the file
+  itself, asks for it when it is not there and shows `#REF!` when the user
+  cancels; the cache serves only the `[N]` form Excel saves. Files written by
+  Excel always hold the number; the named form shows up in hand-written
+  formulas and files from other generators.
 - xlsb links are not read: a formula reading another workbook keeps its
   cached result and nothing more, and the link is gone once written again.
   Writing xls keeps such a formula as its value.

@@ -192,8 +192,9 @@ fn a_link_to_another_workbook_recalculates_from_its_cache() {
     sheet.set(at("A3"), formula("[1]Prices!B1"));
     sheet.set(at("A4"), formula("[1]Prices!Z9"));
     sheet.set(at("A5"), formula("[2]Prices!A1"));
-    // The same link spelled by its file, as typed by hand or written by
-    // other programs: bare, and quoted with a folder and another case.
+    // A link spelled by its file is answered by reading that file, which
+    // Excel asks for; without it, as after Cancel, it is a broken reference,
+    // even when a link to a file of that name is cached.
     sheet.set(at("A6"), formula("[prices.xlsx]Prices!A1+1"));
     sheet.set(at("A7"), formula(r"'C:\work\[PRICES.XLSX]Prices'!A2"));
     sheet.set(at("A8"), formula("[other.xlsx]Prices!A1"));
@@ -236,9 +237,9 @@ fn a_link_to_another_workbook_recalculates_from_its_cache() {
     assert_eq!(cached(&book, 0, "A4"), Some(0.0));
     // A link that is not there at all is a broken reference, not a blank.
     assert!(text("A5").contains("Ref"));
-    assert_eq!(cached(&book, 0, "A6"), Some(42.0));
-    assert_eq!(cached(&book, 0, "A7"), Some(1.0));
-    assert!(text("A8").contains("Ref"));
+    for address in ["A6", "A7", "A8"] {
+        assert!(text(address).contains("Ref"), "{address}");
+    }
 }
 
 /// A link the model holds with no part behind it - a workbook read from xls,
@@ -250,8 +251,6 @@ fn a_link_held_only_by_the_model_is_written_as_its_part() {
     let mut sheet = Worksheet::new("Report").unwrap();
     sheet.set(at("A1"), formula("'[1]Price list'!B2*2"));
     sheet.set(at("A2"), formula("[1]Notes!A1"));
-    // By its file, which the path spells with `%20` for the space.
-    sheet.set(at("A3"), formula("'[My Prices.xls]Price list'!B2"));
     book.add_sheet(sheet).unwrap();
     let cells = |pairs: &[(&str, CellValue)]| {
         pairs
@@ -263,7 +262,7 @@ fn a_link_held_only_by_the_model_is_written_as_its_part() {
             .collect()
     };
     book.external.push(ExternalBook {
-        path: Some("file:///C:/work/my%20prices.xls".into()),
+        path: Some("file:///C:/work/prices.xls".into()),
         sheets: vec![
             ExternalSheet {
                 name: "Price list".into(),
@@ -282,7 +281,6 @@ fn a_link_held_only_by_the_model_is_written_as_its_part() {
     assert_eq!(again.external, book.external);
     recalculate(&mut again, None, &Options::default());
     assert_eq!(cached(&again, 0, "A1"), Some(42.0));
-    assert_eq!(cached(&again, 0, "A3"), Some(21.0));
     match &again.sheet(0).unwrap().get(at("A2")).unwrap().value {
         CellValue::Formula { cached, .. } => {
             assert_eq!(cached.as_deref(), Some(&CellValue::text("a & b")));

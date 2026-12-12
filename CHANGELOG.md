@@ -37,10 +37,10 @@
 
 ### Fixed
 
-- A link to another workbook spelled by its file - `[prices.xlsx]Sheet1!A1`,
-  `'C:\work\[prices.xlsx]Sheet 1'!A1` - reads the link whose path ends in
-  that file. The bare form did not parse as a link (`#NAME?`) and the quoted
-  one gave `#REF!`.
+- A link to another workbook spelled by its file without quotes,
+  `[prices.xlsx]Sheet1!A1`, parses as a link and gives `#REF!` - what Excel
+  shows when the file it asks for is not given - instead of being read as a
+  table column (`#NAME?`).
 - xls: links to other workbooks are read - the `SUPBOOK` path and sheets
   and the values cached in `XCT`/`CRN` go into `Spreadsheet::external`, and
   formulas name the link as `[1]Sheet!A1` instead of `[file.xls]Sheet!A1`.
