@@ -13,11 +13,14 @@
 //!   method whose inner problems are solved by projected gradient descent
 //!   with Barzilai-Borwein steps and an Armijo line search, on central
 //!   differences. It finds a local optimum of a smooth model.
+//! - **Evolutionary**: a genetic search inside the variables' bounds, for
+//!   models that are not smooth. It finds a good point, never a proven best.
 //!
 //! A model can be kept in the workbook as the hidden names Excel's Solver
 //! add-in uses (`solver_opt`, `solver_adj`, `solver_lhs1`...), so a model set
 //! up in Excel can be solved here and the other way round.
 
+mod evolutionary;
 mod sensitivity;
 
 pub use sensitivity::{ConstraintSensitivity, Sensitivity, VariableSensitivity};
@@ -62,6 +65,11 @@ pub enum SolverMethod {
     /// For linear models: the exact optimum. A model found not to be linear
     /// is reported as [`SolverStatus::NotLinear`].
     SimplexLp,
+    /// For models that are not smooth (`IF`, `ABS`, lookups): a genetic
+    /// search, which needs both bounds on every variable cell and ends
+    /// [`SolverStatus::Feasible`] at best. Integer constraints are met by
+    /// rounding. The search is seeded the same every time, so it repeats.
+    Evolutionary,
 }
 
 /// How a constraint binds.
@@ -144,7 +152,9 @@ pub enum SolverStatus {
     /// "Solver found a solution. All constraints and optimality conditions
     /// are satisfied."
     Optimal,
-    /// A solution meeting the constraints, found before the trials ran out.
+    /// A solution meeting the constraints, found before the trials ran out,
+    /// or the best one [`SolverMethod::Evolutionary`] found: it proves
+    /// nothing optimal.
     Feasible,
     /// No point meets every constraint.
     Infeasible,
@@ -1123,6 +1133,9 @@ fn optimise(
                     }
                 }
             },
+            SolverMethod::Evolutionary => {
+                evolutionary::evolve(ev, x0, (lo, hi), &problem.integer, model.goal)
+            }
             SolverMethod::GrgNonlinear => {
                 if any_int {
                     let mut relax = |l: &[f64], h: &[f64]| {
@@ -1213,8 +1226,9 @@ fn restore(
 /// # Errors
 /// [`Error::SheetIndexOutOfRange`] for a missing sheet, and
 /// [`Error::Solver`] when the objective holds no formula, there are no
-/// variable cells or more than 200, a variable holds a formula, or an
-/// integer constraint is on a cell that is not a variable.
+/// variable cells or more than 200, a variable holds a formula, an integer
+/// constraint is on a cell that is not a variable, or Evolutionary is asked
+/// to search a variable without both bounds.
 pub fn solve(book: &mut Spreadsheet, sheet: usize, model: &SolverModel) -> Result<Solved> {
     let ws = book
         .sheet(sheet)
@@ -1256,6 +1270,15 @@ pub fn solve(book: &mut Spreadsheet, sheet: usize, model: &SolverModel) -> Resul
         })
         .collect::<Result<_>>()?;
     let problem = build_problem(model, &vars)?;
+    if model.method == SolverMethod::Evolutionary
+        && let Some(j) =
+            (0..vars.len()).find(|&j| !problem.lo[j].is_finite() || !problem.hi[j].is_finite())
+    {
+        return Err(Error::Solver(format!(
+            "Evolutionary needs an upper and a lower bound on every variable cell; {} has none",
+            vars[j]
+        )));
+    }
     let mut work = book.clone();
     crate::formula::eval::recalculate(&mut work, None, &crate::progress::Options::default());
     let deps = Dependencies::of(&work);
@@ -1437,6 +1460,7 @@ pub fn save_model(book: &mut Spreadsheet, sheet: usize, model: &SolverModel) {
         match model.method {
             SolverMethod::GrgNonlinear => "1",
             SolverMethod::SimplexLp => "2",
+            SolverMethod::Evolutionary => "3",
         }
         .into(),
     ));
@@ -1487,8 +1511,7 @@ fn code_of(v: f64) -> i64 {
 /// [`save_model`] wrote it; `None` when there is none, or when a part of it
 /// cannot be read here (a range on another sheet, a right side that is a
 /// formula rather than a number or a range): a model with a part left out
-/// is not the one that was saved. The Evolutionary
-/// method, which this crate does not run, reads as GRG Nonlinear.
+/// is not the one that was saved.
 #[must_use]
 pub fn saved_model(book: &Spreadsheet, sheet: usize) -> Option<SolverModel> {
     let name = |n: &str| {
@@ -1516,6 +1539,7 @@ pub fn saved_model(book: &Spreadsheet, sheet: usize) -> Option<SolverModel> {
     model.non_negative = code("solver_neg").is_none_or(|v| v == 1);
     model.method = match code("solver_eng").unwrap_or(1) {
         2 => SolverMethod::SimplexLp,
+        3 => SolverMethod::Evolutionary,
         _ => SolverMethod::GrgNonlinear,
     };
     #[allow(

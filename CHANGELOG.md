@@ -4,6 +4,10 @@
 
 ### Added
 
+- Solver: the Evolutionary method (`SolverMethod::Evolutionary`) for models
+  that are not smooth, a seeded genetic search inside the variables' bounds.
+  A model saved by Excel with it (`solver_eng` 3) now reads as Evolutionary
+  instead of GRG Nonlinear.
 - Solver: `Solved::sensitivity`, Excel's Sensitivity report as data for an
   optimum Simplex LP finds without integer constraints - reduced costs and
   objective coefficient ranges of the variable cells, shadow prices and
