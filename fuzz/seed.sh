@@ -21,3 +21,17 @@ done
 
 cp "$fixtures"/*.xls seeds/xls/
 grep -v '^#' "$fixtures/formulas.tsv" | cut -f1 | awk '{ printf "%s", $0 > ("seeds/formula/" NR ".txt") }'
+
+# Encrypted workbooks: the fixtures (read through PASSWORDS[2] and [0]) and,
+# when the corpus is there, the msoffcrypto samples (PASSWORDS[1], byte 9 + n
+# picks password 1 with name n). The standard ones are docx: the reader
+# decrypts them and then finds no workbook, which is all the target needs.
+{ printf '\022'; cat "$fixtures/encrypted.xlsx"; } > seeds/read_bytes/encrypted.xlsx
+for f in ../tests/corpus/foreign/msoffcrypto/*password.* ../tests/corpus/foreign/pass_protected.*; do
+    [ -e "$f" ] || continue
+    { printf '\011'; cat "$f"; } > "seeds/read_bytes/enc-$(basename "$f")"
+done
+for f in ../tests/corpus/foreign/msoffcrypto/*password*.xls; do
+    [ -e "$f" ] || continue
+    cp "$f" seeds/xls/
+done

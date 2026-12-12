@@ -1437,6 +1437,9 @@ fn a_histogram_keeps_its_bins() {
         book.sheet(0).unwrap().extended_charts[0].series[0].binning
     );
     assert_eq!(read.legend, Some(ExLegend::default()));
+    // Excel 2019 drops a drawing whose 2016 chart has no style parts.
+    assert!(part(&back, "xl/charts/style1.xml").starts_with(b"<cs:chartStyle"));
+    assert!(part(&back, "xl/charts/colors1.xml").starts_with(b"<cs:colorStyle"));
 
     // Changed, the bins are rewritten in place.
     let mut edited = back.clone();

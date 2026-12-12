@@ -130,6 +130,11 @@ pub struct PivotField {
     /// For a page filter, the one item it shows, as the item's text; `None`
     /// shows them all. An item the source no longer has also shows all.
     pub page_item: Option<String>,
+    /// The items unticked in its filter, as text, the way `page_item` names
+    /// one: records holding them are left out of the report, totals
+    /// included. On a page filter this is Excel's "Select Multiple Items".
+    /// A field off the report filters nothing.
+    pub hidden_items: Vec<String>,
     /// How its labels are laid out on the rows: Excel's Report Layout.
     pub form: PivotForm,
     /// Whether its subtotals stand under each group rather than on the
@@ -193,6 +198,10 @@ pub struct PivotStyleInfo {
 
 /// A pivot table on a sheet.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one field per attribute of the report; each is its own switch in Excel"
+)]
 pub struct PivotTable {
     /// The name Excel shows in the field list.
     pub name: String,
@@ -229,6 +238,11 @@ pub struct PivotTable {
     /// left out when no other field shares the column axis: Excel's "Show
     /// the Values row" unticked, `hideValuesRow` in `<extLst>`.
     pub hide_values_row: bool,
+    /// Whether the first column of row labels is headed by its field's name
+    /// rather than "Row Labels": the report's own `compact="0"`, apart from
+    /// each field's. Excel 2019 heads an outline or tabular report with
+    /// "Row Labels" while this is unset.
+    pub field_headers: bool,
     /// Where it was read from; `None` for a report made in code.
     pub origin: Option<PivotOrigin>,
 }
@@ -340,7 +354,8 @@ pub struct RangeGroup {
 }
 
 /// How a cache field's values are grouped for the report: Excel's date and
-/// number grouping, the parts the report asks for.
+/// number grouping, the parts the report asks for, or groups of chosen
+/// items.
 ///
 /// A grouped field keeps its own values; the report derives a level per
 /// date part from them, senior parts first, or folds numbers into spans of
@@ -359,6 +374,10 @@ pub struct Grouping {
     /// The field whose values the parts or spans are taken from; `None`
     /// groups this field's own values.
     pub parent: Option<u32>,
+    /// A grouping of chosen items, Excel's Group Selection: each value of
+    /// `parent`, as text, beside the group it falls in. A value not listed
+    /// stands in a group of its own. Without parts or a range.
+    pub discrete: Vec<(String, String)>,
 }
 
 /// One column of the source data, as the cache describes it.
@@ -375,9 +394,10 @@ pub struct CacheField {
     /// `+`, `-`, `*`, `/`, parentheses, numbers - over the other fields'
     /// values of the same row, named as the cache names them. A name with a
     /// space or a quote stands in apostrophes, `''` inside for the quote
-    /// itself. Excel allows worksheet functions here too; this crate does
-    /// not compute them, and refuses to lay out a report that shows such a
-    /// field.
+    /// itself. Worksheet functions and comparisons, as Excel allows them
+    /// (`IF(Sales>100, Sales*0.1, 0)`), are computed by the formula engine:
+    /// without the `formulas` feature a report that shows such a field is
+    /// refused.
     pub formula: Option<String>,
     /// How the field's values are grouped for the report, when they are.
     pub grouping: Option<Grouping>,

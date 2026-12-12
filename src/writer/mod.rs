@@ -16,6 +16,7 @@ mod properties;
 mod shape;
 pub mod xls;
 mod xls_formula;
+pub mod xlsb;
 pub mod xlsx;
 pub(crate) mod xmlesc;
 
@@ -23,6 +24,7 @@ pub use csv::{write_csv, write_csv_to};
 pub use html::{HtmlOptions, write_html, write_html_to};
 pub use ods::{write_ods, write_ods_to};
 pub use xls::{write_xls, write_xls_to};
+pub use xlsb::{write_xlsb, write_xlsb_to};
 pub use xlsx::{write_xlsx, write_xlsx_to};
 
 /// Whether the workbook iterates circular references (`iterate` of
@@ -49,4 +51,13 @@ pub(crate) fn iteration(book: &crate::model::Spreadsheet) -> Option<(u16, f64)> 
         .filter(|d| d.is_finite() && *d > 0.0)
         .unwrap_or(0.001);
     Some((count, delta))
+}
+
+/// Options for every part of a zip package we write. The timestamp is the
+/// zip epoch, 1980-01-01, as Excel writes it, not the clock: the same book
+/// then writes the same bytes, and the file does not tell when it was made.
+fn zip_options(method: zip::CompressionMethod) -> zip::write::SimpleFileOptions {
+    zip::write::SimpleFileOptions::default()
+        .compression_method(method)
+        .last_modified_time(zip::DateTime::default())
 }

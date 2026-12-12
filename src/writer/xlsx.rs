@@ -71,8 +71,7 @@ pub fn write_xlsx_to_with<W: Write + Seek>(
     let (prepared, mark) = super::metadata::prepare(prepared);
     let book: &Spreadsheet = &prepared;
     let mut zip = zip::ZipWriter::new(sink);
-    let opts = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
+    let opts = super::zip_options(zip::CompressionMethod::Deflated);
 
     let strings = collect_shared_strings(book);
 
@@ -691,7 +690,7 @@ pub(super) fn relative_target(base: &str, target: &str) -> String {
 /// reference only resolves against this part. Writing styles that point at a
 /// theme without shipping one produces a file Excel refuses to open, so the
 /// standard palette goes out with every workbook.
-const THEME: &str = concat!(
+pub(super) const THEME: &str = concat!(
     r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
     r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office Theme">"#,
     "<a:themeElements><a:clrScheme name=\"Office\">",

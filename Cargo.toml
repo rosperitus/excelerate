@@ -1,6 +1,6 @@
 [package]
 name = "excelerate"
-version = "0.19.0"
+version = "0.20.0"
 edition = "2024"
 rust-version = "1.92"
 description = "Read, write and recalculate Excel files in pure Rust: xlsx, xls, xlsb, ods, csv and html, with a 518-function formula engine. Builds for WebAssembly."
@@ -11,9 +11,11 @@ documentation = "https://docs.rs/excelerate"
 readme = "README.md"
 keywords = ["excel", "xlsx", "xls", "spreadsheet", "formula"]
 categories = ["parser-implementations", "encoding", "wasm"]
-# The npm packages are built from this crate but are not part of it, and the
-# oracle is a Go module used to check our answers against another engine.
-exclude = ["npm/", "npm-reader/", "tools/", ".github/", "build-npm.sh", "build-npm-reader.sh", "pack-npm.sh"]
+# What ships, by name: a file added to the repository stays out of the
+# package until it is listed here. Tests, examples, fixtures and the npm,
+# Python and oracle tooling are for this repository, not for users. docs/
+# stays because src/lib.rs pulls it into the doctests.
+include = ["/src/**/*", "/docs/**/*", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 
 [features]
 default = ["formulas", "write"]

@@ -6,7 +6,7 @@
 //! meet. That is also what makes it answer the same as Excel for a report
 //! Excel laid out, and answer `#REF!` for one that was never laid out.
 
-use crate::coordinate::{CellRef, Col, Row};
+use crate::coordinate::{CellRef, Col, Range, Row};
 use crate::error::CellError;
 use crate::formula::eval::{Engine, Origin, spanned};
 use crate::formula::parser::Expr;
@@ -59,11 +59,10 @@ pub fn getpivotdata(engine: &mut Engine<'_>, origin: Origin, args: &[Expr]) -> V
     let Some(sheet) = book.sheet(index) else {
         return Value::Error(CellError::Ref);
     };
-    let Some(table) = sheet
-        .pivot_tables
-        .iter()
-        .find(|t| t.location.is_some_and(|area| area.contains(at.start)))
-    else {
+    let Some(table) = sheet.pivot_tables.iter().find(|t| {
+        t.location
+            .is_some_and(|area| with_pages(t, area).contains(at.start))
+    }) else {
         return Value::Error(CellError::Ref);
     };
     // The names of the cache's fields, which is what the arguments name: the
@@ -400,4 +399,21 @@ fn filled_right(sheet: &Worksheet, row: Row, col: Col, first: Col) -> String {
         }
     }
     String::new()
+}
+
+/// A report's cells with its page filters above it, a row each and a blank
+/// row under them, two columns wide: a reference into them names the report.
+fn with_pages(table: &PivotTable, area: Range) -> Range {
+    let pages = u32::try_from(table.page_fields.len()).unwrap_or(u32::MAX);
+    if pages == 0 {
+        return area;
+    }
+    let top = area.start.row.index().saturating_sub(pages + 1);
+    let mut start = area.start;
+    start.row = Row::new(top).unwrap_or(start.row);
+    let mut end = area.end;
+    if end.col.index() == start.col.index() {
+        end.col = Col::new(start.col.index() + 1).unwrap_or(end.col);
+    }
+    Range::new(start, end)
 }

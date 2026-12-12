@@ -1,5 +1,97 @@
 # Changelog
 
+## 0.20.0
+
+### Added
+
+- A Python package in `python/` (its own Cargo workspace, PyO3 and
+  maturin, abi3 wheels from Python 3.9): `excelerate.open`/`load`,
+  `Workbook`, `Sheet`, `Cell`, `ws["B2"]` and `ws["A1:C9"]` in one call,
+  formulas as `"=..."`, dates as `datetime`, errors as `CellError` values,
+  `recalculate`, `save` by extension into xlsx, xlsb, xls, ods, csv and
+  html, `to_pandas`. Reading, writing and recalculating release the GIL.
+  Published to PyPI as `excelerate-rs` (`.github/workflows/python.yml`:
+  wheels for Linux x86_64 and aarch64, Windows x64, macOS Intel and Apple
+  silicon, plus the sdist, on the same `vX.Y.Z` tag as the crate).
+- An xlsb writer, `writer::write_xlsb` and `write_xlsb_to`: values, shared
+  strings with their runs, formulas as tokens with cached results (array
+  formulas included), defined names, the whole cell style, column widths,
+  row heights and outline, merges, the sheet view, the auto filter's custom
+  conditions, print options, margins and page setup, sheet visibility, the
+  active tab, the epoch, the theme and the document properties. Hyperlinks,
+  notes, tables, drawings, conditional formatting, validation, protection
+  and pivot tables are not written yet. The `convert` example writes
+  `.xlsb`.
+- The xlsb reader takes the sheet zoom and the row's own style.
+
+- `GROUPBY` and `PIVOTBY` follow Microsoft's description further: left
+  out, the total depth subtotals every level of fields (it used to stop at
+  the grand total), `PIVOTBY` subtotals rows and columns at depth 2 and
+  more (it read them as 1), `sort_order` takes a vector of field columns,
+  `field_relationship` 1 sorts whole keys without subtotals, `relative_to`
+  chooses the total a two-argument function such as `PERCENTOF` gets
+  second, several functions side by side (`HSTACK(SUM,AVERAGE)`) give a
+  column each under their names, and headers found in the data are shown
+  when there are several levels of fields. A column of functions
+  (`VSTACK`) is `#VALUE!`. `examples/probe_groupby.rs` writes the cases
+  for Excel to answer; none is checked against Excel yet.
+- `PivotTable::field_headers`, the report's own `compact="0"`, read and
+  written. Without it refresh heads the first column of row labels "Row
+  Labels" in every form, as Excel 2019 did on a probe; before, an outline
+  or tabular report got its field's name there. Reports built in code
+  that want the field's name set it.
+- Pivot refresh honours unticked items: `PivotField::hidden_items`, read
+  from `h="1"` and written back, leaves out the records holding them, on a
+  field of the report and on a page filter showing several items. A
+  grouping of chosen items (`Grouping::discrete`, `discretePr` in the file,
+  Excel's Group Selection) is read, laid out on an axis or as a value, and
+  written. All five reports of a foreign test workbook now lay out as Excel
+  did, and the tabular report of `tests/pivot.xlsx` matches in full where
+  it used to need its filter replaced.
+- Pivot refresh writes the page filters above the report, as Excel does: a
+  row per filter with the field's name and "(All)", "(Multiple Items)" or
+  the item (`PivotCaptions::all`, `multiple_items`), then a blank row. A
+  report at the top of the sheet moves down to make room; a filter taken
+  off the report takes its cells with it. `rowPageCount` and
+  `colPageCount` are written, and `GETPIVOTDATA` finds a report from a
+  cell of its filters.
+- Functions and comparisons in a calculated field's formula are computed
+  through the formula engine (`IF(Sales>100, Sales*0.1, 0)`), per record
+  and, in a total, over the sums. A report that shows such a field used to
+  be refused; it still is without the `formulas` feature.
+
+### Fixed
+
+- The xls writer wrote `$C$5:$C5` as the single cell `$C$5`: an area whose
+  corners meet but whose `$` signs differ is an area, and grows when the
+  formula is copied down. The same compiler now writes xlsb.
+- An xlsb theme tint is rounded both ways, so -0.25 written by xlsx reads
+  the same from xlsb; it lost its last digit and could overflow.
+
+- A new 2016 chart gets the style and colour parts Excel writes beside
+  it. Without them Excel 2019 removed the whole drawing, shapes included.
+- Implicit intersection reaches `INDEX` with computed positions and `LET`:
+  `=INDEX(A1:B9,0,Z1)` and `=LET(r,A1:A9,r+1)` in row 5 read row 5, as in
+  Excel, where they used to read the first row. A `LET` name bound to a
+  range is a reference, so `r:B9` and `OFFSET(r,1,0)` work on it.
+- `move_range` to another sheet rewrites the formulas elsewhere in the
+  workbook that read the moved cells: `=A1` on the old sheet becomes
+  `=Other!B2`, and `Data!A1` on a third sheet follows too. They used to keep
+  pointing at the emptied cells. A moved formula qualifies a range once
+  (`Data!A1:A3`, not `Data!A1:Data!A3`), and a qualified range read from
+  another sheet moves as one: the second half of `Data!A1:A3` lost its
+  qualifier and stayed put when Data's cells moved within Data.
+
+### Changed
+
+- Every part of a zip package we write (xlsx, xlsb, ods) carries the zip
+  epoch, 1980-01-01, as its time, as Excel writes it, instead of the clock:
+  the same book writes the same bytes, and the file no longer records when
+  it was written.
+- The crate package lists what it ships (`include`): the source, the docs,
+  the readme, the license and the changelog. Tests, examples and fixtures
+  are no longer in it.
+
 ## 0.19.0
 
 ### Added

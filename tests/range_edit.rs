@@ -155,8 +155,60 @@ fn a_move_to_another_sheet_names_the_sheet_the_formula_came_from() {
 
     assert_eq!(
         text(&wb, 1, "A1"),
-        "=SUM(Data!A1:Data!A3)",
-        "what it read without naming a sheet is now named"
+        "=SUM(Data!A1:A3)",
+        "what it read without naming a sheet is now named, once for the range"
+    );
+}
+
+#[test]
+fn references_follow_a_block_moved_to_another_sheet() {
+    let mut wb = book();
+    wb.add_sheet(Worksheet::new("Other Sheet").unwrap())
+        .unwrap();
+    wb.add_sheet(Worksheet::new("Third").unwrap()).unwrap();
+    let formula = |text: &str| CellValue::Formula {
+        formula: text.to_owned(),
+        cached: None,
+    };
+    let data = wb.sheet_mut(0).unwrap();
+    data.set(at("C1"), formula("A1*2+A9"));
+    data.set(at("C2"), formula("SUM(A1:A10)"));
+    data.set(at("A4"), formula("A3+1"));
+    let third = wb.sheet_mut(2).unwrap();
+    third.set(at("A1"), formula("Data!A2+A2+data!A1:A3"));
+    third.set(at("A2"), formula("'Data'!$A$3"));
+    move_range(&mut wb, 0, area("A1:A4"), 1, at("B2")).unwrap();
+
+    assert_eq!(text(&wb, 1, "B2"), "1", "the values moved");
+    assert_eq!(
+        text(&wb, 0, "C1"),
+        "='Other Sheet'!B2*2+A9",
+        "a formula left behind names the sheet the cell went to"
+    );
+    assert_eq!(
+        text(&wb, 0, "B1"),
+        "=SUM('Other Sheet'!B2:B4)",
+        "a range wholly inside goes whole"
+    );
+    assert_eq!(
+        text(&wb, 0, "C2"),
+        "=SUM(A1:A10)",
+        "a range partly inside cannot span two sheets and stays"
+    );
+    assert_eq!(
+        text(&wb, 1, "B5"),
+        "=B4+1",
+        "a moved formula reads the moved cell on its new sheet"
+    );
+    assert_eq!(
+        text(&wb, 2, "A1"),
+        "='Other Sheet'!B3+A2+'Other Sheet'!B2:B4",
+        "a qualifier naming the old sheet is replaced, case aside"
+    );
+    assert_eq!(
+        text(&wb, 2, "A2"),
+        "='Other Sheet'!$B$4",
+        "with its dollars"
     );
 }
 

@@ -41,7 +41,7 @@ formulas it reproduces the values Excel stored for all but 9.
 
 ```toml
 [dependencies]
-excelerate = "0.19"
+excelerate = "0.20"
 ```
 
 ```rust,no_run
@@ -547,6 +547,29 @@ writeFileSync("sales-sorted.xlsx", book.toXlsx());
 The whole JS API is in [docs/wasm.md](docs/wasm.md) and the package's
 [README](npm/README.md).
 
+## From Python
+
+`python/` builds a Python package over the same library with PyO3 and
+maturin. On PyPI it is `excelerate-rs` (the name `excelerate` there belongs
+to another project); the module is `excelerate`.
+
+```text
+pip install excelerate-rs
+```
+
+```text
+import excelerate
+
+wb = excelerate.open("report.xlsx")
+ws = wb["Sales"]
+ws["C2"] = "=B2*2"
+wb.recalculate()
+frame = ws.to_pandas()
+wb.save("report.xlsb")
+```
+
+See its [README](python/README.md) for values, dates and building.
+
 ## Formats
 
 | Format | Read | Write |
@@ -554,7 +577,7 @@ The whole JS API is in [docs/wasm.md](docs/wasm.md) and the package's
 | xlsx (OOXML) | ✅ | ✅ |
 | xls (BIFF8) | ✅ | ✅ |
 | xls (BIFF5, Excel 5 and 95) | ✅ | — |
-| xlsb (BIFF12) | ✅ | — |
+| xlsb (BIFF12) | ✅ | ✅ |
 | ods (OpenDocument) | ✅ | ✅ |
 | CSV | ✅ | ✅ |
 | HTML | ✅ | ✅ |

@@ -36,13 +36,22 @@
 //! its own, with its subtotal on it unless `subtotals_below`; a compact
 //! field hands its label column on to the next field.
 //!
+//! A **grouping of chosen items** ([`Grouping::discrete`](crate::model::pivot::Grouping::discrete)) gives its field a
+//! column of the groups' labels, an item in no group standing as itself; it
+//! goes on an axis or into the values like any field. Items **unticked** in
+//! a field's filter ([`PivotField::hidden_items`]) leave their records out,
+//! totals included, as a page filter's one item does. The **page filters**
+//! stand above the report, a row each and a blank row under them, and a
+//! report too near the top moves down to make room. A calculated field's
+//! **functions** go to the formula engine (feature `formulas`).
+//!
 //! ponytail: a calculated field summarised by anything but a sum is
-//! computed row by row; `show_all`, hidden items,
-//! number formats on the values, sorting by value, grouping over seconds,
-//! minutes or hours and a day grouping with a step above one day are not
-//! laid out; a grouping over a discrete list of items (`discretePr`) reads
-//! as no grouping. Excel lays the report out again on open anyway, as the
-//! writer marks the cache `refreshOnLoad`.
+//! computed row by row; `show_all`, number formats on the values, sorting by value, grouping over
+//! seconds, minutes or hours and a day grouping with a step above one day
+//! are not laid out; items unticked in a grouped field's own items are
+//! lost on write, as the writer lists its items from shared ones. Excel
+//! lays the report out again on open anyway, as the writer marks the cache
+//! `refreshOnLoad`.
 
 use crate::coordinate::{CellRef, Col, Range, Row};
 use crate::error::{CellError, Error, Result};
@@ -118,6 +127,10 @@ pub struct PivotCaptions {
     pub other: String,
     /// A month item's label, January first: "Jan", "Feb", ...
     pub month_names: Vec<String>,
+    /// What a page filter showing every item shows: "(All)".
+    pub all: String,
+    /// What a page filter showing several items shows: "(Multiple Items)".
+    pub multiple_items: String,
 }
 
 /// The English month labels, for a caller that passed fewer than twelve.
@@ -153,6 +166,8 @@ impl Default for PivotCaptions {
             quarter: "Qtr{}".into(),
             other: "(other)".into(),
             month_names: MONTH_NAMES.iter().map(|m| (*m).into()).collect(),
+            all: "(All)".into(),
+            multiple_items: "(Multiple Items)".into(),
         }
     }
 }
@@ -244,10 +259,9 @@ fn columns_to_read(
         let Some(text) = field.formula.as_deref() else {
             continue;
         };
-        // ponytail: functions in a calculated field (`IF`, `SUM`) are not
-        // computed; a report that does not show the field does not need
-        // them, so only one that does is refused. A field that only feeds
-        // a shown one comes out blank; compute functions when files need it.
+        // A formula that does not parse (or has functions, without the
+        // formula engine) is refused by a report that shows its field; a
+        // field that only feeds a shown one comes out blank.
         let Some(terms) = Terms::parse(text) else {
             if used.contains(&i) {
                 return Err(bad(formula_error(field)));
@@ -385,6 +399,7 @@ pub fn refresh_pivot(
     let mut data = records(src, source, width, &read)?;
     let height = data.iter().map(Vec::len).max().unwrap_or(0);
     calculated_columns(&mut data, &cache_fields, height);
+    discrete_columns(&mut data, &cache_fields, epoch);
 
     // The axes as the report lays them out: a grouped field contributes one
     // level per part, senior first, or one span level; the columns they
@@ -392,22 +407,20 @@ pub fn refresh_pivot(
     let plans = Plans::build(&def, &cache_fields, &names, captions, epoch, &mut data);
 
     // The page filters, and the cache's items for every field on an axis.
-    let mut shared: Vec<Vec<String>> = vec![Vec::new(); count];
-    for &f in &on_axis {
-        if f < count {
-            shared[f] = items_of(&data[f]);
-        }
-    }
-    let kept = page_filter(&mut def, &plans, &data, height);
+    let shared = shared_items(&on_axis, &cache_fields, &data, count);
+    let kept = filter(&mut def, &plans, &data, height, epoch);
 
     let layout = Layout::new(&def, &plans, &data, &kept);
     let rows = layout.header_rows + layout.rows.len();
     let cols = layout.label_cols + layout.cols.len();
-    let start = old.start;
-    let end = offset(start, rows - 1, cols - 1)
+    // The page filters stand above the report, a row each and a blank row
+    // under them; a report too near the top moves down to make room.
+    let pages = page_cells(&def, &plans, &data, &names, &cache_fields, captions);
+    let (page_start, area) = place(old, pages.len(), rows, cols)
         .ok_or_else(|| bad(format!("pivot table {:?} would leave the sheet", def.name)))?;
-    let area = Range::new(start, end);
-    if source_sheet == sheet && area.intersects(&source) {
+    let start = area.start;
+    let whole = Range::new(page_start, area.end);
+    if source_sheet == sheet && whole.intersects(&source) {
         return Err(bad(format!(
             "pivot table {:?} would overlap its source {source}",
             def.name
@@ -420,22 +433,8 @@ pub fn refresh_pivot(
     def.first_data_col = u32::try_from(layout.label_cols).unwrap_or(u32::MAX);
     let cache = &mut book.pivot_caches[cache_at];
     let old_fields = std::mem::take(&mut cache.fields);
-    let mut fields: Vec<CacheField> = names
-        .into_iter()
-        .zip(shared)
-        .enumerate()
-        .map(|(i, (name, shared_items))| CacheField {
-            name,
-            number_format: old_fields.get(i).and_then(|f| f.number_format),
-            shared_items,
-            formula: old_fields.get(i).and_then(|f| f.formula.clone()),
-            grouping: old_fields.get(i).and_then(|f| f.grouping.clone()),
-        })
-        .collect();
-    // The fields past the source's columns - calculated fields, and the
-    // level fields a foreign file adds per level of a grouping - keep their
-    // places, and so do the indexes that point at them.
-    fields.extend(old_fields.into_iter().skip(count));
+    let fields = cache_fields_after(old_fields, names, shared, &data, epoch);
+    let field_names: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
     cache.fields = fields;
 
     let ws = book
@@ -448,8 +447,16 @@ pub fn refresh_pivot(
             }
         }
     }
-    for (row, col, value) in cells {
-        if let Some(at) = offset(start, row, col) {
+    clear_old_pages(ws, old, &field_names);
+    let pages = pages
+        .into_iter()
+        .enumerate()
+        .flat_map(|(i, (label, shown))| {
+            [(i, 0, label), (i, 1, shown)].map(|(r, c, v)| (offset(page_start, r, c), v))
+        });
+    let report = cells.into_iter().map(|(r, c, v)| (offset(start, r, c), v));
+    for (at, value) in pages.chain(report) {
+        if let Some(at) = at {
             ws.set(at, value);
         }
     }
@@ -461,6 +468,8 @@ pub fn refresh_pivot(
 /// One level a field on an axis contributes: the column its labels come
 /// from and the header over them.
 struct Slot {
+    /// The field it lays out; `usize::MAX` for the values field.
+    field: usize,
     /// The place of the column in the data.
     column: usize,
     /// The header the labels sit under.
@@ -538,7 +547,8 @@ impl Plans {
 }
 
 /// Expands one axis's fields into their entries: a field with a grouping
-/// becomes one entry per level, any other field stands for its own column,
+/// becomes one entry per level, any other field stands for its own column
+/// (a grouping of chosen items included: its column is made beforehand),
 /// and the values field's `-2` rides along as it is. The derived columns
 /// the levels need grow onto `data`.
 fn expand_axis(
@@ -558,6 +568,7 @@ fn expand_axis(
             // The values field: its header is the word for it, and the
             // axis's entries know `-2` on their own.
             slots.push(Slot {
+                field: usize::MAX,
                 column: usize::MAX,
                 header: captions.values.clone(),
                 // Its axis's form, or the rows' when it stands alone.
@@ -587,16 +598,19 @@ fn expand_axis(
                 .cloned()
                 .unwrap_or_else(|| captions.values.clone())
         };
+        let slot = |column, header| Slot {
+            field: f,
+            column,
+            header,
+            form,
+            below,
+        };
         let Some(grouping) = cache_fields
             .get(f)
             .and_then(|field| field.grouping.as_ref())
+            .filter(|g| g.discrete.is_empty())
         else {
-            slots.push(Slot {
-                column: f,
-                header: own_header(),
-                form,
-                below,
-            });
+            slots.push(slot(f, own_header()));
             entries.push(x);
             subtotals.push(subtotal);
             continue;
@@ -616,12 +630,7 @@ fn expand_axis(
         if let Some(range) = &grouping.range {
             let column = data.len();
             data.push(span_column(&values, range, &captions.other));
-            slots.push(Slot {
-                column,
-                header: own_header(),
-                form,
-                below,
-            });
+            slots.push(slot(column, own_header()));
             entries.push(level_index(column));
             subtotals.push(subtotal);
         }
@@ -645,12 +654,7 @@ fn expand_axis(
             } else {
                 own_header()
             };
-            slots.push(Slot {
-                column,
-                header,
-                form,
-                below,
-            });
+            slots.push(slot(column, header));
             entries.push(level_index(column));
             subtotals.push(subtotal);
         }
@@ -664,15 +668,20 @@ fn level_index(column: usize) -> i32 {
     i32::try_from(column).unwrap_or(i32::MAX)
 }
 
-/// The records the page filters let through. A filter whose item the source
-/// no longer has shows everything again, as in Excel. A grouped field's
-/// filter matches its senior-most level.
-fn page_filter(
+/// The records the filters let through: a page filter's one item, and the
+/// items unticked in any field on the report. A page filter whose item the
+/// source no longer has shows everything again, as in Excel. A grouped
+/// field filters on its finest level, and its page filter on its
+/// senior-most. What is kept is spelled again as the layout spells the
+/// items, so the cache's shared items, written from the same, find them.
+fn filter(
     def: &mut PivotTable,
     plans: &Plans,
     data: &[Vec<Item>],
     height: usize,
+    epoch: Epoch,
 ) -> Vec<usize> {
+    let item = |column: usize, r: usize| data.get(column).and_then(|c| c.get(r));
     let mut kept: Vec<usize> = (0..height).collect();
     for (i, &p) in def.page_fields.iter().enumerate() {
         let Ok(p) = usize::try_from(p) else {
@@ -682,21 +691,267 @@ fn page_filter(
             continue;
         };
         let field = &mut def.fields[p];
-        if let Some(wanted) = &field.page_item {
-            let shown = |r: usize| {
-                data.get(column)
-                    .and_then(|c| c.get(r))
-                    .map_or(String::new(), |i| i.text().to_lowercase())
-            };
-            let wanted = wanted.to_lowercase();
-            if (0..height).any(|r| shown(r) == wanted) {
-                kept.retain(|&r| shown(r) == wanted);
-            } else {
-                field.page_item = None;
+        if let Some(wanted) = field.page_item.take() {
+            let shown = |r: usize| item(column, r).is_some_and(|it| same_item(it, &wanted, epoch));
+            if let Some(first) = (0..height).find(|&r| shown(r)) {
+                field.page_item = item(column, first).map(Item::text);
+                kept.retain(|&r| shown(r));
             }
         }
     }
+    // Each field's finest level: the last slot it has on an axis.
+    let mut columns: Vec<(usize, usize)> = Vec::new();
+    for slot in plans.rows.iter().chain(&plans.cols) {
+        match columns.iter_mut().find(|(f, _)| *f == slot.field) {
+            Some(entry) => entry.1 = slot.column,
+            None => columns.push((slot.field, slot.column)),
+        }
+    }
+    for (&p, &column) in def.page_fields.iter().zip(&plans.pages) {
+        if let Ok(p) = usize::try_from(p) {
+            columns.push((p, column));
+        }
+    }
+    for (f, column) in columns {
+        let Some(field) = def.fields.get_mut(f) else {
+            continue;
+        };
+        if field.hidden_items.is_empty() {
+            continue;
+        }
+        let hidden = |r: usize| {
+            item(column, r)
+                .is_some_and(|it| field.hidden_items.iter().any(|h| same_item(it, h, epoch)))
+        };
+        kept.retain(|&r| !hidden(r));
+        // The hidden items the source still has, spelled as its items.
+        let mut spelled: Vec<String> = (0..height)
+            .filter(|&r| hidden(r))
+            .filter_map(|r| item(column, r).map(Item::text))
+            .collect();
+        spelled.sort();
+        spelled.dedup();
+        field.hidden_items = spelled;
+    }
     kept
+}
+
+/// The cache's fields after a refresh: the source's headings, each with the
+/// items the report found and what the field had before (format, formula,
+/// grouping). The fields past the source's columns - calculated fields, and
+/// the level fields a foreign file adds per level of a grouping - keep their
+/// places, and so do the indexes that point at them.
+fn cache_fields_after(
+    old: Vec<CacheField>,
+    names: Vec<String>,
+    shared: Vec<Vec<String>>,
+    data: &[Vec<Item>],
+    epoch: Epoch,
+) -> Vec<CacheField> {
+    let count = names.len();
+    let mut fields: Vec<CacheField> = names
+        .into_iter()
+        .zip(shared)
+        .enumerate()
+        .map(|(i, (name, shared_items))| CacheField {
+            name,
+            number_format: old.get(i).and_then(|f| f.number_format),
+            shared_items,
+            formula: old.get(i).and_then(|f| f.formula.clone()),
+            grouping: old.get(i).and_then(|f| f.grouping.clone()),
+        })
+        .collect();
+    fields.extend(old.into_iter().skip(count));
+    respell_discrete(&mut fields, data, epoch);
+    fields
+}
+
+/// Where a report of `rows` by `cols` cells goes, with `pages` page
+/// filters: the filters' first cell and the report's area. The filters
+/// stand above the report, a row each and a blank row under them; a report
+/// too near the top moves down to make room. `None` past the sheet's edge.
+fn place(old: Range, pages: usize, rows: usize, cols: usize) -> Option<(CellRef, Range)> {
+    let above = if pages == 0 { 0 } else { pages + 1 };
+    let top = old
+        .start
+        .row
+        .index()
+        .saturating_sub(u32::try_from(above).unwrap_or(u32::MAX));
+    let page_start = CellRef::new(old.start.col, Row::new(top)?);
+    let start = offset(page_start, above, 0)?;
+    let end = offset(start, rows - 1, cols - 1)?;
+    Some((page_start, Range::new(start, end)))
+}
+
+/// The page filters' cells, a pair per filter: the field's name, and the
+/// item it shows, or "(All)", or "(Multiple Items)" when it hides some.
+///
+/// ponytail: a filter left with one item ticked shows "(Multiple Items)",
+/// where Excel names the item; counting what is left is a pass over the
+/// records per filter.
+fn page_cells(
+    def: &PivotTable,
+    plans: &Plans,
+    data: &[Vec<Item>],
+    names: &[String],
+    cache_fields: &[CacheField],
+    captions: &PivotCaptions,
+) -> Vec<(CellValue, CellValue)> {
+    def.page_fields
+        .iter()
+        .zip(&plans.pages)
+        .filter_map(|(&p, &column)| {
+            let p = usize::try_from(p).ok()?;
+            let name = names
+                .get(p)
+                .or_else(|| cache_fields.get(p).map(|f| &f.name))?;
+            let field = def.fields.get(p);
+            let shown = match field.and_then(|f| f.page_item.as_deref()) {
+                Some(wanted) => data
+                    .get(column)
+                    .and_then(|c| c.iter().find(|it| it.text() == wanted))
+                    .map_or_else(|| CellValue::text(wanted), |it| it.cell(captions)),
+                None if field.is_some_and(|f| !f.hidden_items.is_empty()) => {
+                    CellValue::text(captions.multiple_items.as_str())
+                }
+                None => CellValue::text(captions.all.as_str()),
+            };
+            Some((CellValue::text(name.as_str()), shown))
+        })
+        .collect()
+}
+
+/// Clears the page filters a report laid out last time: the rows above it,
+/// past a blank one, whose first cell names a field of the cache.
+///
+/// ponytail: found by the field names, as the model keeps no count of them;
+/// a cell above the report that happens to hold a field's name goes too.
+fn clear_old_pages(ws: &mut Worksheet, old: Range, names: &[String]) {
+    let col = old.start.col;
+    let mut row = old.start.row.index().checked_sub(2);
+    while let Some(r) = row.and_then(Row::new) {
+        let at = CellRef::new(col, r);
+        let names_a_field = ws
+            .get(at)
+            .and_then(|c| c.value.plain_text())
+            .is_some_and(|t| names.iter().any(|n| n.eq_ignore_ascii_case(&t)));
+        if !names_a_field {
+            break;
+        }
+        ws.remove(at);
+        if let Some(next) = col.index().checked_add(1).and_then(Col::new) {
+            ws.remove(CellRef::new(next, r));
+        }
+        row = r.index().checked_sub(1);
+    }
+}
+
+/// Whether an item is the one a cache's text names: the same text without
+/// regard to case, or the same number, a date included, which the cache
+/// spells `2024-01-31T00:00:00` where the source holds its serial number.
+fn same_item(item: &Item, text: &str, epoch: Epoch) -> bool {
+    match item {
+        Item::Number(n) => text.parse::<f64>().ok().or_else(|| iso_serial(text, epoch)) == Some(*n),
+        _ => item.text().to_lowercase() == text.to_lowercase(),
+    }
+}
+
+/// The serial number of a date as a cache spells it, `2024-01-31T00:00:00`.
+fn iso_serial(text: &str, epoch: Epoch) -> Option<f64> {
+    let (day, time) = text.split_once('T')?;
+    let mut ymd = day.splitn(3, '-');
+    let mut hms = time.splitn(3, ':');
+    let dt = date::DateTime {
+        year: ymd.next()?.parse().ok()?,
+        month: ymd.next()?.parse().ok()?,
+        day: ymd.next()?.parse().ok()?,
+        hour: hms.next()?.parse().ok()?,
+        minute: hms.next()?.parse().ok()?,
+        second: hms.next()?.parse().ok()?,
+    };
+    date::to_serial(dt, epoch).ok()
+}
+
+/// The values a grouping of chosen items lists, spelled as the source's
+/// items are, which is how the cache's shared items are written: a date the
+/// file spelled `2024-01-31T00:00:00` becomes its serial number. A value the
+/// source no longer has keeps its spelling.
+fn respell_discrete(fields: &mut [CacheField], data: &[Vec<Item>], epoch: Epoch) {
+    for field in fields {
+        let Some(grouping) = field.grouping.as_mut() else {
+            continue;
+        };
+        let Some(values) = grouping
+            .parent
+            .and_then(|p| usize::try_from(p).ok())
+            .and_then(|p| data.get(p))
+        else {
+            continue;
+        };
+        for (value, _) in &mut grouping.discrete {
+            if let Some(item) = values.iter().find(|item| same_item(item, value, epoch)) {
+                *value = item.text();
+            }
+        }
+    }
+}
+
+/// The columns of the groupings of chosen items: each value of the parent
+/// field in the label of its group, or as itself where it is in none.
+fn discrete_columns(data: &mut [Vec<Item>], fields: &[CacheField], epoch: Epoch) {
+    for (f, field) in fields.iter().enumerate() {
+        let Some(grouping) = field.grouping.as_ref().filter(|g| !g.discrete.is_empty()) else {
+            continue;
+        };
+        let Some(parent) = grouping.parent.and_then(|p| usize::try_from(p).ok()) else {
+            continue;
+        };
+        let Some(values) = data.get(parent) else {
+            continue;
+        };
+        let column = values
+            .iter()
+            .map(|item| {
+                grouping
+                    .discrete
+                    .iter()
+                    .find(|(value, _)| same_item(item, value, epoch))
+                    // A group of one keeps its item, a number among numbers.
+                    .filter(|(value, label)| value != label)
+                    .map_or_else(|| item.clone(), |(_, label)| Item::Text(label.clone()))
+            })
+            .collect();
+        if let Some(slot) = data.get_mut(f) {
+            *slot = column;
+        }
+    }
+}
+
+/// The cache's shared items for every field on an axis, and for the base of
+/// each grouping of chosen items: it lists the base's items by place, so the
+/// base keeps them even off the report.
+fn shared_items(
+    on_axis: &[usize],
+    fields: &[CacheField],
+    data: &[Vec<Item>],
+    count: usize,
+) -> Vec<Vec<String>> {
+    let mut shared = vec![Vec::new(); count];
+    let bases = fields
+        .iter()
+        .filter_map(|f| {
+            f.grouping
+                .as_ref()
+                .filter(|g| !g.discrete.is_empty())?
+                .parent
+        })
+        .filter_map(|p| usize::try_from(p).ok());
+    for f in on_axis.iter().copied().chain(bases) {
+        if let (Some(slot), Some(column)) = (shared.get_mut(f), data.get(f)) {
+            *slot = items_of(column);
+        }
+    }
+    shared
 }
 
 /// A field's distinct items in order, as text, blanks left out.
@@ -776,7 +1031,20 @@ fn check_grouping(fields: &[CacheField], count: usize) -> Result<()> {
                 )));
             }
         }
-        if grouping.parts.is_empty() && grouping.range.is_none() {
+        let discrete = !grouping.discrete.is_empty();
+        if discrete && (!grouping.parts.is_empty() || grouping.range.is_some()) {
+            return Err(bad(format!(
+                "cache field {:?} groups chosen items and dates or numbers at once",
+                field.name
+            )));
+        }
+        if discrete && grouping.parent.is_none() {
+            return Err(bad(format!(
+                "cache field {:?} groups chosen items of no field",
+                field.name
+            )));
+        }
+        if grouping.parts.is_empty() && grouping.range.is_none() && !discrete {
             return Err(bad(format!("cache field {:?} groups nothing", field.name)));
         }
         match grouping.parent {
@@ -1359,11 +1627,19 @@ fn general_number(n: f64) -> String {
 }
 
 /// One calculated field's formula, as a tree of arithmetic: numbers, field
-/// names, `+`, `-`, `*`, `/`, parentheses and a unary minus, which is what
-/// the file's `formula` attribute allows. Functions Excel has are not part
-/// of it; a `Name(` that looks like one does not parse.
+/// names, `+`, `-`, `*`, `/`, parentheses and a unary minus. Anything else
+/// the file's `formula` attribute allows, functions and comparisons, goes to
+/// the formula engine, without which (feature `formulas` off) such a
+/// formula does not parse.
 #[derive(Debug, Clone)]
 enum Terms {
+    /// A formula past the arithmetic, as written, before its names are bound.
+    #[cfg(feature = "formulas")]
+    Text(String),
+    /// The same with its names bound: the engine's tree, each field in it a
+    /// name [`field_name`] spells, and the columns it reads.
+    #[cfg(feature = "formulas")]
+    Formula(Box<crate::formula::parser::Expr>, Vec<usize>),
     Number(f64),
     /// A field, named as the cache names it, apostrophes around a name with
     /// a space or a quote of its own.
@@ -1383,9 +1659,19 @@ impl Terms {
     fn parse(text: &str) -> Option<Self> {
         let bytes = text.as_bytes();
         let mut at = 0;
-        let terms = Self::sum(bytes, &mut at)?;
-        skip_spaces(bytes, &mut at);
-        (at == bytes.len()).then_some(terms)
+        let terms = Self::sum(bytes, &mut at).filter(|_| {
+            skip_spaces(bytes, &mut at);
+            at == bytes.len()
+        });
+        #[cfg(feature = "formulas")]
+        let terms = terms.or_else(|| {
+            // Every name as some field, to see that the rest parses.
+            let probe = with_fields(text, &|_| Some(0))?;
+            crate::formula::parser::parse(&probe)
+                .ok()
+                .map(|_| Self::Text(text.to_owned()))
+        });
+        terms
     }
 
     fn sum(bytes: &[u8], at: &mut usize) -> Option<Self> {
@@ -1483,6 +1769,13 @@ impl Terms {
     fn names(&self) -> Vec<&str> {
         match self {
             Self::Name(name) => vec![name.as_str()],
+            #[cfg(feature = "formulas")]
+            Self::Text(text) => field_tokens(text)
+                .into_iter()
+                .map(|(_, _, name)| name)
+                .collect(),
+            #[cfg(feature = "formulas")]
+            Self::Formula(..) => Vec::new(),
             Self::Number(_) | Self::Field(_) => Vec::new(),
             Self::Sum(a, b)
             | Self::Difference(a, b)
@@ -1501,6 +1794,20 @@ impl Terms {
     fn bind(&self, columns: &dyn Fn(&str) -> Option<usize>) -> Option<Self> {
         match self {
             Self::Name(name) => Some(Self::Field(columns(name)?)),
+            #[cfg(feature = "formulas")]
+            Self::Text(text) => {
+                let bound = with_fields(text, columns)?;
+                let expr = crate::formula::parser::parse(&bound).ok()?;
+                let mut read: Vec<usize> = field_tokens(text)
+                    .into_iter()
+                    .filter_map(|(_, _, name)| columns(&name.replace("''", "'")))
+                    .collect();
+                read.sort_unstable();
+                read.dedup();
+                Some(Self::Formula(Box::new(expr), read))
+            }
+            #[cfg(feature = "formulas")]
+            Self::Formula(..) => Some(self.clone()),
             Self::Number(_) | Self::Field(_) => Some(self.clone()),
             Self::Sum(a, b) => Some(Self::Sum(
                 Box::new(a.bind(columns)?),
@@ -1526,6 +1833,10 @@ impl Terms {
     fn named(&self) -> Vec<usize> {
         match self {
             Self::Field(f) => vec![*f],
+            #[cfg(feature = "formulas")]
+            Self::Formula(_, read) => read.clone(),
+            #[cfg(feature = "formulas")]
+            Self::Text(_) => Vec::new(),
             Self::Number(_) | Self::Name(_) => Vec::new(),
             Self::Sum(a, b)
             | Self::Difference(a, b)
@@ -1546,6 +1857,10 @@ impl Terms {
         let value = match self {
             Self::Number(n) => Some(*n),
             Self::Field(f) => values(*f),
+            #[cfg(feature = "formulas")]
+            Self::Formula(expr, read) => eval_formula(expr, read, values),
+            #[cfg(feature = "formulas")]
+            Self::Text(_) => None,
             Self::Name(_) => None,
             Self::Negated(a) => Some(-a.eval(values)?),
             Self::Sum(a, b) => Some(a.eval(values)? + b.eval(values)?),
@@ -1561,6 +1876,121 @@ impl Terms {
             }
         };
         value.filter(|v| v.is_finite())
+    }
+}
+
+/// How a field stands in a formula handed to the engine: a name no field of
+/// the cache and no function has.
+#[cfg(feature = "formulas")]
+fn field_name(column: usize) -> String {
+    format!("_xlpf_{column}")
+}
+
+/// The fields a formula names, with where each is written: a name in
+/// apostrophes, or a bare one not followed by `(`, which is a function.
+/// Text in quotes is skipped.
+#[cfg(feature = "formulas")]
+fn field_tokens(text: &str) -> Vec<(usize, usize, &str)> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(&b) = bytes.get(at) {
+        let start = at;
+        match b {
+            b'"' => {
+                at += 1;
+                while let Some(&c) = bytes.get(at) {
+                    at += 1;
+                    if c == b'"' && bytes.get(at) != Some(&b'"') {
+                        break;
+                    }
+                    if c == b'"' {
+                        at += 1;
+                    }
+                }
+            }
+            b'\'' => {
+                if quoted_name(bytes, &mut at).is_none() {
+                    break;
+                }
+                if let Some(name) = text.get(start + 1..at - 1) {
+                    out.push((start, at, name));
+                }
+            }
+            b if b.is_ascii_alphabetic() || b == b'_' || b >= 0x80 => {
+                while bytes.get(at).is_some_and(|&c| {
+                    c.is_ascii_alphanumeric() || c == b'_' || c == b'.' || c >= 0x80
+                }) {
+                    at += 1;
+                }
+                let mut next = at;
+                skip_spaces(bytes, &mut next);
+                if bytes.get(next) != Some(&b'(')
+                    && let Some(name) = text.get(start..at)
+                {
+                    out.push((start, at, name));
+                }
+            }
+            b if b.is_ascii_digit() || b == b'.' => {
+                while bytes
+                    .get(at)
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'.')
+                {
+                    at += 1;
+                }
+            }
+            _ => at += 1,
+        }
+    }
+    out
+}
+
+/// The formula with each field it names spelled as [`field_name`] of the
+/// column `columns` gives. A bare name that is no field stays (`TRUE`);
+/// one in apostrophes is `None`. A quoted name keeps its doubled
+/// apostrophes here, as the cache's names do not have them.
+#[cfg(feature = "formulas")]
+fn with_fields(text: &str, columns: &dyn Fn(&str) -> Option<usize>) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for (start, end, name) in field_tokens(text) {
+        let quoted = text.as_bytes().get(start) == Some(&b'\'');
+        let name = name.replace("''", "'");
+        match columns(&name) {
+            Some(at) => {
+                out.push_str(text.get(done..start)?);
+                out.push_str(&field_name(at));
+                done = end;
+            }
+            None if quoted => return None,
+            None => {}
+        }
+    }
+    out.push_str(text.get(done..)?);
+    Some(out)
+}
+
+/// A formula past the arithmetic over a row's fields, or their sums: the
+/// engine computes it with each field bound to its number, a field without
+/// one bound to an empty value. A result that is not a number is `None`.
+#[cfg(feature = "formulas")]
+fn eval_formula(
+    expr: &crate::formula::parser::Expr,
+    read: &[usize],
+    values: &dyn Fn(usize) -> Option<f64>,
+) -> Option<f64> {
+    use crate::formula::eval::{Engine, Origin};
+    use crate::formula::value::Value;
+    let book = Spreadsheet::empty();
+    let mut engine = Engine::new(&book);
+    let names = read
+        .iter()
+        .map(|&f| (field_name(f), values(f).map_or(Value::Blank, Value::Number)))
+        .collect();
+    let at = CellRef::new(Col::new(0)?, Row::new(0)?);
+    match engine.scoped(names, |e| e.eval_tree(Origin::new(0, at), expr)) {
+        Value::Number(n) => Some(n),
+        _ => None,
     }
 }
 
@@ -1620,7 +2050,7 @@ fn bare_name(bytes: &[u8], at: &mut usize) -> Option<String> {
 /// assert_eq!(eval_pivot_formula("Sales * Rate", &row), Some(20.0));
 /// assert_eq!(eval_pivot_formula("'Sales' / 0", &row), None);
 /// assert_eq!(eval_pivot_formula("-Sales + 1", &row), Some(-99.0));
-/// assert_eq!(eval_pivot_formula("SUM(Sales)", &row), None);
+/// assert_eq!(eval_pivot_formula("IF(Sales>50, Sales*Rate, 0)", &row), Some(20.0));
 /// ```
 ///
 /// An empty value is what the app can show before a refresh recomputes the
@@ -2100,7 +2530,7 @@ impl Layout {
             if i > 0 && self.row_col[i] == self.row_col[i - 1] {
                 continue;
             }
-            let header = if slot.form == PivotForm::Compact {
+            let header = if slot.form == PivotForm::Compact || i == 0 && !def.field_headers {
                 captions.row_labels.as_str()
             } else {
                 slot.header.as_str()

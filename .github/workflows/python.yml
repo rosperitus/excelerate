@@ -1,0 +1,106 @@
+name: python
+
+# Builds the Python wheels and the sdist on every push and pull request to
+# main and runs the tests against the built wheel; a tag vX.Y.Z also
+# publishes them to PyPI as excelerate-rs. Publishing goes through PyPI
+# trusted publishing (OIDC): no token in the repository, but the project on
+# pypi.org has to name this repository and this workflow file.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wheels:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, target: x86_64, test: true }
+          # Cross-built in the manylinux container: nothing here runs it.
+          - { runner: ubuntu-latest, target: aarch64, test: false }
+          - { runner: windows-latest, target: x64, test: true }
+          - { runner: macos-15-intel, target: x86_64, test: true }
+          - { runner: macos-latest, target: aarch64, test: true }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # abi3: one wheel per platform for every Python from 3.9 on.
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: python
+          target: ${{ matrix.target }}
+          args: --release --out dist
+          manylinux: auto
+          sccache: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+      # The tests read tests/fixtures from the repository root; run from
+      # there so the source tree in python/ (no compiled module) is not
+      # what gets imported.
+      - name: Test the wheel
+        if: matrix.test
+        shell: bash
+        run: |
+          python -m venv .venv
+          if [ -d .venv/Scripts ]; then py=.venv/Scripts/python; else py=.venv/bin/python; fi
+          $py -m pip install --quiet pytest
+          $py -m pip install --quiet --no-index --find-links python/dist excelerate-rs
+          $py -m pytest python/tests
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ matrix.runner }}-${{ matrix.target }}
+          path: python/dist
+
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The sdist carries the crate from the parent directory too.
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: python
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: python/dist
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [wheels, sdist]
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+
+      - name: The tag matches both crate versions
+        run: |
+          crate=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          python=$(grep -m1 '^version' python/Cargo.toml | cut -d'"' -f2)
+          [ "v$crate" = "$GITHUB_REF_NAME" ] && [ "$python" = "$crate" ] \
+            || { echo "tag $GITHUB_REF_NAME, crate $crate, python $python" >&2; exit 1; }
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          path: dist
+          merge-multiple: true
+
+      # Pinned by commit: this step publishes as the owner. skip-existing
+      # lets a rerun after a half-finished release upload the rest.
+      - uses: pypa/gh-action-pypi-publish@aef6c9b6e301dc803e1bc9133e9ce67ae9b0906b # v1.14.3
+        with:
+          skip-existing: true

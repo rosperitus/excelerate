@@ -4,3 +4,10 @@ tmp/
 CLAUDE.md
 tools/
 tests/corpus/
+
+# Python package: its virtualenv and what maturin builds into it.
+python/.venv/
+python/excelerate/*.so
+python/excelerate/*.pyd
+__pycache__/
+.pytest_cache/

@@ -62,15 +62,13 @@ pub fn write_ods_to<W: Write + Seek>(book: &Spreadsheet, sink: W) -> Result<()> 
 
     // Stored, not deflated, and first in the archive: that is how a reader
     // recognises the package before it has unzipped anything.
-    let stored =
-        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let stored = super::zip_options(zip::CompressionMethod::Stored);
     zip.start_file::<_, ()>("mimetype", stored)
         .map_err(|e| Error::Ods(e.to_string()))?;
     zip.write_all(MIMETYPE.as_bytes())
         .map_err(|e| Error::Ods(e.to_string()))?;
 
-    let opts = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
+    let opts = super::zip_options(zip::CompressionMethod::Deflated);
     let mut part = |name: &str, body: &str| -> Result<()> {
         zip.start_file::<_, ()>(name, opts)
             .map_err(|e| Error::Ods(e.to_string()))?;

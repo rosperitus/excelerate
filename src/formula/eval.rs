@@ -59,6 +59,10 @@ pub(crate) const MAX_RANGE_CELLS: usize = 4_000_000;
 /// thread in a debug build with room to spare; five hundred did not.
 const MAX_CHAIN_DEPTH: usize = 100;
 
+/// A sheet, as a reference names it (`None` for the formula's own), and a
+/// rectangle on it.
+type Reference = (Option<String>, Range);
+
 /// Evaluates formulas against a workbook.
 pub struct Engine<'a> {
     book: &'a Spreadsheet,
@@ -75,6 +79,10 @@ pub struct Engine<'a> {
     /// innermost last. A name is looked up here before the workbook's defined
     /// names, so a parameter shadows a name of the book, as it does in Excel.
     scope: Vec<(String, Value)>,
+    /// Beside each binding of `scope`, the reference it was bound to, when
+    /// `LET` named a range: `LET(r, A1:A9, r)` narrows and `r:B9` spans as the
+    /// range would, which a value without an address cannot.
+    scope_refs: Vec<Option<Reference>>,
     /// Used range of each sheet, computed on demand. `Worksheet::dimension`
     /// walks every cell of the sheet, and `clip` asks for it on every
     /// reference; on a workbook of a quarter million cells that scan is the
@@ -219,6 +227,7 @@ impl<'a> Engine<'a> {
             resolving: HashSet::new(),
             custom: None,
             scope: Vec::new(),
+            scope_refs: Vec::new(),
             dims: vec![None; book.sheets().len()],
             ranges: HashMap::new(),
             cycle_hits: 0,
@@ -311,11 +320,21 @@ impl<'a> Engine<'a> {
     /// positions, `OFFSET` and `INDIRECT`, and the branch `IF` or `CHOOSE`
     /// takes when that branch is one of these.
     ///
-    /// ponytail: a reference built any other way (`INDEX` with computed
-    /// positions, `LET` naming one) arrives as an
-    /// array and shows its top left value, because values carry no address.
-    /// Narrowing those means a reference value in `Value`.
+    /// `INDEX` narrows with computed positions too, and so does a `LET` whose
+    /// body is one of these or a name bound to a reference: its body is
+    /// computed here, where one value is wanted, rather than handed back.
+    ///
+    /// ponytail: a reference that crosses a lambda call or comes out of any
+    /// other function arrives as an array and shows its top left value,
+    /// because values carry no address. Narrowing those means a reference
+    /// value in `Value`.
     pub(crate) fn eval_value(&mut self, origin: Origin, expr: &Expr) -> Value {
+        if self.implicit
+            && let Expr::Call { name, args } = expr
+            && name == "LET"
+        {
+            return crate::formula::functions::lambda::let_in(self, origin, args, true);
+        }
         match self.narrowed(origin, expr) {
             Some(Ok(cell)) => self.eval_expr(origin, &cell),
             Some(Err(e)) => Value::Error(e),
@@ -394,12 +413,12 @@ impl<'a> Engine<'a> {
         !starts.contains(&(origin.sheet, origin.at))
     }
 
-    /// The rectangle of several cells an expression refers to, where that can
-    /// be told without reading cells: a range, a structured reference, a
-    /// defined name standing for one of those, or `INDEX` over one with
-    /// literal positions. The sheet is named as the reference names it;
-    /// `None` is the formula's own. `None` overall for a single cell or for
-    /// anything that has to be computed to be known.
+    /// The rectangle of several cells an expression refers to: a range, a
+    /// structured reference, a defined name or `LET` name standing for one of
+    /// those, `OFFSET`, `INDIRECT`, or the branch `IF` or `CHOOSE` takes. The
+    /// sheet is named as the reference names it; `None` is the formula's own.
+    /// `None` overall for a single cell, except the one cell `INDEX`,
+    /// `OFFSET` or `INDIRECT` picks, whose positions are computed to tell it.
     pub fn area_of(&mut self, origin: Origin, expr: &Expr) -> Option<(Option<String>, Range)> {
         self.area_within(origin, expr, 0, false)
     }
@@ -446,6 +465,10 @@ impl<'a> Engine<'a> {
             // `A1:INDEX(A:A, n)`: each side is any reference, one cell or
             // computed, and the answer is the rectangle covering both.
             Expr::Binary(BinaryOp::Span, a, b) => self.span_area(origin, a, b, depth)?,
+            // A `LET` name stands for what it was bound to, shadowing the book.
+            Expr::Name(name) if self.scope.iter().any(|(b, _)| b.eq_ignore_ascii_case(name)) => {
+                self.bound_reference(name)?
+            }
             // A name standing for a name is followed, but not for ever.
             Expr::Name(name)
                 if depth < 8 && !self.scope.iter().any(|(b, _)| b.eq_ignore_ascii_case(name)) =>
@@ -458,16 +481,8 @@ impl<'a> Engine<'a> {
             }
             Expr::Call { name, args } if name == "INDEX" => {
                 let (sheet, area) = self.area_within(origin, args.first()?, depth, single)?;
-                // A single cell may be asked for by computed positions; an
-                // area is told from literal ones only.
-                let (mut row, mut col) = if single {
-                    (
-                        self.index_position(origin, args.get(1))?,
-                        self.index_position(origin, args.get(2))?,
-                    )
-                } else {
-                    (position(args.get(1))?, position(args.get(2))?)
-                };
+                let mut row = self.index_position(origin, args.get(1))?;
+                let mut col = self.index_position(origin, args.get(2))?;
                 // `INDEX(B5:F5, 3)` picks the column, as the function does.
                 if args.len() == 2 && area.height() == 1 {
                     (row, col) = (1, row);
@@ -483,7 +498,9 @@ impl<'a> Engine<'a> {
                     start: CellRef::new(Col::new(c1)?, Row::new(r1)?),
                     end: CellRef::new(Col::new(c2)?, Row::new(r2)?),
                 };
-                (sheet, area)
+                // One cell too: the positions are computed now, and a caller
+                // told nothing would compute them a second time to read it.
+                return Some((sheet, area));
             }
             Expr::Call { name, args } if name == "IF" && args.len() >= 2 => {
                 if !single && !args[1..].iter().any(may_be_area) {
@@ -891,11 +908,51 @@ impl<'a> Engine<'a> {
         names: Vec<(String, Value)>,
         body: impl FnOnce(&mut Self) -> T,
     ) -> T {
+        let names = names
+            .into_iter()
+            .map(|(name, value)| (name, value, None))
+            .collect();
+        self.scoped_refs(names, body)
+    }
+
+    /// The same, each binding with the reference it stands for, if any.
+    pub(crate) fn scoped_refs<T>(
+        &mut self,
+        names: Vec<(String, Value, Option<Reference>)>,
+        body: impl FnOnce(&mut Self) -> T,
+    ) -> T {
         let depth = self.scope.len();
-        self.scope.extend(names);
+        for (name, value, reference) in names {
+            self.scope.push((name, value));
+            self.scope_refs.push(reference);
+        }
         let out = body(self);
         self.scope.truncate(depth);
+        self.scope_refs.truncate(depth);
         out
+    }
+
+    /// What `LET` binds a name to: the value, and the reference it was when
+    /// it was one. The reference is told first, so a computed one (`INDEX`,
+    /// `OFFSET`) is computed once and its cells read.
+    pub(crate) fn bind(&mut self, origin: Origin, expr: &Expr) -> (Value, Option<Reference>) {
+        if (matches!(expr, Expr::Range { .. }) || may_be_area(expr))
+            && let Some((sheet, range)) = self.area_within(origin, expr, 0, true)
+        {
+            let value = self.range(origin, sheet.as_deref(), range);
+            return (value, Some((sheet, range)));
+        }
+        (self.eval_expr(origin, expr), None)
+    }
+
+    /// The reference a name in scope was bound to; `None` when it is not
+    /// bound, or bound to a value with no address.
+    fn bound_reference(&self, name: &str) -> Option<Reference> {
+        let at = self
+            .scope
+            .iter()
+            .rposition(|(bound, _)| bound.eq_ignore_ascii_case(name))?;
+        self.scope_refs.get(at)?.clone()
     }
 
     /// What a name is bound to right now, if anything: the innermost binding

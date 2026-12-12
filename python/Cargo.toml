@@ -1,0 +1,22 @@
+[package]
+name = "excelerate-python"
+version = "0.20.0"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT"
+publish = false
+description = "Python bindings for excelerate"
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+excelerate = { path = ".." }
+# The limited API: one wheel per platform serves every Python from 3.9 on.
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39"] }
+
+# Its own workspace, so the crate's `cargo test` never needs a Python to
+# link against.
+[workspace]
+members = ["."]

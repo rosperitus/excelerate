@@ -1674,6 +1674,35 @@ fn summaries_of_a_table_in_one_formula() {
             r#"PIVOTBY({"a";"a";"b"},{"Q1";"Q2";"Q1"},{1;2;4},SUM)"#,
             r#"{(blank) "Q1" "Q2" "Total"; "a" 1 2 3; "b" 4 (blank) 4; "Total" 5 2 7}"#,
         ),
+        // Left out, the row total depth subtotals every level it can.
+        (
+            r#"PIVOTBY({"x","p";"x","q";"y","p"},{"Q1";"Q2";"Q1"},{1;2;4},SUM)"#,
+            r#"{(blank) (blank) "Q1" "Q2" "Total"; "x" "p" 1 (blank) 1; "x" "q" (blank) 2 2; "x" (blank) 1 2 3; "y" "p" 4 (blank) 4; "y" (blank) 4 (blank) 4; "Total" (blank) 5 2 7}"#,
+        ),
+        // A vector sorts field by field.
+        (
+            r#"GROUPBY({"x","p";"x","q";"y","p"},{1;2;4},SUM,0,0,{-1,-2})"#,
+            r#"{"y" "p" 4; "x" "q" 2; "x" "p" 1}"#,
+        ),
+        // A table: whole keys, no subtotals.
+        (
+            r#"GROUPBY({"x","q";"y","p";"x","p"},{1;2;4},SUM,0,,,,1)"#,
+            r#"{"x" "p" 4; "x" "q" 1; "y" "p" 2; "Total" (blank) 7}"#,
+        ),
+        // Functions side by side, each named over its column.
+        (
+            r#"GROUPBY({"b";"a";"b"},{1;2;3},HSTACK(SUM,MAX),0,0)"#,
+            r#"{(blank) "SUM" "MAX"; "a" 2 2; "b" 4 3}"#,
+        ),
+        // A function of two arguments gets the whole set second.
+        (
+            r#"GROUPBY({"b";"a";"b"},{1;1;2},PERCENTOF,0)"#,
+            r#"{"a" 0.25; "b" 0.75; "Total" 1}"#,
+        ),
+        (
+            r#"PIVOTBY({"a";"a";"b"},{"Q1";"Q2";"Q1"},{1;3;4},LAMBDA(x,t,SUM(x)/SUM(t)),0,0,,0,,,1)"#,
+            r#"{(blank) "Q1" "Q2"; "a" 0.25 0.75; "b" 1 (blank)}"#,
+        ),
         // As a file stores it.
         (
             r#"_xlfn.GROUPBY({"b";"a"},{1;2},_xleta.SUM,,0)"#,

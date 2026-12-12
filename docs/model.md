@@ -367,9 +367,8 @@ grand totals), and `Spreadsheet::pivot_caches` the data they read
 (`PivotCache`: source sheet and range, or a name, and the columns).
 
 A cache field may compute its values (`CacheField::formula`: arithmetic over
-the other fields of the same row; Excel's calculated fields may also call
-functions, which are not computed, so a report showing such a field is
-refused)
+the other fields, and worksheet functions as Excel allows them, such as
+`IF(Sales>100, Sales*0.1, 0)`; functions need the `formulas` feature)
 and may group them (`CacheField::grouping`): date parts - years, quarters,
 months, days, senior levels first - or spans of numbers, values past the
 range falling into the rest group. A file spells a multi-part grouping the
@@ -388,7 +387,14 @@ lays a report out in the cells, as Excel's Refresh does: it reads the source,
 writes labels and numbers in Excel's tabular form from the report's top-left
 corner, clears the old report and brings the definition and its cache up to
 date. `PivotCaptions` carries the words ("Grand Total", "Sum of {}",
-"Years", "Qtr{}", "(other)"), English by default.
+"Years", "Qtr{}", "(other)"), English by default. Items unticked in a
+field's filter (`PivotField::hidden_items`, a page filter's "Select Multiple
+Items" too) leave their records out, and a grouping of chosen items
+(`Grouping::discrete`, Excel's Group Selection) puts each value of its base
+field under its group's label. Page filters stand above the report, a row
+each with the field's name and the item it shows ("(All)", "(Multiple
+Items)", or the item), and a blank row under them; a report too near the
+top of the sheet moves down to make room, as in Excel.
 
 ```rust
 # use excelerate::Range;
