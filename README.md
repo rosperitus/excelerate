@@ -41,7 +41,7 @@ formulas it reproduces the values Excel stored for all but 9.
 
 ```toml
 [dependencies]
-excelerate = "0.19"
+excelerate = "0.20"
 ```
 
 ```rust,no_run
@@ -550,7 +550,12 @@ The whole JS API is in [docs/wasm.md](docs/wasm.md) and the package's
 ## From Python
 
 `python/` builds a Python package over the same library with PyO3 and
-maturin; it is not on PyPI yet.
+maturin. On PyPI it is `excelerate-rs` (the name `excelerate` there belongs
+to another project); the module is `excelerate`.
+
+```text
+pip install excelerate-rs
+```
 
 ```text
 import excelerate

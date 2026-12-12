@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.20.0
 
 ### Added
 
@@ -81,6 +81,16 @@
   (`Data!A1:A3`, not `Data!A1:Data!A3`), and a qualified range read from
   another sheet moves as one: the second half of `Data!A1:A3` lost its
   qualifier and stayed put when Data's cells moved within Data.
+
+### Changed
+
+- Every part of a zip package we write (xlsx, xlsb, ods) carries the zip
+  epoch, 1980-01-01, as its time, as Excel writes it, instead of the clock:
+  the same book writes the same bytes, and the file no longer records when
+  it was written.
+- The crate package lists what it ships (`include`): the source, the docs,
+  the readme, the license and the changelog. Tests, examples and fixtures
+  are no longer in it.
 
 ## 0.19.0
 

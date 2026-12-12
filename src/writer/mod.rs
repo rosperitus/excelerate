@@ -52,3 +52,12 @@ pub(crate) fn iteration(book: &crate::model::Spreadsheet) -> Option<(u16, f64)> 
         .unwrap_or(0.001);
     Some((count, delta))
 }
+
+/// Options for every part of a zip package we write. The timestamp is the
+/// zip epoch, 1980-01-01, as Excel writes it, not the clock: the same book
+/// then writes the same bytes, and the file does not tell when it was made.
+fn zip_options(method: zip::CompressionMethod) -> zip::write::SimpleFileOptions {
+    zip::write::SimpleFileOptions::default()
+        .compression_method(method)
+        .last_modified_time(zip::DateTime::default())
+}

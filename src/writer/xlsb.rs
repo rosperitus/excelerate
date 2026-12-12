@@ -184,8 +184,7 @@ pub fn write_xlsb_to<W: Write + Seek>(book: &Spreadsheet, sink: W) -> Result<()>
     }
 
     let mut zip = zip::ZipWriter::new(sink);
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
+    let options = super::zip_options(zip::CompressionMethod::Deflated);
     for (name, body) in parts {
         zip.start_file::<_, ()>(name, options)
             .map_err(|e| Error::Xlsb(e.to_string()))?;

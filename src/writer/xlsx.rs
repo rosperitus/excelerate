@@ -71,8 +71,7 @@ pub fn write_xlsx_to_with<W: Write + Seek>(
     let (prepared, mark) = super::metadata::prepare(prepared);
     let book: &Spreadsheet = &prepared;
     let mut zip = zip::ZipWriter::new(sink);
-    let opts = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Deflated);
+    let opts = super::zip_options(zip::CompressionMethod::Deflated);
 
     let strings = collect_shared_strings(book);
 

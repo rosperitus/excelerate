@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "excelerate-rs"
 description = "Read, write and recalculate spreadsheets: xlsx, xlsb, xls, ods, csv"
-readme = "README.md"
+readme = "PYPI.md"
 license = "MIT"
 requires-python = ">=3.9"
 dynamic = ["version"]
