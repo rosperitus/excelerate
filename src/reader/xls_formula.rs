@@ -130,8 +130,10 @@ pub enum BookKind {
     AddIn,
     /// Another file, with its sheet names.
     External {
-        /// The path as the file encodes it.
-        path: String,
+        /// Which of the workbook's links it is, counting from one: the `N`
+        /// of `[N]Sheet1!A1`, and one past its place in
+        /// [`Spreadsheet::external`](crate::model::Spreadsheet::external).
+        ordinal: usize,
         /// Its sheets.
         sheets: Vec<String>,
     },
@@ -762,11 +764,10 @@ impl Decompiler<'_> {
         if last != first {
             name = format!("{name}:{}", names.get(usize::from(last))?);
         }
-        let prefix = match &book.kind {
-            BookKind::External { path, .. } => format!("[{path}]{name}"),
-            _ => name,
-        };
-        Some(format!("{}!", quote(&prefix)))
+        Some(match &book.kind {
+            BookKind::External { ordinal, .. } => external_prefix(*ordinal, &name),
+            _ => format!("{}!", quote(&name)),
+        })
     }
 
     /// A name from another book or an add-in.
@@ -777,11 +778,20 @@ impl Decompiler<'_> {
         match &book.kind {
             BookKind::Internal => self.context.names.get(slot).cloned(),
             BookKind::AddIn => book.names.get(slot).cloned(),
-            BookKind::External { path, .. } => {
-                let name = book.names.get(slot)?;
-                Some(format!("{}!{name}", quote(&format!("[{path}]"))))
+            BookKind::External { ordinal, .. } => {
+                Some(format!("[{ordinal}]!{}", book.names.get(slot)?))
             }
         }
+    }
+}
+
+/// The prefix of a sheet in another workbook as xlsx spells it: `[1]Sheet1!`,
+/// or `'[1]Sheet 1'!` when the sheet's name needs quotes.
+fn external_prefix(ordinal: usize, sheet: &str) -> String {
+    if quote(sheet) == sheet {
+        format!("[{ordinal}]{sheet}!")
+    } else {
+        format!("{}!", quote(&format!("[{ordinal}]{sheet}")))
     }
 }
 

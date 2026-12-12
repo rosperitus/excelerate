@@ -63,6 +63,18 @@ Rules of the road:
 The cached parts also ride through a write untouched, so saving a book does not
 break its links.
 
+## xls
+
+A BIFF8 workbook keeps the same three things in other clothes: a `SUPBOOK`
+record names the linked file and its sheets, and the `XCT` and `CRN` records
+after it hold the cached values. The reader puts them into the same
+`Spreadsheet::external`, with the path as xlsx would write it
+(`file:///C:\work\prices.xls` for a drive, `..\work\prices.xls` relative),
+and spells the formulas `[1]Prices!A1`, so they recalculate from the cache
+like those of an xlsx file. Written as xlsx, such a book gets an
+`externalLink` part per link, built from the model: the links survive the
+conversion.
+
 ## Plugging in a live file
 
 When you *do* have the other file, fill the same slot from it and recalculate.
@@ -129,8 +141,10 @@ Three things to keep in mind:
   `[prices.xlsx]Sheet1!A1` or `'C:\work\[prices.xlsx]Sheet1'!A1` - parses but
   yields `#REF!`. Files written by Excel always use the number; the named form
   shows up in hand-written formulas and files from other generators.
-- **xls does not do this at all.** In BIFF8 a formula is a token tree, and the
-  reader keeps only its cached result - there is no formula text to hold a
-  `[1]`. Linked-book support there waits on a formula decompiler.
-- Refreshing the cache back into the file on save is not implemented: the parts
-  are written exactly as they arrived.
+- xlsb links are not read: a formula reading another workbook keeps its
+  cached result and nothing more, and the link is gone once written again.
+  Writing xls keeps such a formula as its value.
+- Refreshing the cache back into the file on save is not implemented: parts
+  an xlsx file brought are written exactly as they arrived. Only a book with
+  no such parts (read from xls, or built by hand) has them written from the
+  model.

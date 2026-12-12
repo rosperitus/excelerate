@@ -42,7 +42,8 @@ use crate::model::chart::{Anchor, Marker};
 use crate::model::control::{CheckState, ControlKind, FormControl, ScrollValues};
 use crate::model::image::Image;
 use crate::model::{
-    CellValue, ColumnRun, Pane, PanePosition, PaneState, Selection, Spreadsheet, Worksheet,
+    CellValue, ColumnRun, ExternalBook, ExternalSheet, Pane, PanePosition, PaneState, Selection,
+    Spreadsheet, Worksheet,
 };
 use crate::shared::codepage;
 use crate::shared::date::Epoch;
@@ -54,7 +55,7 @@ use crate::style::{
     StyleTable, Underline, VerticalAlign,
 };
 use crate::{CellRef, Col, Range, Row};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Record numbers, in the order the reader meets them.
 mod record {
@@ -95,6 +96,8 @@ mod record {
     pub const SUPBOOK: u16 = 0x01AE;
     pub const EXTERNNAME: u16 = 0x0023;
     pub const EXTERNSHEET: u16 = 0x0017;
+    pub const XCT: u16 = 0x0059;
+    pub const CRN: u16 = 0x005A;
     /// Display switches of the sheet window, among them whether it is frozen.
     pub const WINDOW2: u16 = 0x023E;
     /// Where the window is split and which pane is active.
@@ -454,6 +457,9 @@ struct Reader<'a> {
     style_ids: HashMap<u16, StyleId>,
     /// Name and stream position of each sheet, from `BOUNDSHEET`.
     sheets: Vec<(String, usize)>,
+    /// The sheet of the last linked book whose cached cells the `CRN`
+    /// records are giving, as the last `XCT` named it.
+    cached_sheet: Option<usize>,
     /// What formulas refer to: sheets, other books, names.
     context: Context,
     /// `NAME` records, kept whole until every name is known, since one name's
@@ -481,6 +487,7 @@ impl<'a> Reader<'a> {
             codepage: codepage::WINDOWS_1252,
             forced_codepage: None,
             book: Spreadsheet::empty(),
+            cached_sheet: None,
             calc: Vec::new(),
             styles: StyleTable::default(),
             strings: Vec::new(),
@@ -614,7 +621,9 @@ impl<'a> Reader<'a> {
                     }
                 }
                 record::NAME => self.name_records.push(record.data.to_vec()),
-                record::SUPBOOK => self.context.books.push(supbook(record.data)),
+                record::SUPBOOK | record::XCT | record::CRN => {
+                    self.link_record(record.id, record.data);
+                }
                 record::EXTERNNAME => {
                     if let Some(book) = self.context.books.last_mut() {
                         book.names
@@ -631,6 +640,35 @@ impl<'a> Reader<'a> {
             }
         }
         Ok(())
+    }
+
+    /// A record of the workbooks this one links to: a `SUPBOOK` naming one,
+    /// then, for another file, the values Excel last saw in it - an `XCT`
+    /// names the sheet and the `CRN` records after it hold its cells.
+    fn link_record(&mut self, id: u16, data: &[u8]) {
+        match id {
+            record::SUPBOOK => {
+                let (book, link) = supbook(data, self.book.external.len() + 1);
+                self.book.external.extend(link);
+                self.context.books.push(book);
+                self.cached_sheet = None;
+            }
+            record::XCT => {
+                let is_link = matches!(
+                    self.context.books.last().map(|b| &b.kind),
+                    Some(BookKind::External { .. })
+                );
+                self.cached_sheet = is_link.then(|| usize::from(u16_at(data, 2)));
+            }
+            _ => {
+                if let (Some(sheet), Some(link)) =
+                    (self.cached_sheet, self.book.external.last_mut())
+                    && let Some(sheet) = link.sheets.get_mut(sheet)
+                {
+                    cached_row(data, &mut sheet.cells);
+                }
+            }
+        }
     }
 
     /// One `EXTERNSHEET` record.
@@ -1715,40 +1753,123 @@ fn name_text(data: &[u8], biff: Biff, page: u16) -> String {
 }
 
 /// A `SUPBOOK` record: this workbook, an add-in, or another file with the
-/// names of its sheets.
-fn supbook(data: &[u8]) -> Book {
+/// names of its sheets. Another file is also a link of the workbook, the
+/// `ordinal`-th, whose cache the `CRN` records after it fill.
+fn supbook(data: &[u8], ordinal: usize) -> (Book, Option<ExternalBook>) {
     let sheets = usize::from(u16_at(data, 0));
-    let kind = match u16_at(data, 2) {
-        0x0401 => BookKind::Internal,
-        0x3A01 => BookKind::AddIn,
+    let (kind, link) = match u16_at(data, 2) {
+        0x0401 => (BookKind::Internal, None),
+        0x3A01 => (BookKind::AddIn, None),
         _ => {
             let (path, mut at) = unicode_string(data, 2, Biff::V8, codepage::UTF16);
             let mut names = Vec::with_capacity(sheets.min(1024));
             for _ in 0..sheets {
+                if at >= data.len() {
+                    break;
+                }
                 let (name, next) = unicode_string(data, at, Biff::V8, codepage::UTF16);
                 names.push(name);
                 at = next;
             }
-            BookKind::External {
-                path: decode_path(&path),
+            let link = ExternalBook {
+                path: Some(decode_path(&path)),
+                sheets: names
+                    .iter()
+                    .map(|name| ExternalSheet {
+                        name: name.clone(),
+                        cells: BTreeMap::new(),
+                    })
+                    .collect(),
+            };
+            let kind = BookKind::External {
+                ordinal,
                 sheets: names,
-            }
+            };
+            (kind, Some(link))
         }
     };
-    Book {
+    let book = Book {
         kind,
         names: Vec::new(),
+    };
+    (book, link)
+}
+
+/// One `CRN` record: a run of cached cells on one row of a linked sheet,
+/// each value tagged as in a constant array.
+fn cached_row(data: &[u8], cells: &mut BTreeMap<(Row, Col), CellValue>) {
+    let (last, first) = (data.first().copied(), data.get(1).copied());
+    let (Some(last), Some(first)) = (last, first) else {
+        return;
+    };
+    let Ok(row) = row(u16_at(data, 2)) else {
+        return;
+    };
+    let mut at = 4;
+    for index in first..=last {
+        let (Some(&tag), Ok(col)) = (data.get(at), column(u16::from(index))) else {
+            return;
+        };
+        let value = match tag {
+            0x01 => CellValue::Number(f64_at(data, at + 1)),
+            0x02 => {
+                let (text, next) = unicode_string(data, at + 1, Biff::V8, codepage::UTF16);
+                at = next;
+                cells.insert((row, col), CellValue::text(text));
+                continue;
+            }
+            0x04 => CellValue::Bool(data.get(at + 1).is_some_and(|b| *b != 0)),
+            0x10 => CellValue::Error(xls_formula::error(data.get(at + 1).copied().unwrap_or(0))),
+            _ => CellValue::Empty,
+        };
+        at += 9;
+        if value != CellValue::Empty {
+            cells.insert((row, col), value);
+        }
     }
 }
 
-/// The file name inside an encoded external path. The path starts with a
-/// control character saying how it is rooted and separates folders with
-/// more control characters; a formula shows only the file.
+/// The path of a linked file, from the way BIFF encodes it. A leading `\x01`
+/// says the path is encoded; after it, control characters say where it is
+/// rooted (`\x01` and a drive letter, or `@` for a share; `\x02` the root of
+/// this file's drive; `\x04` up a folder) and `\x03` separates the folders.
+/// What xlsx writes for the same link: `file:///` before a drive or a share,
+/// any other path as it stands.
 fn decode_path(path: &str) -> String {
-    path.rsplit(|c: char| c.is_control() || c == '\\' || c == '/')
-        .next()
-        .unwrap_or(path)
-        .to_owned()
+    let Some(encoded) = path.strip_prefix('\u{1}') else {
+        return path.to_owned();
+    };
+    let mut chars = encoded.chars();
+    let mut out = String::new();
+    let mut absolute = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1}' => match chars.next() {
+                Some('@') => out.push_str("\\\\"),
+                Some(drive) => {
+                    out.push(drive);
+                    out.push_str(":\\");
+                    absolute = true;
+                }
+                None => {}
+            },
+            '\u{2}' | '\u{3}' => out.push('\\'),
+            '\u{4}' => out.push_str("..\\"),
+            // A URL, after a character that counts it.
+            '\u{5}' => {
+                chars.next();
+            }
+            // Excel's own folders (startup, alternate startup, library):
+            // nothing outside Excel can say where they are.
+            '\u{6}'..='\u{8}' => {}
+            c => out.push(c),
+        }
+    }
+    if absolute || out.starts_with("\\\\") {
+        format!("file:///{out}")
+    } else {
+        out
+    }
 }
 
 /// An `RK` number: a float squeezed into four bytes, either as the top half of
@@ -1955,6 +2076,55 @@ fn take_byte(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The encoded path of a linked book: a drive, the root of this file's
+    /// drive, a folder up, a share, and a name that is not encoded at all.
+    #[test]
+    fn a_linked_book_s_path_is_decoded() {
+        assert_eq!(
+            decode_path("\u{1}\u{1}Cwork\u{3}prices.xls"),
+            "file:///C:\\work\\prices.xls"
+        );
+        assert_eq!(decode_path("\u{1}\u{2}TCM\u{3}a.xls"), "\\TCM\\a.xls");
+        assert_eq!(decode_path("\u{1}\u{4}b\u{3}a.xls"), "..\\b\\a.xls");
+        assert_eq!(
+            decode_path("\u{1}\u{1}@srv\u{3}share\u{3}a.xls"),
+            "file:///\\\\srv\\share\\a.xls"
+        );
+        assert_eq!(decode_path("a.xls"), "a.xls");
+    }
+
+    /// A `CRN` record holds a row of cached cells, each tagged by its type;
+    /// an empty one takes its slot and leaves no cell.
+    #[test]
+    fn a_crn_record_caches_a_row_of_values() {
+        let mut data = vec![4, 0, 2, 0]; // columns A..E, row 3
+        data.push(0x01);
+        data.extend(2.5f64.to_le_bytes());
+        data.push(0x02);
+        data.extend([2, 0, 0]);
+        data.extend(b"hi");
+        data.push(0x04);
+        data.extend([1, 0, 0, 0, 0, 0, 0, 0]);
+        data.push(0x10);
+        data.extend([0x17, 0, 0, 0, 0, 0, 0, 0]);
+        data.push(0x00);
+        data.extend([0; 8]);
+        let mut cells = BTreeMap::new();
+        cached_row(&data, &mut cells);
+        let at = |a: &str| {
+            let a = crate::CellRef::parse(a).unwrap();
+            (a.row, a.col)
+        };
+        assert_eq!(cells.len(), 4);
+        assert_eq!(cells[&at("A3")], CellValue::Number(2.5));
+        assert_eq!(cells[&at("B3")], CellValue::text("hi"));
+        assert_eq!(cells[&at("C3")], CellValue::Bool(true));
+        assert_eq!(
+            cells[&at("D3")],
+            CellValue::Error(crate::error::CellError::Ref)
+        );
+    }
 
     /// Found by fuzzing: a run of numbers starting at the last column
     /// overflowed the column counter.

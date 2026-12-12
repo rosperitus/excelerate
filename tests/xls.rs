@@ -549,3 +549,52 @@ fn pictures_of_an_excel_workbook_are_read_and_written_again() {
         again.iter().map(|i| &i.data).collect::<Vec<_>>()
     );
 }
+
+/// Links to other workbooks in a file Excel wrote (`OOM_alloc.xls` of
+/// calamine's test set): the `SUPBOOK` paths and the values the `CRN`
+/// records cached are read, every one of the 79 formulas that read them
+/// recalculates to what Excel stored, and the links survive as xlsx parts.
+/// Passes without checking anything when the corpus is not on the machine.
+#[test]
+fn links_to_other_workbooks_recalculate_from_their_cache() {
+    use excelerate::formula::eval::recalculate;
+    use excelerate::model::CellValue;
+    use excelerate::progress::Options;
+    let path = format!(
+        "{}/tests/corpus/foreign/OOM_alloc.xls",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let Ok(bytes) = std::fs::read(path) else {
+        return;
+    };
+    let book = read_xls_from(&bytes).unwrap();
+    assert_eq!(book.external.len(), 2);
+    assert_eq!(
+        book.external[1].path.as_deref(),
+        Some(
+            "\\TCM\\Business Mgmt\\Reports\\WeeklyReports\\Week Ending 02-15-01\\Shari Mao Template 02-15-01.xls"
+        )
+    );
+    let linked = |book: &Spreadsheet| -> Vec<(usize, CellRef, Option<CellValue>)> {
+        let mut out = Vec::new();
+        for (s, sheet) in book.sheets().iter().enumerate() {
+            for (at, cell) in sheet.iter() {
+                if let CellValue::Formula { formula, cached } = &cell.value
+                    && formula.starts_with("'[")
+                {
+                    out.push((s, at, cached.as_deref().cloned()));
+                }
+            }
+        }
+        out
+    };
+    let stored = linked(&book);
+    assert_eq!(stored.len(), 79);
+
+    let mut xlsx = Vec::new();
+    excelerate::writer::xlsx::write_xlsx_to(&book, std::io::Cursor::new(&mut xlsx)).unwrap();
+    let mut again = excelerate::reader::xlsx::read_xlsx_from(std::io::Cursor::new(&xlsx)).unwrap();
+    assert_eq!(again.external, book.external);
+    recalculate(&mut again, None, &Options::default());
+    assert_eq!(linked(&again), stored);
+}
