@@ -198,6 +198,10 @@ pub struct PivotStyleInfo {
 
 /// A pivot table on a sheet.
 #[derive(Debug, Clone, PartialEq, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one field per attribute of the report; each is its own switch in Excel"
+)]
 pub struct PivotTable {
     /// The name Excel shows in the field list.
     pub name: String,
@@ -234,6 +238,11 @@ pub struct PivotTable {
     /// left out when no other field shares the column axis: Excel's "Show
     /// the Values row" unticked, `hideValuesRow` in `<extLst>`.
     pub hide_values_row: bool,
+    /// Whether the first column of row labels is headed by its field's name
+    /// rather than "Row Labels": the report's own `compact="0"`, apart from
+    /// each field's. Excel 2019 heads an outline or tabular report with
+    /// "Row Labels" while this is unset.
+    pub field_headers: bool,
     /// Where it was read from; `None` for a report made in code.
     pub origin: Option<PivotOrigin>,
 }

@@ -2530,7 +2530,7 @@ impl Layout {
             if i > 0 && self.row_col[i] == self.row_col[i - 1] {
                 continue;
             }
-            let header = if slot.form == PivotForm::Compact {
+            let header = if slot.form == PivotForm::Compact || i == 0 && !def.field_headers {
                 captions.row_labels.as_str()
             } else {
                 slot.header.as_str()

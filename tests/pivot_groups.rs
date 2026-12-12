@@ -110,6 +110,7 @@ fn dated_book(grouping: Grouping) -> Spreadsheet {
             ..DataField::default()
         }],
         column_grand_totals: true,
+        field_headers: true,
         ..PivotTable::default()
     });
     book.add_sheet(sheet).unwrap_or_default();
@@ -221,6 +222,7 @@ fn a_number_group_folds_spans_and_the_rest() {
             ..DataField::default()
         }],
         column_grand_totals: true,
+        field_headers: true,
         ..PivotTable::default()
     });
     book.add_sheet(sheet).unwrap_or_default();
@@ -307,6 +309,7 @@ fn calculated_book(formula: &str) -> Spreadsheet {
             ..DataField::default()
         }],
         column_grand_totals: true,
+        field_headers: true,
         ..PivotTable::default()
     });
     book.add_sheet(sheet).unwrap_or_default();

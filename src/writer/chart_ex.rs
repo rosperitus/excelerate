@@ -189,6 +189,7 @@ fn rewrite_drawing(book: &mut Spreadsheet, path: &str, charts: &[ChartEx], takes
             next_id = next_id.saturating_add(1);
             let part = free_path(book, "xl/charts/chartEx", "xml");
             set_part(book, &part, Some(CHART_EX_TYPE), render_part(chart));
+            add_style(book, &part);
             let rel = (1..=u32::MAX)
                 .map(|n| format!("rId{n}"))
                 .find(|id| !rels.iter().any(|r| r.id == *id) && !added.iter().any(|a| a.0 == *id))
@@ -209,6 +210,32 @@ fn rewrite_drawing(book: &mut Spreadsheet, path: &str, charts: &[ChartEx], takes
     }
     set_part(book, path, Some(DRAWING_TYPE), splice(&xml, splices));
     edit_relationships(book, path, &removed, &added, CHART_EX_REL);
+}
+
+/// Gives a new chart the style and colour parts Excel writes beside every
+/// 2016 chart. Excel 2019 drops the whole drawing of a `chartEx` without them
+/// (probe of 12.12.2026); the bytes are Excel's own, from a waterfall, and
+/// it takes them for a funnel and a treemap as well.
+fn add_style(book: &mut Spreadsheet, chart: &str) {
+    let parts = [
+        (
+            "xl/charts/style",
+            "application/vnd.ms-office.chartstyle+xml",
+            "http://schemas.microsoft.com/office/2011/relationships/chartStyle",
+            include_str!("chart_ex/style.xml"),
+        ),
+        (
+            "xl/charts/colors",
+            "application/vnd.ms-office.chartcolorstyle+xml",
+            "http://schemas.microsoft.com/office/2011/relationships/chartColorStyle",
+            include_str!("chart_ex/colors.xml"),
+        ),
+    ];
+    for (n, (stem, content_type, kind, xml)) in parts.into_iter().enumerate() {
+        let path = free_path(book, stem, "xml");
+        set_part(book, &path, Some(content_type), xml.to_owned());
+        edit_relationships(book, chart, &[], &[(format!("rId{}", n + 1), path)], kind);
+    }
 }
 
 /// A frame element with its `cNvPr` name replaced.

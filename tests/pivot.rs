@@ -476,6 +476,7 @@ fn totals() -> PivotTable {
     PivotTable {
         row_grand_totals: true,
         column_grand_totals: true,
+        field_headers: true,
         ..PivotTable::default()
     }
 }
@@ -579,6 +580,12 @@ fn one_row_field_and_a_sum() {
     assert_eq!(names, ["Region", "Product", "Year", "Sales"]);
     assert_eq!(cache.fields[0].shared_items, ["North", "south"]);
     assert_eq!(cache.fields[3].shared_items, Vec::<String>::new());
+    // Without the report's own `compact="0"`, Excel 2019 heads even a
+    // tabular report with "Row Labels".
+    let mut table = book.sheet(1).unwrap().pivot_tables[0].clone();
+    table.field_headers = false;
+    let (book, area) = refresh(&sales(), table);
+    assert_eq!(grid(&book, 1, area)[0], "Row Labels|Sum of Sales");
 }
 
 #[test]

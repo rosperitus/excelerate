@@ -1123,6 +1123,7 @@ fn read_pivot_table<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, path: &str) ->
                     out.cache_id = attr(e, "cacheId").and_then(|v| v.parse().ok()).unwrap_or(0);
                     out.row_grand_totals = attr(e, "rowGrandTotals").is_none_or(|v| is_true(&v));
                     out.column_grand_totals = attr(e, "colGrandTotals").is_none_or(|v| is_true(&v));
+                    out.field_headers = !attr(e, "compact").is_none_or(|v| is_true(&v));
                 }
                 "location" => {
                     out.location = attr(e, "ref").and_then(|r| Range::parse(&r).ok());

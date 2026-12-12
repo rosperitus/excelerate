@@ -51,7 +51,7 @@ fn a_pivot_written_without_its_cells_gets_them() {
         grid(&book, 0, range),
         [
             ["Сумма продаж", "", "Год", "", ""],
-            ["Регион", "Товар", "2024", "2025", "Grand Total"],
+            ["Row Labels", "Товар", "2024", "2025", "Grand Total"],
             ["Север", "Болт", "150", "", "150"],
             ["", "Гайка", "100", "300", "400"],
             ["Север Total", "", "250", "300", "550"],
@@ -162,6 +162,7 @@ fn sales() -> Spreadsheet {
         ],
         row_grand_totals: true,
         column_grand_totals: true,
+        field_headers: true,
         ..PivotTable::default()
     });
     book

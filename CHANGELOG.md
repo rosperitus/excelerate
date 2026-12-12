@@ -4,6 +4,11 @@
 
 ### Added
 
+- `PivotTable::field_headers`, the report's own `compact="0"`, read and
+  written. Without it refresh heads the first column of row labels "Row
+  Labels" in every form, as Excel 2019 did on a probe; before, an outline
+  or tabular report got its field's name there. Reports built in code
+  that want the field's name set it.
 - Pivot refresh honours unticked items: `PivotField::hidden_items`, read
   from `h="1"` and written back, leaves out the records holding them, on a
   field of the report and on a page filter showing several items. A
@@ -26,6 +31,8 @@
 
 ### Fixed
 
+- A new 2016 chart gets the style and colour parts Excel writes beside
+  it. Without them Excel 2019 removed the whole drawing, shapes included.
 - Implicit intersection reaches `INDEX` with computed positions and `LET`:
   `=INDEX(A1:B9,0,Z1)` and `=LET(r,A1:A9,r+1)` in row 5 read row 5, as in
   Excel, where they used to read the first row. A `LET` name bound to a

@@ -424,6 +424,9 @@ fn render_table(table: &PivotTable, cache: &PivotCache) -> String {
     if !table.column_grand_totals {
         s.push_str(r#" colGrandTotals="0""#);
     }
+    if table.field_headers {
+        s.push_str(r#" compact="0""#);
+    }
     let location = table.location.map_or(String::new(), |r| r.to_string());
     let _ = write!(
         s,
