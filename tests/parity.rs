@@ -411,6 +411,13 @@ fn formatting_deviations_from_other_engines() {
     // Engineering notation moves the exponent in steps of three.
     assert_eq!(render(1234.5678, "##0.0E+0"), "1.2E+3");
 
+    // The minus of a one-section format leads the text, ahead of literals,
+    // as Excel and ONLYOFFICE print it; an implementation that puts it beside
+    // the digits gives "$-1.00".
+    assert_eq!(render(-1.0, "\\$0.00"), "-$1.00");
+    assert_eq!(render(-1.0, r#""x"0"y""#), "-x1y");
+    assert_eq!(render(-1.0, "_(0.00_)"), "- 1.00 ");
+
     // General shows eleven significant digits, not the binary expansion of the
     // double, which is what emits.
     assert_eq!(render(1234.5678, "General"), "1234.5678");

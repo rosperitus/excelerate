@@ -413,18 +413,20 @@ impl Language {
 /// What a section asks for.
 #[derive(Debug, Default)]
 struct Spec {
-    /// Digits required after the decimal point (`0`), and optional ones (`#`).
-    decimals: usize,
+    /// The placeholders before the decimal point, in order: `0` shows a
+    /// digit always, `?` a space where there is none, `#` nothing.
+    integer: Vec<char>,
+    /// The placeholders after it, the same three kinds.
+    fraction: Vec<char>,
     /// Whether the integer part is grouped in thousands.
     thousands: bool,
-    /// Minimum digits before the decimal point.
-    integer_digits: usize,
     /// Scaling: each trailing comma divides by a thousand.
     scale: f64,
     /// Percent signs multiply by a hundred, once each.
     percent: u32,
-    /// Scientific notation, with the digits after `E`.
-    exponent: Option<usize>,
+    /// Scientific notation: the placeholders of the exponent, and whether
+    /// its sign shows when positive (`E+`, not `E-`).
+    exponent: Option<(Vec<char>, bool)>,
     /// Whether the section holds a real digit placeholder (`0`, `#` or `?`).
     ///
     /// Without one there is no number to shape, and a `.` or `,` in the
@@ -447,20 +449,10 @@ fn render_number(section: &str, value: f64, epoch: Epoch) -> String {
     let russian = russian_numbers(section);
     let section = russian.as_deref().unwrap_or(section);
     let spec = scan(section);
-    let mut n = value;
-    for _ in 0..spec.percent {
-        n *= 100.0;
-    }
-    n /= spec.scale;
-
-    let digits = if let Some(exp_digits) = spec.exponent {
-        return render_scientific(section, n, &spec, exp_digits);
-    } else {
-        format_fixed(n.abs(), spec.decimals, spec.integer_digits, spec.thousands)
-    };
+    let (n, digits, exponent) = digits_of(value, &spec);
 
     let mut out = String::new();
-    let negative = n < 0.0 && !digits.chars().all(|c| c == '0' || c == '.' || c == ',');
+    let negative = n < 0.0 && !digits.chars().all(|c| "0., ".contains(c));
     let digits = if russian.is_some() {
         digits
             .chars()
@@ -474,19 +466,36 @@ fn render_number(section: &str, value: f64, epoch: Epoch) -> String {
         digits
     };
     let mut placed = false;
+    // Whether the digits went out and want the minus in front of the text.
+    let mut signed = false;
     // Whether the previous character belonged to the run of placeholders that
     // the number was rendered from.
     let mut in_run = false;
-    let mut chars = section.chars();
+    // Past `E+`: the placeholders there take the exponent, once.
+    let mut in_exponent = false;
+    let mut chars = section.chars().peekable();
     while let Some(c) = chars.next() {
         let run_char = matches!(c, '0' | '#' | '?' | '.' | ',');
         match c {
+            'E' | 'e'
+                if exponent.is_some()
+                    && !in_exponent
+                    && chars.peek().is_some_and(|n| *n == '+' || *n == '-') =>
+            {
+                chars.next();
+                out.push(c);
+                in_exponent = true;
+            }
+            '0' | '#' | '?' | '.' | ',' if in_exponent => {
+                out.push_str(exponent.as_deref().unwrap_or_default());
+                in_exponent = false;
+                // The rest of the exponent's placeholders are spent.
+                while chars.next_if(|n| "0#?,".contains(*n)).is_some() {}
+            }
             '0' | '#' | '?' | '.' | ',' => {
                 if !placed {
-                    if negative {
-                        out.push('-');
-                    }
                     out.push_str(&digits);
+                    signed = negative;
                     placed = true;
                     // With no placeholder anywhere the separator shapes
                     // nothing, so it survives beside the number.
@@ -535,7 +544,30 @@ fn render_number(section: &str, value: f64, epoch: Epoch) -> String {
         }
         in_run = run_char;
     }
+    // The minus leads the whole text, ahead of any literal: `"$"0` shows -5
+    // as `-$5`.
+    if signed {
+        out.insert(0, '-');
+    }
     out
+}
+
+/// The number as the section scales it, its digits laid into the
+/// placeholders, and the exponent text of scientific notation.
+fn digits_of(value: f64, spec: &Spec) -> (f64, String, Option<String>) {
+    // In scientific notation a percent sign or a trailing comma is only a
+    // character: the exponent does the scaling.
+    if let Some((places, plus)) = &spec.exponent {
+        let (mantissa, exponent) = scientific(value.abs(), spec, places, *plus);
+        return (value, mantissa, Some(exponent));
+    }
+    let mut n = value;
+    for _ in 0..spec.percent {
+        n *= 100.0;
+    }
+    n /= spec.scale;
+    let digits = format_fixed(n.abs(), &spec.integer, &spec.fraction, spec.thousands);
+    (n, digits, None)
 }
 
 /// The digit group separator a Russian Windows uses, which Excel prints.
@@ -825,9 +857,9 @@ fn scan(section: &str) -> Spec {
                 in_digits = true;
                 spec.placeholders = true;
                 if seen_point {
-                    spec.decimals += 1;
-                } else if c == '0' {
-                    spec.integer_digits += 1;
+                    spec.fraction.push(c);
+                } else {
+                    spec.integer.push(c);
                 }
             }
             '.' => {
@@ -845,13 +877,11 @@ fn scan(section: &str) -> Spec {
             }
             '%' => spec.percent += 1,
             'E' | 'e' if chars.peek().is_some_and(|n| *n == '+' || *n == '-') => {
-                chars.next();
-                let mut count = 0;
-                while chars.peek().is_some_and(|n| *n == '0' || *n == '#') {
-                    chars.next();
-                    count += 1;
-                }
-                spec.exponent = Some(count.max(1));
+                let plus = chars.next() == Some('+');
+                // Every placeholder after the sign is the exponent's, even
+                // with characters between: `E+|00|`.
+                let places = chars.by_ref().filter(|n| "0#?".contains(*n)).collect();
+                spec.exponent = Some((places, plus));
             }
             _ => {}
         }
@@ -881,29 +911,70 @@ fn round_half_up(value: f64, decimals: usize) -> f64 {
     }
 }
 
-/// Renders a number with a fixed number of decimals, optionally grouped.
-fn format_fixed(value: f64, decimals: usize, min_integer: usize, thousands: bool) -> String {
+/// Renders a number into its placeholders, optionally grouped: rounded to
+/// as many decimals as there are placeholders after the point.
+fn format_fixed(value: f64, integer: &[char], fraction: &[char], thousands: bool) -> String {
+    let decimals = fraction.len();
     let rendered = format!("{:.decimals$}", round_half_up(value, decimals));
     let (int_part, frac) = rendered.split_once('.').unwrap_or((rendered.as_str(), ""));
+    lay_out(int_part, frac, (integer, fraction), thousands, false)
+}
 
-    let mut int_part = int_part.to_owned();
-    while int_part.len() < min_integer {
-        int_part.insert(0, '0');
-    }
-    // `#` with no `0` before the point drops a lone leading zero: `#.##` renders
-    // 0.5 as ".5".
-    if min_integer == 0 && int_part == "0" {
-        int_part.clear();
-    }
-
-    let mut out = if thousands {
-        group(&int_part)
+/// Lays the digits of a number into placeholders, the integer part from the
+/// right and the fraction from the left. Where a digit is missing, or the
+/// fraction's is a trailing zero, `0` shows a zero, `?` a space and `#`
+/// nothing; an integer part with more digits than placeholders shows them all.
+/// A lone zero before the point is no digit (`#.##` renders 0.5 as `.5`)
+/// unless `keep_zero` says it is.
+fn lay_out(
+    int_part: &str,
+    frac: &str,
+    (integer, fraction): (&[char], &[char]),
+    thousands: bool,
+    keep_zero: bool,
+) -> String {
+    let digits = if int_part == "0" && !keep_zero {
+        ""
     } else {
         int_part
     };
-    if !frac.is_empty() {
+    let missing = integer.len().saturating_sub(digits.len());
+    let mut spaces = 0;
+    let mut padded = String::with_capacity(missing + digits.len());
+    for place in &integer[..missing] {
+        match place {
+            '0' => padded.push('0'),
+            '?' => spaces += 1,
+            _ => {}
+        }
+    }
+    padded.push_str(digits);
+    let mut out = " ".repeat(spaces);
+    if thousands {
+        // A group separator among the spaces of `?` is a space too.
+        let grouped = group(
+            &out.split_off(0)
+                .chars()
+                .chain(padded.chars())
+                .collect::<String>(),
+        );
+        let blank = grouped.len() - grouped.trim_start_matches([' ', ',']).len();
+        out = " ".repeat(blank);
+        out.push_str(&grouped[blank..]);
+    } else {
+        out.push_str(&padded);
+    }
+
+    if !fraction.is_empty() {
+        let frac: Vec<char> = frac.chars().collect();
+        // Trailing zeros under `#` and `?` are not shown.
+        let mut shown = frac.len();
+        while shown > 0 && frac[shown - 1] == '0' && fraction[shown - 1] != '0' {
+            shown -= 1;
+        }
         out.push('.');
-        out.push_str(frac);
+        out.extend(&frac[..shown]);
+        out.extend(fraction[shown..].iter().filter(|p| **p == '?').map(|_| ' '));
     }
     out
 }
@@ -920,40 +991,61 @@ fn group(digits: &str) -> String {
     out
 }
 
-/// Renders scientific notation, as `0.00E+00` asks for.
-fn render_scientific(section: &str, value: f64, spec: &Spec, exp_digits: usize) -> String {
-    if value == 0.0 {
-        let mantissa = format_fixed(0.0, spec.decimals, spec.integer_digits.max(1), false);
-        return format!("{mantissa}E+{}", "0".repeat(exp_digits));
+/// Scientific notation, as `0.00E+00` asks for: the mantissa, and the
+/// exponent with its sign, each laid into its own placeholders.
+///
+/// The exponent is a multiple of the number of integer placeholders, so
+/// `##0.0E+0` is engineering notation and `0000.0E+0` moves in fours.
+fn scientific(value: f64, spec: &Spec, places: &[char], plus: bool) -> (String, String) {
+    let decimals = spec.fraction.len();
+    let step = i32::try_from(spec.integer.len().max(1)).unwrap_or(1);
+    let mut exp = 0;
+    let mut mantissa = 0.0;
+    if value != 0.0 && value.is_finite() {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "log10 of a finite f64 fits in i32"
+        )]
+        let magnitude = value.log10().floor() as i32;
+        exp = magnitude - magnitude.rem_euclid(step);
+        mantissa = round_half_up(value / 10f64.powi(exp), decimals);
+        // Rounding can carry into the next step: 9.99 at one decimal is 10.0.
+        if mantissa >= 10f64.powi(step) {
+            exp += step;
+            mantissa = round_half_up(value / 10f64.powi(exp), decimals);
+        }
     }
-    // `##0.0E+0` is engineering notation: three or more integer placeholders in
-    // the mantissa mean the exponent moves in steps of three. Only the digits
-    // before the decimal point count.
-    let step = section
-        .split(['E', 'e'])
-        .next()
-        .and_then(|m| m.split('.').next())
-        .map_or(1, |m| {
-            m.chars().filter(|c| "0#?".contains(*c)).count().max(1)
-        });
-    let step = if step >= 3 { 3 } else { 1 };
-
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "log10 of a finite f64 fits in i32"
-    )]
-    let mut exp = value.abs().log10().floor() as i32;
-    exp -= exp.rem_euclid(step);
-    let mantissa = value / 10f64.powi(exp);
-
-    let sign = if exp < 0 { '-' } else { '+' };
-    let minus = if value < 0.0 { "-" } else { "" };
-    format!(
-        "{minus}{}E{sign}{:0width$}",
-        format_fixed(mantissa.abs(), spec.decimals, 1, false),
-        exp.abs(),
-        width = exp_digits
-    )
+    let rendered = format!("{mantissa:.decimals$}");
+    let (int_part, frac) = rendered.split_once('.').unwrap_or((rendered.as_str(), ""));
+    // The mantissa always shows its integer digit: zero is `0.`, not `.`.
+    // A zero mantissa fills every integer placeholder with a zero, `#` and
+    // `?` too: Excel shows 0 under `##0.0E+0` as `000.0E+0`.
+    let zeros = vec!['0'; spec.integer.len()];
+    let integer = if mantissa == 0.0 {
+        &zeros
+    } else {
+        &spec.integer
+    };
+    let text = lay_out(
+        int_part,
+        frac,
+        (integer, &spec.fraction),
+        spec.thousands,
+        true,
+    );
+    let sign = match (exp < 0, plus) {
+        (true, _) => "-",
+        (false, true) => "+",
+        (false, false) => "",
+    };
+    let laid = lay_out(
+        &exp.unsigned_abs().to_string(),
+        "",
+        (places, &[]),
+        false,
+        true,
+    );
+    (text, format!("{sign}{laid}"))
 }
 
 /// Excel's `General` format.
@@ -1386,6 +1478,19 @@ mod tests {
 
     fn render(value: f64, code: &str) -> String {
         format(Value::Number(value), code, Epoch::Windows1900)
+    }
+
+    /// `#` and `?` after the point are optional digits: a trailing zero
+    /// under `#` is dropped and under `?` becomes a space, as `0` keeps it.
+    #[test]
+    fn optional_decimals_drop_or_blank_their_trailing_zeros() {
+        assert_eq!(render(1.5, "0.##"), "1.5");
+        assert_eq!(render(1.5, "0.??"), "1.5 ");
+        assert_eq!(render(1.5, "0.0#"), "1.5");
+        assert_eq!(render(1.0, "0.0#"), "1.0");
+        assert_eq!(render(2.0, "#,##0.##"), "2.");
+        assert_eq!(render(12.5, "???.?"), " 12.5");
+        assert_eq!(render(1234.5, "#,##0.##"), "1,234.5");
     }
 
     /// Compares two floats within a tolerance finer than any value under test.

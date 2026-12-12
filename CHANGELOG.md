@@ -37,6 +37,17 @@
 
 ### Fixed
 
+- Number formats: `#` and `?` after the decimal point are optional digits,
+  so `0.##` shows 1.5 as `1.5` and `0.??` as `1.5 ` (both gave `1.50`), and
+  `?` before the point pads with spaces. The minus of a one-section format
+  leads the text (`"$"0.00` shows -1 as `-$1.00`, not `$-1.00`).
+- Scientific formats, checked against the 248 results Excel cached in Apache
+  POI's `NumberFormatApproxTests.xlsx`: a lowercase `e` stays lowercase, `E-`
+  shows no sign on a positive exponent, the exponent is a multiple of the
+  number of integer placeholders (not of three), `?` and `#` in the exponent
+  pad with spaces or not at all, literals between the mantissa, the `E` and
+  the exponent stay where they are, and `%` or a trailing comma does not
+  scale the mantissa.
 - xls: the arrows of an auto filter (and of validation lists and pivot
   fields, drop-downs Excel draws for itself) were read as form controls and
   would have been written into xlsx as real drop-downs.
