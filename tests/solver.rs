@@ -1,6 +1,6 @@
 //! Solver on sheet models with answers worked out by hand.
 
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::io::Cursor;
 
@@ -308,4 +308,150 @@ fn simplex_reads_the_model_inside_the_bounds() {
     let solved = solve(&mut book, 0, &model).unwrap();
     assert_eq!(solved.status, SolverStatus::Optimal);
     assert!((num(&book, "C1") - 6.0).abs() < 1e-9);
+}
+
+/// Wyndor Glass (Hillier and Lieberman, Introduction to Operations Research):
+/// max 3x + 5y + z, plant 1 `x <= 4`, plant 2 `2y <= 12` against a cell,
+/// plant 3 `3x + 2y + 4z <= 18`. The textbook's shadow prices and ranges,
+/// plus z, which stays out: reduced cost 1 - 4 * 1 = -3, and it lifts the
+/// floor of x's coefficient from 0 to 0.75, where z would pay.
+fn wyndor(goal: SolverGoal) -> (Spreadsheet, SolverModel) {
+    let book = sheet(&[
+        ("A1", CellValue::Number(0.0)),
+        ("B1", CellValue::Number(0.0)),
+        ("C1", CellValue::Number(0.0)),
+        ("D1", CellValue::formula("3*A1+5*B1+C1")),
+        ("D2", CellValue::formula("-D1")),
+        ("E1", CellValue::formula("A1")),
+        ("E2", CellValue::formula("2*B1")),
+        ("F2", CellValue::Number(12.0)),
+        ("E3", CellValue::formula("3*A1+2*B1+4*C1")),
+    ]);
+    let objective = if goal == SolverGoal::Max {
+        at!("D1")
+    } else {
+        at!("D2")
+    };
+    let mut model = SolverModel::new(objective, goal, vec![range("A1:C1")]);
+    model.method = SolverMethod::SimplexLp;
+    model.constraints = vec![
+        le("E1", 4.0),
+        SolverConstraint {
+            cells: range("E2"),
+            relation: Relation::LessOrEqual,
+            bound: Bound::Cells(range("F2")),
+        },
+        le("E3", 18.0),
+    ];
+    (book, model)
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a.is_infinite() && b.is_infinite() && a.signum() == b.signum()) || (a - b).abs() < 1e-7
+}
+
+#[test]
+fn the_sensitivity_report_of_a_textbook_model() {
+    let inf = f64::INFINITY;
+    for goal in [SolverGoal::Max, SolverGoal::Min] {
+        let (mut book, model) = wyndor(goal);
+        let solved = solve(&mut book, 0, &model).unwrap();
+        assert_eq!(solved.status, SolverStatus::Optimal);
+        let report = solved.sensitivity.expect("an LP optimum has a report");
+        // Minimising -(3x + 5y + z) is the same model: every price and
+        // coefficient turns sign, and a coefficient's rise becomes a fall.
+        let s = if goal == SolverGoal::Max { 1.0 } else { -1.0 };
+
+        // (cell, value, reduced cost, coefficient, increase, decrease)
+        let variables = [
+            ("A1", 2.0, 0.0, 3.0, 4.5, 2.25),
+            ("B1", 6.0, 0.0, 5.0, inf, 3.0),
+            ("C1", 0.0, -3.0, 1.0, 3.0, inf),
+        ];
+        assert_eq!(report.variables.len(), 3);
+        for (got, (cell, value, reduced, coef, up, down)) in report.variables.iter().zip(variables)
+        {
+            let (up, down) = if s > 0.0 { (up, down) } else { (down, up) };
+            assert_eq!(got.cell, CellRef::parse(cell).unwrap());
+            assert!(close(got.value, value), "{cell} value {got:?}");
+            assert!(
+                close(got.reduced_cost, s * reduced),
+                "{cell} reduced cost {got:?}"
+            );
+            assert!(
+                close(got.coefficient, s * coef),
+                "{cell} coefficient {got:?}"
+            );
+            assert!(close(got.allowable_increase, up), "{cell} increase {got:?}");
+            assert!(
+                close(got.allowable_decrease, down),
+                "{cell} decrease {got:?}"
+            );
+        }
+
+        // (cell, value, shadow price, right side, increase, decrease)
+        let constraints = [
+            ("E1", 2.0, 0.0, 4.0, inf, 2.0),
+            ("E2", 12.0, 1.5, 12.0, 6.0, 6.0),
+            ("E3", 18.0, 1.0, 18.0, 6.0, 6.0),
+        ];
+        assert_eq!(report.constraints.len(), 3);
+        for (got, (cell, value, price, rhs, up, down)) in report.constraints.iter().zip(constraints)
+        {
+            assert_eq!(got.cell, CellRef::parse(cell).unwrap());
+            assert!(close(got.value, value), "{cell} value {got:?}");
+            assert!(
+                close(got.shadow_price, s * price),
+                "{cell} shadow price {got:?}"
+            );
+            assert!(close(got.right_side, rhs), "{cell} right side {got:?}");
+            assert!(close(got.allowable_increase, up), "{cell} increase {got:?}");
+            assert!(
+                close(got.allowable_decrease, down),
+                "{cell} decrease {got:?}"
+            );
+        }
+    }
+}
+
+/// A shadow price is what one more unit of the right side is worth: solving
+/// again with it raised says the same, inside the allowable range and not
+/// past it.
+#[test]
+fn a_shadow_price_is_what_solving_again_finds() {
+    let solve_with = |plant2: f64| {
+        let (mut book, model) = wyndor(SolverGoal::Max);
+        book.sheet_mut(0).unwrap().set(at!("F2"), plant2);
+        recalculate(&mut book, None, &Options::default());
+        solve(&mut book, 0, &model).unwrap().objective
+    };
+    let base = solve_with(12.0);
+    assert!(close(solve_with(13.0) - base, 1.5));
+    assert!(close(solve_with(18.0) - base, 6.0 * 1.5));
+    // Past the allowable increase of 6 the price is no longer 1.5.
+    assert!(solve_with(19.0) - solve_with(18.0) < 1.5 - 1e-6);
+}
+
+#[test]
+fn no_report_without_a_linear_optimum() {
+    let (mut book, mut model) = wyndor(SolverGoal::Max);
+    model.method = SolverMethod::GrgNonlinear;
+    assert!(solve(&mut book, 0, &model).unwrap().sensitivity.is_none());
+
+    let (mut book, mut model) = wyndor(SolverGoal::Max);
+    model.constraints.push(SolverConstraint {
+        cells: range("A1:C1"),
+        relation: Relation::Integer,
+        bound: Bound::None,
+    });
+    let solved = solve(&mut book, 0, &model).unwrap();
+    assert_eq!(solved.status, SolverStatus::Optimal);
+    assert!(
+        solved.sensitivity.is_none(),
+        "Excel gives no report for an integer model"
+    );
+
+    let (mut book, mut model) = wyndor(SolverGoal::Value(30.0));
+    model.objective = at!("D1");
+    assert!(solve(&mut book, 0, &model).unwrap().sensitivity.is_none());
 }

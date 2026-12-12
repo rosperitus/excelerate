@@ -4,6 +4,11 @@
 
 ### Added
 
+- Solver: `Solved::sensitivity`, Excel's Sensitivity report as data for an
+  optimum Simplex LP finds without integer constraints - reduced costs and
+  objective coefficient ranges of the variable cells, shadow prices and
+  right-side ranges of the constraints, read off the final tableau. Checked
+  against the textbook Wyndor Glass model and by solving again.
 - Trace Precedents and Trace Dependents: `formula::eval::precedents` lists
   what a formula reads, one rectangle per reference, a defined name followed
   to its ranges; in JS `precedents`/`precedentsAt` and
