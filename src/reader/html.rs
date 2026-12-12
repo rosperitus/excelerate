@@ -819,7 +819,7 @@ impl Build {
     /// `<col>`, which carries a width and nothing a cell could hold.
     fn style_attribute(&mut self, e: &Elem, target: Option<Range>, col: u32, row: Option<u32>) {
         let css = self.declarations(e);
-        let format = e.attr("data-format").filter(|_| row.is_some());
+        let format = attribute_format(e).filter(|_| row.is_some());
         if css.is_empty() && format.is_none() {
             return;
         }
@@ -834,7 +834,7 @@ impl Build {
             .and_then(|id| self.styles.get(id).cloned())
             .unwrap_or_default();
 
-        for declaration in css.split(';') {
+        for declaration in css_declarations(&css) {
             let Some((name, value)) = declaration.split_once(':') else {
                 continue;
             };
@@ -900,6 +900,7 @@ impl Build {
                         self.set_row_height(row, height);
                     }
                 }
+                "mso-number-format" if row.is_some() => style.number_format = excel_format(value),
                 // `direction` has no counterpart: the model keeps the reading
                 // order of a sheet, not of a cell.
                 _ => {}
@@ -1110,8 +1111,153 @@ fn typed_value(content: &str, e: Option<&Elem>) -> CellValue {
         Some("e") => {
             CellError::parse(text.trim()).map_or_else(|| CellValue::text(text), CellValue::Error)
         }
-        _ => super::csv::value_of(text),
+        _ => office_value(content, e).unwrap_or_else(|| super::csv::value_of(text)),
     }
+}
+
+/// The value Excel and `LibreOffice` write beside what a cell shows, on the
+/// clipboard and in a page saved from them: the text of
+/// `<td x:num="1234.5">1 234,50 ₽</td>` is the number format's output, the
+/// attribute is the number under it (`sdval` in `LibreOffice`). A bare `x:num`
+/// says the shown text is the number, a bare `x:str` that it is text even
+/// when it looks like a number. `x:fmla` is not read: the formula's references
+/// point at where the cells were, and a fragment lands at A1.
+fn office_value(content: &str, e: Option<&Elem>) -> Option<CellValue> {
+    let e = e?;
+    let given = |name: &str| e.attr(name).map(|v| if v.is_empty() { content } else { v });
+    if let Some(text) = given("x:str") {
+        return Some(CellValue::text(text));
+    }
+    if let Some(v) = given("x:bool") {
+        return Some(CellValue::Bool(matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "true" | "1"
+        )));
+    }
+    if let Some(error) = given("x:err").and_then(|v| CellError::parse(v.trim())) {
+        return Some(CellValue::Error(error));
+    }
+    given("x:num")
+        .or_else(|| e.attr("sdval"))
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|n| n.is_finite())
+        .map(CellValue::Number)
+}
+
+/// The number format of Excel's `mso-number-format`: a CSS string holding
+/// either a format code with its punctuation escaped (`"\#\,\#\#0\.00"`,
+/// `\0022` for a quote) or one of the named formats of Office HTML.
+// ponytail: names from the Office HTML reference, not checked against Excel's
+// own export; an unknown name is General.
+fn excel_format(value: &str) -> NumberFormat {
+    let value = value.trim();
+    let value = value
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
+        .unwrap_or(value);
+    if let Some(&(_, id)) = NAMED_FORMATS.iter().find(|(name, _)| *name == value) {
+        return NumberFormat::Builtin(id);
+    }
+    match value {
+        "General" | "General Number" => NumberFormat::General,
+        // Another name (`Long Date`): Title Case words, which a format code
+        // is not; read as a code its letters would print as days and seconds.
+        name if name.starts_with(|c: char| c.is_ascii_uppercase())
+            && name.chars().all(|c| c.is_ascii_alphabetic() || c == ' ') =>
+        {
+            NumberFormat::General
+        }
+        code => NumberFormat::Custom(css_unescape(code)),
+    }
+}
+
+/// The named formats of Office HTML and the built-in formats they stand for.
+pub(crate) const NAMED_FORMATS: [(&str, u16); 10] = [
+    ("Fixed", 2),
+    ("Standard", 4),
+    ("Percent", 10),
+    ("Scientific", 11),
+    ("Short Date", 14),
+    ("Medium Date", 15),
+    ("Medium Time", 18),
+    ("Short Time", 20),
+    ("Long Time", 21),
+    ("General Date", 22),
+];
+
+/// The number format a cell's attributes name: ours, then `LibreOffice`'s.
+fn attribute_format(e: &Elem) -> Option<&str> {
+    e.attr("data-format")
+        .or_else(|| e.attr("sdnum").and_then(libreoffice_format))
+}
+
+/// The format code of `LibreOffice`'s `sdnum="1033;0;#,##0.00"`: language,
+/// format language, code. The code may hold `;` between its sections.
+fn libreoffice_format(sdnum: &str) -> Option<&str> {
+    let code = sdnum.splitn(3, ';').nth(2)?.trim();
+    // `LibreOffice`'s name for General is a word, and a word read as a format
+    // code would print its letters as days and seconds.
+    (!code.is_empty()
+        && !code.eq_ignore_ascii_case("standard")
+        && !code.eq_ignore_ascii_case("general"))
+    .then_some(code)
+}
+
+/// A CSS string with its escapes resolved: `\` and up to six hex digits (and
+/// one space after them) is that code point, `\` and anything else is that
+/// character.
+fn css_unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let mut code = 0;
+        let mut digits = 0;
+        while digits < 6
+            && let Some(d) = chars.peek().and_then(|c| c.to_digit(16))
+        {
+            code = code * 16 + d;
+            digits += 1;
+            chars.next();
+        }
+        if digits == 0 {
+            out.extend(chars.next());
+            continue;
+        }
+        if chars.peek().is_some_and(char::is_ascii_whitespace) {
+            chars.next();
+        }
+        out.push(char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER));
+    }
+    out
+}
+
+/// CSS declarations split at `;`, except where the `;` is escaped or inside a
+/// quoted string, as it is between the sections of `mso-number-format`.
+fn css_declarations(css: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut quote = None;
+    let mut escaped = false;
+    for (at, c) in css.char_indices() {
+        match (c, quote) {
+            _ if escaped => escaped = false,
+            ('\\', _) => escaped = true,
+            ('"' | '\'', None) => quote = Some(c),
+            (c, Some(q)) if c == q => quote = None,
+            (';', None) => {
+                parts.push(&css[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&css[start..]);
+    parts
 }
 
 /// Vertical placement. HTML's word for the middle is `middle`, Excel's is
@@ -1551,5 +1697,78 @@ mod tests {
         let style = book.styles.get(id).expect("the style");
         assert!(style.font.bold);
         assert_eq!(style.number_format.code(), "0.00");
+    }
+
+    fn format_at(book: &Spreadsheet, at: &str) -> NumberFormat {
+        let ws = book.sheet(0).expect("one sheet");
+        let id = ws
+            .get(CellRef::parse(at).expect("an address"))
+            .expect("a cell")
+            .style;
+        book.styles
+            .get(id)
+            .expect("the style")
+            .number_format
+            .clone()
+    }
+
+    #[test]
+    fn excel_clipboard_html_keeps_the_values_under_the_shown_text() {
+        let html = r##"<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><style>
+            .xl65 {mso-number-format:"\[$Rp-421\]\#\,\#\#0\.00";}
+            .xl66 {mso-number-format:"Short Date";}
+            .xl67 {mso-number-format:"0\.00\;\[Red\]\\-0\.00"; color:red}
+            .xl68 {mso-number-format:"\0022$\0022\#\,\#\#0";}
+            .xl69 {mso-number-format:"Long Date";}
+            </style></head><body><table>
+            <tr><td class=xl65 x:num="10000">Rp10,000.00</td><td x:str>00123</td>
+                <td class=xl66 x:num="46368">12.12.2026</td><td x:num>42</td></tr>
+            <tr><td x:bool="TRUE">ИСТИНА</td><td x:err="#DIV/0!">#ДЕЛ/0!</td>
+                <td class=xl67 x:num="-1.5">-1,50</td><td class=xl68 x:num="7">$7</td>
+                <td class=xl69 x:num="1">1 января 1900</td></tr>
+            </table></body></html>"##;
+        let book = read_html_str(html);
+        let at = |a: &str| {
+            let ws = book.sheet(0).expect("one sheet");
+            ws.get(CellRef::parse(a).expect("an address"))
+                .expect("a cell")
+                .value
+                .clone()
+        };
+        assert_eq!(at("A1"), CellValue::Number(10000.0));
+        assert_eq!(at("B1"), CellValue::text("00123"));
+        assert_eq!(at("C1"), CellValue::Number(46368.0));
+        assert_eq!(at("D1"), CellValue::Number(42.0));
+        assert_eq!(at("A2"), CellValue::Bool(true));
+        assert_eq!(at("B2"), CellValue::Error(CellError::Div0));
+        assert_eq!(at("C2"), CellValue::Number(-1.5));
+        assert_eq!(format_at(&book, "A1").code(), "[$Rp-421]#,##0.00");
+        assert_eq!(format_at(&book, "C1"), NumberFormat::Builtin(14));
+        assert_eq!(format_at(&book, "C2").code(), r"0.00;[Red]\-0.00");
+        assert_eq!(format_at(&book, "D2").code(), r##""$"#,##0"##);
+        assert_eq!(format_at(&book, "E2"), NumberFormat::General);
+        // The `;` inside the quoted format does not end the declarations after it.
+        let ws = book.sheet(0).expect("one sheet");
+        let id = ws
+            .get(CellRef::parse("C2").expect("C2"))
+            .expect("a cell")
+            .style;
+        assert_ne!(
+            book.styles.get(id).expect("the style").font.color,
+            Color::default()
+        );
+    }
+
+    #[test]
+    fn libreoffice_html_keeps_the_value_and_its_format() {
+        let book = read_html_str(
+            r#"<table><tr><td sdval="10000" sdnum="1033;0;[$Rp-421]#,##0.00">Rp10,000.00</td>
+               <td sdval="3" sdnum="1033;0;Standard">3</td></tr></table>"#,
+        );
+        let ws = book.sheet(0).expect("one sheet");
+        let a1 = ws.get(CellRef::parse("A1").expect("A1")).expect("a cell");
+        assert_eq!(a1.value, CellValue::Number(10000.0));
+        assert_eq!(format_at(&book, "A1").code(), "[$Rp-421]#,##0.00");
+        assert_eq!(format_at(&book, "B1"), NumberFormat::General);
     }
 }

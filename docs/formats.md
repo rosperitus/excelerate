@@ -285,6 +285,22 @@ the attribute says `1234.5`), `data-formula` the formula, `data-format` the
 number format. Text that would read back as text anyway goes without them, so
 a sheet of plain labels costs nothing extra.
 
+Each cell also carries Excel's attributes for the same things - `x:num`,
+`x:str`, `x:bool`, `x:err`, and `mso-number-format` in its style's CSS rule
+(a built-in format by its Office name, such as `Short Date`, so Excel shows
+it in its own locale) - so a page copied into Excel or opened by it brings
+numbers and formats, not the text they show. Every text cell gets `x:str`:
+Excel reads more text as numbers than we do. Formulas go as their values;
+`x:fmla` would need the table to start at `A1`.
+
+Excel and LibreOffice do the same in their own dialects, on the clipboard and
+in a page saved from them, and the reader understands both: `x:num`, `x:str`,
+`x:bool`, `x:err` and the `mso-number-format` of a cell's class from Excel,
+`sdval` and `sdnum` from LibreOffice. So `<td class=xl65 x:num="10000">Rp10,000.00</td>`
+reads as the number 10000 under its own currency format, and `<td x:str>00123</td>`
+keeps its leading zeros. Excel's `x:fmla` is not read: its references point
+at where the cells were, and a fragment lands at `A1`.
+
 The catch nobody escapes: **a page has no cell addresses.** The grid always
 starts at `A1`, so a sheet whose used range began at row 5 comes back shifted
 up. Images, comments and document properties are not carried; relative CSS

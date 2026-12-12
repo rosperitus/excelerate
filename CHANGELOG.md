@@ -4,6 +4,16 @@
 
 ### Added
 
+- HTML from Excel and LibreOffice reads as values, not as the text they
+  show: `x:num`, `x:str`, `x:bool`, `x:err` and `mso-number-format` (Excel's
+  clipboard and Save as Web Page, and the "xls" exports that are really
+  HTML), `sdval` and `sdnum` (LibreOffice). A number shown as
+  `1 234,50 ₽` or a date shown as `12.12.2026` used to arrive as text.
+- The HTML writer writes the same attributes next to its own `data-` ones,
+  and the number format as `mso-number-format`, so a table copied into Excel
+  or opened by it gets numbers and formats; text cells are marked `x:str`,
+  so `00123` stays text.
+
 - Pictures and form controls in xls, both ways. The xls reader now reads the
   workbook's picture store (`MSODRAWINGGROUP`) and the pictures placed on
   each sheet (PNG, JPEG, BMP, TIFF, with their names and alternative text);
