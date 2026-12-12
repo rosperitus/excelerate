@@ -343,9 +343,10 @@ fn lex(s: &str) -> Result<Vec<Lexed>> {
             '#' => lex_error(&c, &mut i)?,
             '0'..='9' | '.' => lex_number(&c, &mut i)?,
             '\'' => lex_quoted_sheet(&c, &mut i)?,
-            // `[1]Sheet1!A1` names another workbook by its index; anything
-            // else in brackets at the front of a reference is a column of the
-            // table the formula sits in.
+            // `[1]Sheet1!A1` names another workbook by its index, and
+            // `[prices.xlsx]Sheet1!A1` by its file; anything else in brackets
+            // at the front of a reference is a column of the table the
+            // formula sits in.
             '[' if brackets_hold_an_index(&c, i) => lex_workbook_ref(&c, &mut i)?,
             '[' => lex_structured(&c, &mut i, None)?,
             c0 if is_name_char(c0) => {
@@ -454,15 +455,26 @@ fn lex_quoted_sheet(c: &[char], i: &mut usize) -> Result<Tok> {
     })
 }
 
-/// Whether the brackets at `i` hold a workbook index rather than a column.
+/// Whether the brackets at `i` name a workbook rather than a column.
 ///
 /// Excel numbers external workbooks, so `[1]` is a link and `[Amount]` is a
-/// column of the table the formula sits in.
+/// column of the table the formula sits in. A link can also be spelled by its
+/// file, `[prices.xlsx]Sheet1!A1`: brackets followed by a sheet name and `!`
+/// are never a column, which stands on its own.
 fn brackets_hold_an_index(c: &[char], i: usize) -> bool {
     let Some(close) = c[i..].iter().position(|&ch| ch == ']') else {
         return false;
     };
-    close > 1 && c[i + 1..i + close].iter().all(char::is_ascii_digit)
+    let inside = &c[i + 1..i + close];
+    if close > 1 && inside.iter().all(char::is_ascii_digit) {
+        return true;
+    }
+    let after = &c[i + close + 1..];
+    let sheet = after.iter().take_while(|&&ch| is_name_char(ch)).count();
+    close > 1
+        && !inside.iter().any(|ch| matches!(ch, '[' | '#' | '@' | '\''))
+        && sheet > 0
+        && after.get(sheet) == Some(&'!')
 }
 
 /// A structured reference: the brackets after a table name, or standing on

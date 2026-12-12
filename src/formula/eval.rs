@@ -1106,7 +1106,7 @@ impl<'a> Engine<'a> {
     }
 
     pub(crate) fn range(&mut self, origin: Origin, sheet: Option<&str>, range: Range) -> Value {
-        if let Some((book, name)) = sheet.and_then(external_ref) {
+        if let Some((book, name)) = sheet.and_then(|s| external_ref(self.book, s)) {
             return self.external(book, name, range);
         }
         let Some(index) = self.sheet_index(origin, sheet) else {
@@ -3081,7 +3081,43 @@ impl<'b> Refs<'b> {
 
 /// Splits `[1]Sheet1` into the workbook's index in [`Spreadsheet::external`]
 /// and the sheet name inside it.
-fn external_ref(sheet: &str) -> Option<(usize, &str)> {
-    let (index, name) = sheet.strip_prefix('[')?.split_once(']')?;
-    Some((index.parse::<usize>().ok()?.checked_sub(1)?, name))
+/// The link and the sheet a qualifier like `[1]Sheet1` names: `[N]` is the
+/// N-th link, and `[prices.xlsx]` or `C:\work\[prices.xlsx]` the link whose
+/// path ends in that file, compared without case. A file no link points at
+/// is a link that is not there, which the caller answers with `#REF!`.
+fn external_ref<'s>(book: &Spreadsheet, sheet: &'s str) -> Option<(usize, &'s str)> {
+    let (folder, rest) = sheet.split_once('[')?;
+    let (file, name) = rest.split_once(']')?;
+    if folder.is_empty()
+        && let Ok(index) = file.parse::<usize>()
+    {
+        return Some((index.checked_sub(1)?, name));
+    }
+    let index = book
+        .external
+        .iter()
+        .position(|link| link.path.as_deref().is_some_and(|p| names_file(p, file)))
+        .unwrap_or(book.external.len());
+    Some((index, name))
+}
+
+/// Whether a link's path - a `file:///` URL, a Windows path or a relative
+/// one, with `%20` for a space - ends in the file `name`.
+fn names_file(path: &str, name: &str) -> bool {
+    let last = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let mut decoded = Vec::with_capacity(last.len());
+    let mut bytes = last.bytes();
+    while let Some(b) = bytes.next() {
+        let hex = |b: Option<u8>| b.and_then(|b| char::from(b).to_digit(16));
+        if b == b'%' {
+            let mut ahead = bytes.clone();
+            if let (Some(hi), Some(lo)) = (hex(ahead.next()), hex(ahead.next())) {
+                decoded.extend(u8::try_from(hi * 16 + lo));
+                bytes = ahead;
+                continue;
+            }
+        }
+        decoded.push(b);
+    }
+    String::from_utf8_lossy(&decoded).to_lowercase() == name.to_lowercase()
 }
