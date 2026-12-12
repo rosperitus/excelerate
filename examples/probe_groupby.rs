@@ -83,7 +83,10 @@ fn main() -> Fallible {
 /// sorts by value have no ties.
 fn data_sheet() -> Result<Worksheet, Box<dyn std::error::Error>> {
     let mut data = Worksheet::new("Данные")?;
-    for (c, name) in ["Год", "Регион", "Товар", "Сумма", "Кол-во"].iter().enumerate() {
+    for (c, name) in ["Год", "Регион", "Товар", "Сумма", "Кол-во"]
+        .iter()
+        .enumerate()
+    {
         data.set_at(1, u32::try_from(c)? + 1, *name)?;
     }
     let rows = [

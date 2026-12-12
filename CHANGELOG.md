@@ -4,6 +4,17 @@
 
 ### Added
 
+- An xlsb writer, `writer::write_xlsb` and `write_xlsb_to`: values, shared
+  strings with their runs, formulas as tokens with cached results (array
+  formulas included), defined names, the whole cell style, column widths,
+  row heights and outline, merges, the sheet view, the auto filter's custom
+  conditions, print options, margins and page setup, sheet visibility, the
+  active tab, the epoch, the theme and the document properties. Hyperlinks,
+  notes, tables, drawings, conditional formatting, validation, protection
+  and pivot tables are not written yet. The `convert` example writes
+  `.xlsb`.
+- The xlsb reader takes the sheet zoom and the row's own style.
+
 - `GROUPBY` and `PIVOTBY` follow Microsoft's description further: left
   out, the total depth subtotals every level of fields (it used to stop at
   the grand total), `PIVOTBY` subtotals rows and columns at depth 2 and
@@ -41,6 +52,12 @@
   be refused; it still is without the `formulas` feature.
 
 ### Fixed
+
+- The xls writer wrote `$C$5:$C5` as the single cell `$C$5`: an area whose
+  corners meet but whose `$` signs differ is an area, and grows when the
+  formula is copied down. The same compiler now writes xlsb.
+- An xlsb theme tint is rounded both ways, so -0.25 written by xlsx reads
+  the same from xlsb; it lost its last digit and could overflow.
 
 - A new 2016 chart gets the style and colour parts Excel writes beside
   it. Without them Excel 2019 removed the whole drawing, shapes included.

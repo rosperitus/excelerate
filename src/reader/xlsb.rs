@@ -378,7 +378,12 @@ fn color(data: &[u8], at: usize) -> Option<crate::style::Color> {
         // and this crate keeps it in millionths.
         3 => Color::Theme {
             id: index,
-            tint: (tint * 1_000_000) / 32767,
+            // Rounded, so that a tint xlsx writes as a fraction of 32767
+            // (-0.249977111117893 is -8191/32767) reads the same from both.
+            tint: i32::try_from(
+                (i64::from(tint) * 2_000_000 + 32767 * i64::from(tint.signum())) / (2 * 32767),
+            )
+            .unwrap_or(0),
         },
         _ => Color::Auto,
     })
@@ -903,21 +908,29 @@ fn row_properties(body: &[u8], default_height: u16) -> RowProperties {
             .map(|twips| f64::from(twips) / 20.0),
         custom_height: flags & 0x20 != 0,
         hidden: flags & 0x10 != 0,
-        // The row's own style is not read: which bit says the row has one
-        // rather than inheriting it is not settled, and a wrong one would
-        // paint every row with the style of whatever `ixfe` happened to hold.
-        style: None,
+        // `fGhostDirty` says `ixfe` is the row's own format rather than
+        // whatever the field happened to hold.
+        style: (flags & 0x40 != 0)
+            .then(|| u32_at(body, 4))
+            .flatten()
+            .map(StyleId::from_index),
         outline_level: flags & 0x07,
         collapsed: flags & 0x08 != 0,
     }
 }
 
-/// A `BrtBeginWsView`: what the sheet shows and where it is scrolled to.
-///
-/// The zoom is not read: every sheet of the workbook this was checked against
-/// sits at 100 %, so which of the record's numbers is the zoom could not be
-/// told apart from the ones that are not.
+/// A `BrtBeginWsView`: what the sheet shows, where it is scrolled to, and
+/// its zoom - current, normal and page layout, at 18, 20 and 24. A zoom of
+/// 100 % is the default xlsx leaves unsaid, so it reads as none.
 fn sheet_view(view: &mut SheetView, body: &[u8]) {
+    let zoom = |at: usize| {
+        u16_at(body, at)
+            .filter(|z| ![0, 100].contains(z))
+            .map(u32::from)
+    };
+    view.zoom_scale = zoom(18);
+    view.zoom_scale_normal = zoom(20);
+    view.zoom_scale_page_layout = zoom(24);
     let Some(flags) = u16_at(body, 0) else {
         return;
     };

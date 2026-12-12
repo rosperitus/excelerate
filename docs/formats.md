@@ -281,9 +281,9 @@ units (`em`, `%`) and `direction` are ignored.
 
 ## xlsb - BIFF12
 
-Read-only. The xlsx package with its XML parts replaced by record streams: a
-record is a number, a length and that many bytes, both numbers written seven
-bits at a time.
+The xlsx package with its XML parts replaced by record streams: a record is
+a number, a length and that many bytes, both numbers written seven bits at a
+time.
 
 What comes across: values of every type, shared strings, formulas (decompiled
 from their tokens, shared and array formulas expanded onto every cell that
@@ -314,6 +314,30 @@ Four sharp edges:
   a height, every fill an automatic foreground, every pane its selection. Those
   are read as the default, so the same workbook in either format gives the
   same model rather than one full of noise.
+
+Writing - `writer::write_xlsb` (or `.xlsb` in the `convert` example) - puts
+back what the reader takes, plus the zoom, the row's own style, print
+options, margins and page setup, the theme and the document properties.
+Formulas are compiled to tokens with their cached results; one the format
+cannot hold (a structured reference, `LET` and `LAMBDA`, which have no
+token, text over 255 characters) is written as its value. Functions newer
+than the format are called through hidden `_xlfn.` names, the way Excel
+stores them.
+
+```rust,no_run
+use excelerate::writer::write_xlsb;
+
+let book = excelerate::reader::read("report.xlsx")?;
+write_xlsb(&book, "report.xlsb")?;
+# Ok::<(), excelerate::Error>(())
+```
+
+Not written yet: hyperlinks, notes, tables, drawings, conditional
+formatting, data validation, protection, headers and footers, pivot tables.
+A dynamic array goes out as a Ctrl+Shift+Enter array. Two things the binary
+cannot say read back differently: a cell protection that only repeats the
+default, and a row whose height equals the sheet's default - both come back
+as unset.
 
 ## SYLK, Gnumeric, SpreadsheetML 2003
 

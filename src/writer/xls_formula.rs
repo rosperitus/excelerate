@@ -1,5 +1,10 @@
-//! Compiling a formula into BIFF8 tokens: the mirror of
-//! `reader::xls_formula`.
+//! Compiling a formula into BIFF8 tokens, or into the BIFF12 tokens of
+//! xlsb: the mirror of `reader::xls_formula`.
+//!
+//! BIFF12 uses the same tokens with wider fields: a row in four bytes, a
+//! column in fourteen bits, a string counted in a word and always in UTF-16.
+//! It numbers the functions Excel 2007 added, and stores a newer one as a
+//! name of the workbook itself rather than of an add-in book.
 //!
 //! The parsed tree is walked in post-order, each node leaving its tokens
 //! after its operands'. Three things the tree does not say have to be put
@@ -38,8 +43,11 @@ pub struct Links {
     /// `EXTERNSHEET` entries: book (0 this one, 1 the add-ins), first and
     /// last sheet.
     pub externs: Vec<(u16, u16, u16)>,
-    /// Function names stored through the add-in book, in `EXTERNNAME` order.
+    /// Function names stored through the add-in book, in `EXTERNNAME` order;
+    /// in xlsb, the names of the workbook that follow its defined names.
     pub add_ins: Vec<String>,
+    /// Whether the tokens are xlsb's.
+    biff12: bool,
 }
 
 /// The book index of this workbook in the `SUPBOOK` list.
@@ -58,6 +66,16 @@ impl Links {
             names,
             externs: Vec::new(),
             add_ins: Vec::new(),
+            biff12: false,
+        }
+    }
+
+    /// The same, for the BIFF12 tokens of xlsb.
+    #[must_use]
+    pub fn biff12(sheets: Vec<String>, names: Vec<(String, Option<usize>)>) -> Self {
+        Self {
+            biff12: true,
+            ..Self::new(sheets, names)
         }
     }
 
@@ -100,6 +118,12 @@ impl Links {
                 self.add_ins.push(name.to_owned());
                 self.add_ins.len() - 1
             });
+        if self.biff12 {
+            // The workbook's own book, as Excel writes it: the function is a
+            // name of the book, after its defined names.
+            let entry = self.extern_entry((OWN_BOOK, 0, 0))?;
+            return Some((entry, u16::try_from(self.names.len() + position + 1).ok()?));
+        }
         let entry = self.extern_entry((ADD_IN_BOOK, NO_SHEET, NO_SHEET))?;
         Some((entry, u16::try_from(position + 1).ok()?))
     }
@@ -228,7 +252,11 @@ impl Compiler<'_> {
         match expr {
             Expr::Number(n) => self.number(*n),
             Expr::Text(text) => {
-                let text = short_text(text)?;
+                let text = if self.links.biff12 {
+                    wide_text(text)?
+                } else {
+                    short_text(text)?
+                };
                 self.push(&[0x17]);
                 self.push(&text);
             }
@@ -331,6 +359,9 @@ impl Compiler<'_> {
         };
         let (row1, row2) = (range.start.row.index(), range.end.row.index());
         let (col1, col2) = (range.start.col.index(), range.end.col.index());
+        if self.links.biff12 {
+            return self.wide_range(sheet_entry, [row1, row2, col1, col2], anchors, class);
+        }
         // A whole column in the model runs to row 1048576; in BIFF8 to 65536.
         let row2 = if row1 == 0 && row2 == MAX_ROW - 1 {
             0xFFFF
@@ -353,7 +384,10 @@ impl Compiler<'_> {
             }
             Some(field)
         };
-        let single = range.start == range.end;
+        // `$C$5:$C5` is an area that happens to be one cell now and grows
+        // when it is copied down; only a corner anchored like the other is
+        // a cell.
+        let single = range.start == range.end && anchors.is_single();
         let base = match (single, sheet_entry.is_some()) {
             (true, false) => 0x24,
             (false, false) => 0x25,
@@ -379,9 +413,56 @@ impl Compiler<'_> {
         Some(())
     }
 
+    /// A cell or an area in BIFF12: a row in four bytes, a column in
+    /// fourteen bits with the two relative flags above it.
+    fn wide_range(
+        &mut self,
+        sheet_entry: Option<u16>,
+        [row1, row2, col1, col2]: [u32; 4],
+        anchors: Anchors,
+        class: Class,
+    ) -> Option<()> {
+        let col = |value: u32, absolute_col: bool, absolute_row: bool| {
+            let mut field = u16::try_from(value).ok().filter(|&c| c <= 0x3FFF)?;
+            if !absolute_col {
+                field |= 0x4000;
+            }
+            if !absolute_row {
+                field |= 0x8000;
+            }
+            Some(field)
+        };
+        let single = row1 == row2 && col1 == col2 && anchors.is_single();
+        let base = match (single, sheet_entry.is_some()) {
+            (true, false) => 0x24,
+            (false, false) => 0x25,
+            (true, true) => 0x3A,
+            (false, true) => 0x3B,
+        };
+        self.push(&[base + class.delta()]);
+        if let Some(entry) = sheet_entry {
+            self.push(&entry.to_le_bytes());
+        }
+        self.push(&row1.to_le_bytes());
+        if !single {
+            self.push(&row2.to_le_bytes());
+        }
+        self.push(&col(col1, anchors.start_col, anchors.start_row)?.to_le_bytes());
+        if !single {
+            self.push(&col(col2, anchors.end_col, anchors.end_row)?.to_le_bytes());
+        }
+        Some(())
+    }
+
     fn call(&mut self, name: &str, args: &[Expr], class: Class) -> Option<()> {
         let count = u8::try_from(args.len()).ok()?;
         let Some(function) = biff_functions::by_name(name) else {
+            let upper = name.to_ascii_uppercase();
+            if let Some(index) =
+                biff_functions::extended_index(&upper).filter(|_| self.links.biff12)
+            {
+                return self.call_extended(index, args, count, class);
+            }
             return self.call_by_name(name, args, count, class);
         };
         if count < function.min || count > function.max {
@@ -412,10 +493,30 @@ impl Compiler<'_> {
         self.operand(arg, class, union)
     }
 
+    /// A function xlsb numbers past the BIFF8 table: the counted call token,
+    /// its arguments taken as references, as for a function stored by name.
+    fn call_extended(&mut self, index: u16, args: &[Expr], count: u8, class: Class) -> Option<()> {
+        for arg in args {
+            self.argument(arg, Class::Reference)?;
+        }
+        let delta = result_class(b'V', class).delta();
+        self.push(&[0x22 + delta, count]);
+        self.push(&index.to_le_bytes());
+        Some(())
+    }
+
     /// A function with no number: an add-in function, or one newer than the
     /// format, stored as a call to function 255 whose first operand names it.
     fn call_by_name(&mut self, name: &str, args: &[Expr], count: u8, class: Class) -> Option<()> {
-        let stored = if biff_functions::ADD_IN.contains(&name) {
+        let upper = name.to_ascii_uppercase();
+        // A function Excel did not know when it saved (`_xludf.`) is stored
+        // bare, as Excel stores it; one already marked as newer keeps its
+        // mark rather than gaining a second.
+        let stored = if let Some(rest) = upper.strip_prefix("_XLUDF.") {
+            rest.to_owned()
+        } else if let Some(rest) = upper.strip_prefix("_XLFN.") {
+            format!("_xlfn.{rest}")
+        } else if biff_functions::ADD_IN.contains(&name) && !self.links.biff12 {
             name.to_owned()
         } else {
             format!("_xlfn.{name}")
@@ -518,6 +619,11 @@ impl Compiler<'_> {
             return None;
         }
         self.push(&[0x60, 0, 0, 0, 0, 0, 0, 0]);
+        if self.links.biff12 {
+            // BIFF12 leaves fourteen unused bytes after the token, not seven.
+            self.push(&[0; 7]);
+            return wide_array(&mut self.out.extra, rows, cols);
+        }
         let extra = &mut self.out.extra;
         extra.push(u8::try_from(cols - 1).ok()?);
         extra.extend_from_slice(&u16::try_from(rows.len() - 1).ok()?.to_le_bytes());
@@ -563,6 +669,57 @@ const fn result_class(returns: u8, wanted: Class) -> Class {
         (b'A', _) | (_, Class::Array) => Class::Array,
         _ => Class::Value,
     }
+}
+
+/// An array constant's values as BIFF12 keeps them: the rows and the
+/// columns as counts, then each value with a kind numbered afresh - 0 a
+/// number, 1 a string counted in four bytes, 2 a logical, 4 an error, the
+/// last two padded to eight bytes as the reader takes them.
+fn wide_array(extra: &mut Vec<u8>, rows: &[Vec<Expr>], cols: usize) -> Option<()> {
+    extra.extend_from_slice(&u32::try_from(rows.len()).ok()?.to_le_bytes());
+    extra.extend_from_slice(&u32::try_from(cols).ok()?.to_le_bytes());
+    for value in rows.iter().flatten() {
+        match value {
+            Expr::Number(n) => {
+                extra.push(0x00);
+                extra.extend_from_slice(&n.to_le_bytes());
+            }
+            Expr::Unary(UnaryOp::Neg, inner) => match **inner {
+                Expr::Number(n) => {
+                    extra.push(0x00);
+                    extra.extend_from_slice(&(-n).to_le_bytes());
+                }
+                _ => return None,
+            },
+            Expr::Text(text) => {
+                let units: Vec<u16> = text.encode_utf16().collect();
+                extra.push(0x01);
+                extra.extend_from_slice(&u32::try_from(units.len()).ok()?.to_le_bytes());
+                for unit in units {
+                    extra.extend_from_slice(&unit.to_le_bytes());
+                }
+            }
+            Expr::Bool(b) => extra.extend_from_slice(&[0x02, u8::from(*b), 0, 0, 0, 0, 0, 0, 0]),
+            Expr::Error(e) => {
+                extra.extend_from_slice(&[0x04, error_code(*e), 0, 0, 0, 0, 0, 0, 0]);
+            }
+            _ => return None,
+        }
+    }
+    Some(())
+}
+
+/// A BIFF12 string token's body: a count in a word, then UTF-16.
+fn wide_text(text: &str) -> Option<Vec<u8>> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if units.len() > 255 {
+        return None;
+    }
+    let mut out = u16::try_from(units.len()).ok()?.to_le_bytes().to_vec();
+    for unit in units {
+        out.extend_from_slice(&unit.to_le_bytes());
+    }
+    Some(out)
 }
 
 /// A string token's body: a one-byte count, a flags byte, the characters.

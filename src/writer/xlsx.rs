@@ -691,7 +691,7 @@ pub(super) fn relative_target(base: &str, target: &str) -> String {
 /// reference only resolves against this part. Writing styles that point at a
 /// theme without shipping one produces a file Excel refuses to open, so the
 /// standard palette goes out with every workbook.
-const THEME: &str = concat!(
+pub(super) const THEME: &str = concat!(
     r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
     r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office Theme">"#,
     "<a:themeElements><a:clrScheme name=\"Office\">",

@@ -11,7 +11,9 @@
 #![allow(clippy::expect_used, clippy::print_stdout)]
 
 use excelerate::reader::read;
-use excelerate::writer::{write_csv, write_html, write_ods, write_xls, xlsx::write_xlsx};
+use excelerate::writer::{
+    write_csv, write_html, write_ods, write_xls, write_xlsb, xlsx::write_xlsx,
+};
 
 /// Whether a path carries one of these extensions.
 fn has_extension(path: &str, wanted: &[&str]) -> bool {
@@ -39,6 +41,8 @@ fn main() {
         write_html(&book, &output)
     } else if has_extension(&output, &["xls"]) {
         write_xls(&book, &output)
+    } else if has_extension(&output, &["xlsb"]) {
+        write_xlsb(&book, &output)
     } else {
         write_xlsx(&book, &output)
     }

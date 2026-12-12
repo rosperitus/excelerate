@@ -2377,7 +2377,17 @@ pub fn extended(index: u16) -> Option<(&'static str, Option<u8>)> {
 /// BIFF8 table.
 #[must_use]
 pub fn is_extended(name: &str) -> bool {
-    EXTENDED.iter().any(|(_, n, _)| *n == name)
+    extended_index(name).is_some()
+}
+
+/// The number xlsb gives a function past the BIFF8 table, by its name in
+/// capitals.
+#[must_use]
+pub fn extended_index(name: &str) -> Option<u16> {
+    EXTENDED
+        .iter()
+        .find(|(_, n, _)| *n == name)
+        .map(|(number, _, _)| *number)
 }
 
 /// The numbered function a name stands for, ignoring case.

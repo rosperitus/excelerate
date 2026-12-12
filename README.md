@@ -554,7 +554,7 @@ The whole JS API is in [docs/wasm.md](docs/wasm.md) and the package's
 | xlsx (OOXML) | ✅ | ✅ |
 | xls (BIFF8) | ✅ | ✅ |
 | xls (BIFF5, Excel 5 and 95) | ✅ | — |
-| xlsb (BIFF12) | ✅ | — |
+| xlsb (BIFF12) | ✅ | ✅ |
 | ods (OpenDocument) | ✅ | ✅ |
 | CSV | ✅ | ✅ |
 | HTML | ✅ | ✅ |

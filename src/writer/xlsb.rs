@@ -1,0 +1,1539 @@
+//! Writing xlsb (BIFF12): the mirror of `reader::xlsb`.
+//!
+//! The package is xlsx's with the workbook, its sheets, styles and shared
+//! strings as record streams. The records and their order follow what Excel
+//! writes for a plain workbook, minus the "future record" wrappers
+//! (`BrtACBegin`/`BrtACEnd`) a reader may skip.
+//!
+//! What is written: values, shared strings with their runs, formulas as
+//! tokens with their cached results (array formulas included), defined names,
+//! the whole cell style, column widths, row heights and outline, merges, the
+//! sheet view with panes and selections, the auto filter with its custom
+//! conditions, sheet visibility, the active tab, the epoch, the theme and the
+//! document properties.
+//!
+//! ponytail: everything else a sheet holds - hyperlinks, notes, tables,
+//! drawings, conditional formatting, validation, protection, print setup,
+//! pivot tables - is not written; xlsb spells each in records of its own, and
+//! each is its own piece of work. Dynamic arrays go out as Ctrl+Shift+Enter
+//! arrays: their mark lives in a metadata part this writer does not make.
+
+use super::xls_formula::{self, Compiled, Links, Place};
+use super::xmlesc::escape;
+use crate::error::{Error, Result};
+use crate::formula::eval::{Engine, Origin};
+use crate::formula::value::Value as FormulaValue;
+use crate::model::{
+    CellValue, PanePosition, PaneState, Selection, SheetVisibility, Spreadsheet, TextRun, Worksheet,
+};
+use crate::shared::date::Epoch;
+use crate::style::{
+    Alignment, Borders, Color, DiagonalDirection, Fill, Font, FontScheme, HorizontalAlign,
+    NumberFormat, Pattern, Protection, ProtectionState, Script, Style, Underline, VerticalAlign,
+};
+use crate::{CellRef, Range};
+use std::collections::{BTreeSet, HashMap};
+use std::fmt::Write as _;
+use std::io::{Seek, Write};
+
+/// Record numbers this writer uses.
+mod record {
+    pub const ROW_HDR: u16 = 0;
+    pub const CELL_BLANK: u16 = 1;
+    pub const CELL_ERROR: u16 = 3;
+    pub const CELL_BOOL: u16 = 4;
+    pub const CELL_REAL: u16 = 5;
+    pub const CELL_ISST: u16 = 7;
+    pub const FMLA_STRING: u16 = 8;
+    pub const FMLA_NUM: u16 = 9;
+    pub const FMLA_BOOL: u16 = 10;
+    pub const FMLA_ERROR: u16 = 11;
+    pub const SST_ITEM: u16 = 19;
+    pub const NAME: u16 = 39;
+    pub const FONT: u16 = 43;
+    pub const FMT: u16 = 44;
+    pub const FILL: u16 = 45;
+    pub const BORDER: u16 = 46;
+    pub const XF: u16 = 47;
+    pub const STYLE: u16 = 48;
+    pub const COL_INFO: u16 = 60;
+    pub const FILE_VERSION: u16 = 128;
+    pub const BEGIN_SHEET: u16 = 129;
+    pub const END_SHEET: u16 = 130;
+    pub const BEGIN_BOOK: u16 = 131;
+    pub const END_BOOK: u16 = 132;
+    pub const BEGIN_WS_VIEWS: u16 = 133;
+    pub const END_WS_VIEWS: u16 = 134;
+    pub const BEGIN_BOOK_VIEWS: u16 = 135;
+    pub const END_BOOK_VIEWS: u16 = 136;
+    pub const BEGIN_WS_VIEW: u16 = 137;
+    pub const END_WS_VIEW: u16 = 138;
+    pub const BEGIN_BUNDLE_SHS: u16 = 143;
+    pub const END_BUNDLE_SHS: u16 = 144;
+    pub const BEGIN_SHEET_DATA: u16 = 145;
+    pub const END_SHEET_DATA: u16 = 146;
+    pub const WS_PROP: u16 = 147;
+    pub const WS_DIM: u16 = 148;
+    pub const PANE: u16 = 151;
+    pub const SEL: u16 = 152;
+    pub const WB_PROP: u16 = 153;
+    pub const BUNDLE_SH: u16 = 156;
+    pub const CALC_PROP: u16 = 157;
+    pub const BOOK_VIEW: u16 = 158;
+    pub const BEGIN_SST: u16 = 159;
+    pub const END_SST: u16 = 160;
+    pub const BEGIN_AFILTER: u16 = 161;
+    pub const END_AFILTER: u16 = 162;
+    pub const BEGIN_FILTER_COLUMN: u16 = 163;
+    pub const END_FILTER_COLUMN: u16 = 164;
+    pub const BEGIN_CUSTOM_FILTERS: u16 = 172;
+    pub const END_CUSTOM_FILTERS: u16 = 173;
+    pub const CUSTOM_FILTER: u16 = 174;
+    pub const MERGE_CELL: u16 = 176;
+    pub const BEGIN_MERGE_CELLS: u16 = 177;
+    pub const END_MERGE_CELLS: u16 = 178;
+    pub const BEGIN_STYLE_SHEET: u16 = 278;
+    pub const END_STYLE_SHEET: u16 = 279;
+    pub const PRINT_OPTIONS: u16 = 477;
+    pub const MARGINS: u16 = 476;
+    pub const PAGE_SETUP: u16 = 478;
+    pub const BEGIN_EXTERNALS: u16 = 353;
+    pub const END_EXTERNALS: u16 = 354;
+    pub const SUP_SELF: u16 = 357;
+    pub const EXTERN_SHEET: u16 = 362;
+    pub const BEGIN_COL_INFOS: u16 = 390;
+    pub const END_COL_INFOS: u16 = 391;
+    pub const ARR_FMLA: u16 = 426;
+    pub const WS_FMT_INFO: u16 = 485;
+    pub const BEGIN_DXFS: u16 = 505;
+    pub const END_DXFS: u16 = 506;
+    pub const BEGIN_TABLE_STYLES: u16 = 508;
+    pub const END_TABLE_STYLES: u16 = 509;
+    pub const BEGIN_FILLS: u16 = 603;
+    pub const END_FILLS: u16 = 604;
+    pub const BEGIN_FONTS: u16 = 611;
+    pub const END_FONTS: u16 = 612;
+    pub const BEGIN_BORDERS: u16 = 613;
+    pub const END_BORDERS: u16 = 614;
+    pub const BEGIN_FMTS: u16 = 615;
+    pub const END_FMTS: u16 = 616;
+    pub const BEGIN_CELL_XFS: u16 = 617;
+    pub const END_CELL_XFS: u16 = 618;
+    pub const BEGIN_STYLES: u16 = 619;
+    pub const END_STYLES: u16 = 620;
+    pub const BEGIN_CELL_STYLE_XFS: u16 = 626;
+    pub const END_CELL_STYLE_XFS: u16 = 627;
+}
+
+/// The first number a custom number format takes, past the built-in ones.
+const FIRST_CUSTOM_FORMAT: u16 = 164;
+
+/// Writes a workbook to an xlsb file.
+///
+/// # Errors
+/// [`Error::Xlsb`] if the file cannot be written or the workbook has no sheets.
+pub fn write_xlsb(book: &Spreadsheet, path: impl AsRef<std::path::Path>) -> Result<()> {
+    let file = std::fs::File::create(path).map_err(|e| Error::Xlsb(e.to_string()))?;
+    write_xlsb_to(book, std::io::BufWriter::new(file))
+}
+
+/// The same, to any seekable sink.
+///
+/// # Errors
+/// As [`write_xlsb`].
+pub fn write_xlsb_to<W: Write + Seek>(book: &Spreadsheet, sink: W) -> Result<()> {
+    if book.sheets().is_empty() {
+        return Err(Error::Xlsb("cannot write a workbook with no sheets".into()));
+    }
+    let prepared = super::properties::prepare(std::borrow::Cow::Borrowed(book));
+    let book: &Spreadsheet = &prepared;
+    let plan = Plan::new(book);
+
+    let mut parts: Vec<(String, Vec<u8>)> = vec![
+        (
+            "[Content_Types].xml".into(),
+            content_types(book).into_bytes(),
+        ),
+        ("_rels/.rels".into(), root_rels(book).into_bytes()),
+        ("xl/workbook.bin".into(), workbook(book, &plan)),
+        (
+            "xl/_rels/workbook.bin.rels".into(),
+            workbook_rels(book).into_bytes(),
+        ),
+        ("xl/styles.bin".into(), styles(&plan.styles)),
+        (
+            "xl/theme/theme1.xml".into(),
+            book.theme
+                .as_deref()
+                .unwrap_or(super::xlsx::THEME)
+                .as_bytes()
+                .to_vec(),
+        ),
+        ("xl/sharedStrings.bin".into(), shared_strings(&plan)),
+    ];
+    for (index, sheet) in book.sheets().iter().enumerate() {
+        parts.push((
+            format!("xl/worksheets/sheet{}.bin", index + 1),
+            worksheet(sheet, index, &plan),
+        ));
+    }
+    for doc in &book.doc_props {
+        if let Some(part) = book.parts.iter().find(|p| p.path == doc.target) {
+            parts.push((part.path.clone(), part.data.clone()));
+        }
+    }
+
+    let mut zip = zip::ZipWriter::new(sink);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for (name, body) in parts {
+        zip.start_file::<_, ()>(name, options)
+            .map_err(|e| Error::Xlsb(e.to_string()))?;
+        zip.write_all(&body)
+            .map_err(|e| Error::Xlsb(e.to_string()))?;
+    }
+    zip.finish().map_err(|e| Error::Xlsb(e.to_string()))?;
+    Ok(())
+}
+
+/// Appends a record: its number and its length seven bits at a time, then
+/// the body.
+fn record(out: &mut Vec<u8>, id: u16, body: &[u8]) {
+    let low = u8::try_from(id & 0x7F).unwrap_or(0);
+    if id < 0x80 {
+        out.push(low);
+    } else {
+        out.push(low | 0x80);
+        out.push(u8::try_from(id >> 7).unwrap_or(0));
+    }
+    let mut size = body.len();
+    loop {
+        let byte = u8::try_from(size & 0x7F).unwrap_or(0);
+        size >>= 7;
+        out.push(if size == 0 { byte } else { byte | 0x80 });
+        if size == 0 {
+            break;
+        }
+    }
+    out.extend_from_slice(body);
+}
+
+/// An `XLWideString`: a count of UTF-16 units, then the units.
+fn wide(out: &mut Vec<u8>, text: &str) {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    out.extend_from_slice(&u32::try_from(units.len()).unwrap_or(0).to_le_bytes());
+    for unit in units {
+        out.extend_from_slice(&unit.to_le_bytes());
+    }
+}
+
+fn u32_of(value: usize) -> [u8; 4] {
+    u32::try_from(value).unwrap_or(u32::MAX).to_le_bytes()
+}
+
+/// A rectangle as `RfX` lays it out: first row, last row, first column, last
+/// column.
+fn rfx(out: &mut Vec<u8>, range: Range) {
+    for value in [
+        range.start.row.index(),
+        range.end.row.index(),
+        range.start.col.index(),
+        range.end.col.index(),
+    ] {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+}
+
+/// What is worked out before anything is written: the formulas compiled (they
+/// decide what the workbook part declares), the shared strings and the style
+/// tables.
+struct Plan {
+    links: Links,
+    compiled: HashMap<(usize, CellRef), (Compiled, CellValue)>,
+    /// The values formulas BIFF12 cannot hold are written as.
+    values: HashMap<(usize, CellRef), CellValue>,
+    names: Vec<Option<Compiled>>,
+    strings: Vec<Pooled>,
+    string_index: HashMap<Pooled, u32>,
+    string_uses: usize,
+    styles: StylePlan,
+}
+
+/// A shared string: its text and, for rich text, where each run starts in
+/// UTF-16 units with the font it is drawn in.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Pooled {
+    text: String,
+    runs: Vec<(u16, u16)>,
+}
+
+impl Plan {
+    fn new(book: &Spreadsheet) -> Self {
+        let mut styles = StylePlan::new(book.styles.all());
+        let mut plan = Self {
+            links: Links::biff12(
+                book.sheets().iter().map(|s| s.title().to_owned()).collect(),
+                book.defined_names
+                    .iter()
+                    .map(|n| (n.name.clone(), n.sheet))
+                    .collect(),
+            ),
+            compiled: HashMap::new(),
+            values: HashMap::new(),
+            names: Vec::new(),
+            strings: Vec::new(),
+            string_index: HashMap::new(),
+            string_uses: 0,
+            styles: StylePlan::default(),
+        };
+        let mut engine = Engine::new(book);
+        for (index, sheet) in book.sheets().iter().enumerate() {
+            for (at, cell) in sheet.iter() {
+                let value = match &cell.value {
+                    CellValue::Formula { formula, cached } => {
+                        let value = match cached {
+                            Some(cached) => (**cached).clone(),
+                            None => from_formula(engine.eval(Origin::new(index, at), formula)),
+                        };
+                        let compiled =
+                            crate::formula::parser::parse(formula)
+                                .ok()
+                                .and_then(|expr| {
+                                    xls_formula::compile(&expr, Place::Cell(index), &mut plan.links)
+                                });
+                        if let Some(compiled) = compiled {
+                            plan.compiled.insert((index, at), (compiled, value));
+                            continue;
+                        }
+                        // A formula BIFF12 cannot hold is written as the
+                        // value it came out as.
+                        plan.values.insert((index, at), value.clone());
+                        value
+                    }
+                    other => other.clone(),
+                };
+                let base = book
+                    .styles
+                    .get(cell.style)
+                    .map(|s| s.font.clone())
+                    .unwrap_or_default();
+                if let Some(pooled) = pooled(&value, &base, &mut styles) {
+                    plan.string_uses += 1;
+                    if !plan.string_index.contains_key(&pooled) {
+                        let next = u32::try_from(plan.strings.len()).unwrap_or(u32::MAX);
+                        plan.string_index.insert(pooled.clone(), next);
+                        plan.strings.push(pooled);
+                    }
+                }
+            }
+        }
+        for name in &book.defined_names {
+            let compiled = crate::formula::parser::parse(&name.formula)
+                .ok()
+                .and_then(|expr| {
+                    xls_formula::compile(&expr, Place::Name(name.sheet), &mut plan.links)
+                });
+            plan.names.push(compiled);
+        }
+        plan.styles = styles;
+        plan
+    }
+
+    /// The shared string a value is stored as, if it is text.
+    fn string(&self, value: &CellValue, base: &Font, styles: &StylePlan) -> Option<u32> {
+        let key = match value {
+            CellValue::Text(text) => Pooled {
+                text: text.to_string(),
+                runs: Vec::new(),
+            },
+            CellValue::RichText(runs) => rich(runs, base, |font| styles.font_index(font)),
+            _ => return None,
+        };
+        self.string_index.get(&key).copied()
+    }
+}
+
+/// The shared string of a text value, adding the fonts of its runs to the
+/// font table.
+fn pooled(value: &CellValue, base: &Font, styles: &mut StylePlan) -> Option<Pooled> {
+    match value {
+        CellValue::Text(text) => Some(Pooled {
+            text: text.to_string(),
+            runs: Vec::new(),
+        }),
+        CellValue::RichText(runs) => Some(rich(runs, base, |font| styles.add_font(font))),
+        _ => None,
+    }
+}
+
+/// Rich text as the string table keeps it. A run's font is the cell's with
+/// what the run changes laid over it: a run names a whole font record.
+fn rich(runs: &[TextRun], base: &Font, mut font_index: impl FnMut(&Font) -> u16) -> Pooled {
+    let mut text = String::new();
+    let mut starts = Vec::new();
+    for run in runs {
+        let at = u16::try_from(text.encode_utf16().count()).unwrap_or(u16::MAX);
+        let font = run
+            .font
+            .as_ref()
+            .map_or_else(|| base.clone(), |diff| base.with(diff));
+        starts.push((at, font_index(&font)));
+        text.push_str(&run.text);
+    }
+    Pooled { text, runs: starts }
+}
+
+/// A computed result as a cell value.
+fn from_formula(value: FormulaValue) -> CellValue {
+    match value {
+        FormulaValue::Number(n) => CellValue::Number(n),
+        FormulaValue::Text(t) => CellValue::Text(t.into()),
+        FormulaValue::Bool(b) => CellValue::Bool(b),
+        FormulaValue::Error(e) => CellValue::Error(e),
+        FormulaValue::Lambda(_) => CellValue::Error(crate::error::CellError::Calc),
+        FormulaValue::Array(rows) => rows
+            .first()
+            .and_then(|line| line.first())
+            .cloned()
+            .map_or(CellValue::Empty, from_formula),
+        FormulaValue::Blank => CellValue::Empty,
+    }
+}
+
+/// The style tables: each cell style split into the pieces the format keeps
+/// apart, every piece once.
+#[derive(Default)]
+struct StylePlan {
+    formats: Vec<String>,
+    fonts: Vec<Font>,
+    fills: Vec<Fill>,
+    borders: Vec<Borders>,
+    /// Per cell style: format, font, fill and border numbers, and the style.
+    xfs: Vec<([u16; 4], Style)>,
+}
+
+impl StylePlan {
+    fn new(all: &[Style]) -> Self {
+        let mut plan = Self {
+            // Excel reserves the first two fills, and wants a font and a
+            // border at index 0 even where nothing uses one.
+            fills: vec![
+                Fill::default(),
+                Fill {
+                    pattern: Pattern::Named("gray125"),
+                    ..Fill::default()
+                },
+            ],
+            fonts: vec![all.first().map(|s| s.font.clone()).unwrap_or_default()],
+            borders: vec![Borders::default()],
+            ..Self::default()
+        };
+        for style in all {
+            let format = match &style.number_format {
+                NumberFormat::General => 0,
+                NumberFormat::Builtin(id) => *id,
+                NumberFormat::Custom(code) => {
+                    let at = plan
+                        .formats
+                        .iter()
+                        .position(|c| c == code)
+                        .unwrap_or_else(|| {
+                            plan.formats.push(code.clone());
+                            plan.formats.len() - 1
+                        });
+                    FIRST_CUSTOM_FORMAT + u16::try_from(at).unwrap_or(0)
+                }
+            };
+            let font = plan.add_font(&style.font);
+            let fill = index_of(&mut plan.fills, &style.fill);
+            let border = index_of(&mut plan.borders, &style.borders);
+            plan.xfs.push(([format, font, fill, border], style.clone()));
+        }
+        if plan.xfs.is_empty() {
+            plan.xfs.push(([0; 4], Style::default()));
+        }
+        plan
+    }
+
+    fn add_font(&mut self, font: &Font) -> u16 {
+        index_of(&mut self.fonts, font)
+    }
+
+    fn font_index(&self, font: &Font) -> u16 {
+        self.fonts
+            .iter()
+            .position(|f| f == font)
+            .and_then(|i| u16::try_from(i).ok())
+            .unwrap_or(0)
+    }
+}
+
+/// Where `value` sits in `table`, added at the end when it is not there.
+fn index_of<T: Clone + PartialEq>(table: &mut Vec<T>, value: &T) -> u16 {
+    let at = table.iter().position(|t| t == value).unwrap_or_else(|| {
+        table.push(value.clone());
+        table.len() - 1
+    });
+    u16::try_from(at).unwrap_or(0)
+}
+
+/// A `BrtColor`: the kind (and whether the RGB is meaningful) in the first
+/// byte, an index, a tint, then red, green, blue and alpha.
+fn color(out: &mut Vec<u8>, color: &Color) {
+    match color {
+        Color::Auto => out.extend_from_slice(&[0x01, 0, 0, 0, 0, 0, 0, 0]),
+        Color::Indexed(index) => {
+            out.extend_from_slice(&[0x02, u8::try_from(*index).unwrap_or(0), 0, 0, 0, 0, 0, 0]);
+        }
+        Color::Argb(argb) => {
+            let [alpha, red, green, blue] = argb.to_be_bytes();
+            out.extend_from_slice(&[0x05, 0, 0, 0, red, green, blue, alpha]);
+        }
+        Color::Theme { id, tint } => {
+            // The tint runs from -32767 to 32767 where the model keeps
+            // millionths of -1.0 to 1.0.
+            let scaled =
+                (i64::from(*tint) * 2 * 32767 + 1_000_000 * i64::from(tint.signum())) / 2_000_000;
+            let tint = i16::try_from(scaled.clamp(-32767, 32767)).unwrap_or(0);
+            out.extend_from_slice(&[0x06, u8::try_from(*id).unwrap_or(0)]);
+            out.extend_from_slice(&tint.to_le_bytes());
+            out.extend_from_slice(&[0, 0, 0, 0xFF]);
+        }
+    }
+}
+
+fn font_record(font: &Font) -> Vec<u8> {
+    let mut out = Vec::with_capacity(32 + font.name.len() * 2);
+    // The height in twips; the model keeps hundredths of a point.
+    out.extend_from_slice(&u16::try_from(font.size / 5).unwrap_or(220).to_le_bytes());
+    let mut flags = 0u16;
+    if font.italic {
+        flags |= 0x02;
+    }
+    if font.strike {
+        flags |= 0x08;
+    }
+    out.extend_from_slice(&flags.to_le_bytes());
+    out.extend_from_slice(&(if font.bold { 700u16 } else { 400 }).to_le_bytes());
+    out.extend_from_slice(
+        &(match font.script {
+            Script::Superscript => 1u16,
+            Script::Subscript => 2,
+            Script::Baseline => 0,
+        })
+        .to_le_bytes(),
+    );
+    out.push(match font.underline {
+        Underline::Single => 1,
+        Underline::Double => 2,
+        Underline::SingleAccounting => 0x21,
+        Underline::DoubleAccounting => 0x22,
+        Underline::None => 0,
+    });
+    out.push(font.family.and_then(|v| u8::try_from(v).ok()).unwrap_or(0));
+    out.push(font.charset.and_then(|v| u8::try_from(v).ok()).unwrap_or(0));
+    out.push(0);
+    color(&mut out, &font.color);
+    out.push(match font.scheme {
+        Some(FontScheme::Major) => 1,
+        Some(FontScheme::Minor) => 2,
+        _ => 0,
+    });
+    wide(&mut out, &font.name);
+    out
+}
+
+/// The patterns in the order the format numbers them.
+const PATTERNS: [&str; 19] = [
+    "none",
+    "solid",
+    "mediumGray",
+    "darkGray",
+    "lightGray",
+    "darkHorizontal",
+    "darkVertical",
+    "darkDown",
+    "darkUp",
+    "darkGrid",
+    "darkTrellis",
+    "lightHorizontal",
+    "lightVertical",
+    "lightDown",
+    "lightUp",
+    "lightGrid",
+    "lightTrellis",
+    "gray125",
+    "gray0625",
+];
+
+/// The border line styles in the order the format numbers them.
+const LINES: [&str; 14] = [
+    "none",
+    "thin",
+    "medium",
+    "dashed",
+    "dotted",
+    "thick",
+    "double",
+    "hair",
+    "mediumDashed",
+    "dashDot",
+    "mediumDashDot",
+    "dashDotDot",
+    "mediumDashDotDot",
+    "slantDashDot",
+];
+
+fn fill_record(fill: &Fill) -> Vec<u8> {
+    let mut out = Vec::with_capacity(68);
+    let pattern = PATTERNS
+        .iter()
+        .position(|p| *p == fill.pattern.as_str())
+        .unwrap_or(0);
+    out.extend_from_slice(&u32_of(pattern));
+    color(&mut out, &fill.foreground);
+    color(&mut out, &fill.background);
+    // No gradient: its kind, five angles and edges, and no stops.
+    out.extend_from_slice(&[0; 4 + 5 * 8 + 4]);
+    out
+}
+
+fn border_record(borders: &Borders) -> Vec<u8> {
+    let mut out = Vec::with_capacity(51);
+    out.push(match borders.diagonal_direction {
+        DiagonalDirection::Down => 0x01,
+        DiagonalDirection::Up => 0x02,
+        DiagonalDirection::Both => 0x03,
+        DiagonalDirection::None => 0,
+    });
+    // Top, bottom, left, right, diagonal: not the order xlsx writes them in.
+    for side in [
+        &borders.top,
+        &borders.bottom,
+        &borders.left,
+        &borders.right,
+        &borders.diagonal,
+    ] {
+        let line = LINES
+            .iter()
+            .position(|l| *l == side.style.as_str())
+            .unwrap_or(0);
+        out.push(u8::try_from(line).unwrap_or(0));
+        out.push(0);
+        color(&mut out, &side.color);
+    }
+    out
+}
+
+/// The alignment and protection bits of a `BrtXF`.
+fn xf_flags(alignment: &Alignment, protection: Protection) -> u16 {
+    let horizontal = match alignment.horizontal {
+        HorizontalAlign::Left => 1,
+        HorizontalAlign::Center => 2,
+        HorizontalAlign::Right => 3,
+        HorizontalAlign::Fill => 4,
+        HorizontalAlign::Justify => 5,
+        HorizontalAlign::CenterContinuous => 6,
+        HorizontalAlign::Distributed => 7,
+        HorizontalAlign::General => 0,
+    };
+    let vertical: u16 = match alignment.vertical {
+        VerticalAlign::Top => 0,
+        VerticalAlign::Center => 1,
+        VerticalAlign::Justify => 3,
+        VerticalAlign::Distributed => 4,
+        VerticalAlign::Bottom => 2,
+    };
+    let mut flags = horizontal | (vertical << 3);
+    if alignment.wrap_text {
+        flags |= 0x0040;
+    }
+    if alignment.shrink_to_fit {
+        flags |= 0x0100;
+    }
+    flags |= u16::try_from(alignment.reading_order & 0x03).unwrap_or(0) << 10;
+    if protection.locked != ProtectionState::Off {
+        flags |= 0x1000;
+    }
+    if protection.hidden == ProtectionState::On {
+        flags |= 0x2000;
+    }
+    flags
+}
+
+fn xf_record(parent: u16, pieces: [u16; 4], style: &Style) -> Vec<u8> {
+    let [format, font, fill, border] = pieces;
+    let mut out = Vec::with_capacity(16);
+    for value in [parent, format, font, fill, border] {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+    out.push(u8::try_from(style.alignment.text_rotation).unwrap_or(0));
+    out.push(u8::try_from(style.alignment.indent).unwrap_or(0));
+    out.extend_from_slice(&xf_flags(&style.alignment, style.protection).to_le_bytes());
+    // Which parts differ from the named style: alignment and protection
+    // always, as Excel marks them, the rest where they are not the first.
+    let mut differs = 0x0004 | 0x0020;
+    for (bit, piece) in [(0x01, format), (0x02, font), (0x08, border), (0x10, fill)] {
+        if piece != 0 {
+            differs |= bit;
+        }
+    }
+    out.extend_from_slice(&u16::to_le_bytes(differs));
+    out
+}
+
+fn styles(plan: &StylePlan) -> Vec<u8> {
+    let mut out = Vec::new();
+    record(&mut out, record::BEGIN_STYLE_SHEET, &[]);
+    record(&mut out, record::BEGIN_FMTS, &u32_of(plan.formats.len()));
+    for (i, code) in plan.formats.iter().enumerate() {
+        let mut body = (FIRST_CUSTOM_FORMAT + u16::try_from(i).unwrap_or(0))
+            .to_le_bytes()
+            .to_vec();
+        wide(&mut body, code);
+        record(&mut out, record::FMT, &body);
+    }
+    record(&mut out, record::END_FMTS, &[]);
+    record(&mut out, record::BEGIN_FONTS, &u32_of(plan.fonts.len()));
+    for font in &plan.fonts {
+        record(&mut out, record::FONT, &font_record(font));
+    }
+    record(&mut out, record::END_FONTS, &[]);
+    record(&mut out, record::BEGIN_FILLS, &u32_of(plan.fills.len()));
+    for fill in &plan.fills {
+        record(&mut out, record::FILL, &fill_record(fill));
+    }
+    record(&mut out, record::END_FILLS, &[]);
+    record(&mut out, record::BEGIN_BORDERS, &u32_of(plan.borders.len()));
+    for borders in &plan.borders {
+        record(&mut out, record::BORDER, &border_record(borders));
+    }
+    record(&mut out, record::END_BORDERS, &[]);
+    // One named style, Normal, which every cell style hangs from.
+    record(&mut out, record::BEGIN_CELL_STYLE_XFS, &u32_of(1));
+    record(
+        &mut out,
+        record::XF,
+        &xf_record(0xFFFF, [0; 4], &Style::default()),
+    );
+    record(&mut out, record::END_CELL_STYLE_XFS, &[]);
+    record(&mut out, record::BEGIN_CELL_XFS, &u32_of(plan.xfs.len()));
+    for (pieces, style) in &plan.xfs {
+        record(&mut out, record::XF, &xf_record(0, *pieces, style));
+    }
+    record(&mut out, record::END_CELL_XFS, &[]);
+    record(&mut out, record::BEGIN_STYLES, &u32_of(1));
+    // Normal: the named style 0, built in, at no outline level.
+    let mut normal = vec![0, 0, 0, 0, 0x01, 0x00, 0x00, 0xFF];
+    wide(&mut normal, "Normal");
+    record(&mut out, record::STYLE, &normal);
+    record(&mut out, record::END_STYLES, &[]);
+    record(&mut out, record::BEGIN_DXFS, &u32_of(0));
+    record(&mut out, record::END_DXFS, &[]);
+    let mut tables = u32_of(0).to_vec();
+    wide(&mut tables, "TableStyleMedium2");
+    wide(&mut tables, "PivotStyleLight16");
+    record(&mut out, record::BEGIN_TABLE_STYLES, &tables);
+    record(&mut out, record::END_TABLE_STYLES, &[]);
+    record(&mut out, record::END_STYLE_SHEET, &[]);
+    out
+}
+
+fn shared_strings(plan: &Plan) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut head = u32_of(plan.string_uses).to_vec();
+    head.extend_from_slice(&u32_of(plan.strings.len()));
+    record(&mut out, record::BEGIN_SST, &head);
+    for string in &plan.strings {
+        let mut body = vec![u8::from(!string.runs.is_empty())];
+        wide(&mut body, &string.text);
+        if !string.runs.is_empty() {
+            body.extend_from_slice(&u32_of(string.runs.len()));
+            for (at, font) in &string.runs {
+                body.extend_from_slice(&at.to_le_bytes());
+                body.extend_from_slice(&font.to_le_bytes());
+            }
+        }
+        record(&mut out, record::SST_ITEM, &body);
+    }
+    record(&mut out, record::END_SST, &[]);
+    out
+}
+
+/// A `CellParsedFormula` (or the formula of a name or an array): the tokens
+/// and the data past them, each with its length.
+fn formula(out: &mut Vec<u8>, compiled: &Compiled) {
+    out.extend_from_slice(&u32_of(compiled.tokens.len()));
+    out.extend_from_slice(&compiled.tokens);
+    out.extend_from_slice(&u32_of(compiled.extra.len()));
+    out.extend_from_slice(&compiled.extra);
+}
+
+fn workbook(book: &Spreadsheet, plan: &Plan) -> Vec<u8> {
+    let mut out = Vec::new();
+    record(&mut out, record::BEGIN_BOOK, &[]);
+    // The application that wrote the file, as Excel 2010 and later say it.
+    let mut version = vec![0u8; 16];
+    for text in ["xl", "7", "7", "27328"] {
+        wide(&mut version, text);
+    }
+    record(&mut out, record::FILE_VERSION, &version);
+    let mut properties = (0x0001_0020u32 | u32::from(book.epoch == Epoch::Mac1904))
+        .to_le_bytes()
+        .to_vec();
+    properties.extend_from_slice(&164_011u32.to_le_bytes());
+    wide(&mut properties, "");
+    record(&mut out, record::WB_PROP, &properties);
+    record(&mut out, record::BEGIN_BOOK_VIEWS, &[]);
+    let mut view = Vec::with_capacity(29);
+    for value in [0u32, 0, 0x5A00, 0x22B0, 600] {
+        view.extend_from_slice(&value.to_le_bytes());
+    }
+    view.extend_from_slice(&0u32.to_le_bytes());
+    view.extend_from_slice(&u32_of(book.active_index()));
+    view.push(0x78);
+    record(&mut out, record::BOOK_VIEW, &view);
+    record(&mut out, record::END_BOOK_VIEWS, &[]);
+    record(&mut out, record::BEGIN_BUNDLE_SHS, &[]);
+    for (i, sheet) in book.sheets().iter().enumerate() {
+        let mut body = u32_of(match sheet.visibility {
+            SheetVisibility::Hidden => 1,
+            SheetVisibility::VeryHidden => 2,
+            SheetVisibility::Visible => 0,
+        })
+        .to_vec();
+        body.extend_from_slice(&u32_of(i + 1));
+        wide(&mut body, &format!("rId{}", i + 1));
+        wide(&mut body, sheet.title());
+        record(&mut out, record::BUNDLE_SH, &body);
+    }
+    record(&mut out, record::END_BUNDLE_SHS, &[]);
+    if !plan.links.externs.is_empty() {
+        record(&mut out, record::BEGIN_EXTERNALS, &[]);
+        record(&mut out, record::SUP_SELF, &[]);
+        let mut body = u32_of(plan.links.externs.len()).to_vec();
+        for &(book, first, last) in &plan.links.externs {
+            // The sheet numbers are signed: BIFF8's 0xFFFE and 0xFFFF are -2
+            // and -1 here.
+            for value in [book, first, last] {
+                let wide = if value >= 0xFFFE {
+                    i32::from(value) - 0x1_0000
+                } else {
+                    i32::from(value)
+                };
+                body.extend_from_slice(&wide.to_le_bytes());
+            }
+        }
+        record(&mut out, record::EXTERN_SHEET, &body);
+        record(&mut out, record::END_EXTERNALS, &[]);
+    }
+    for (name, compiled) in book.defined_names.iter().zip(&plan.names) {
+        record(
+            &mut out,
+            record::NAME,
+            &name_record(name, compiled.as_ref()),
+        );
+    }
+    for function in &plan.links.add_ins {
+        record(&mut out, record::NAME, &function_name(function));
+    }
+    // Recalculation as Excel sets it: automatic, a hundred iterations of
+    // 0.001 when they are on, one thread more than none.
+    let mut calc = Vec::with_capacity(26);
+    calc.extend_from_slice(&0u32.to_le_bytes());
+    calc.extend_from_slice(&1u32.to_le_bytes());
+    calc.extend_from_slice(&100u32.to_le_bytes());
+    calc.extend_from_slice(&0.001f64.to_le_bytes());
+    calc.extend_from_slice(&1i32.to_le_bytes());
+    calc.extend_from_slice(&0x006Au16.to_le_bytes());
+    record(&mut out, record::CALC_PROP, &calc);
+    record(&mut out, record::END_BOOK, &[]);
+    out
+}
+
+/// A `BrtName`. A built-in name is stored bare with a flag; a name whose
+/// formula BIFF12 cannot hold keeps its place - formulas reach names by
+/// position - with `#REF!` for a formula.
+fn name_record(name: &crate::model::DefinedName, compiled: Option<&Compiled>) -> Vec<u8> {
+    let builtin = name.name.strip_prefix("_xlnm.");
+    let mut flags = u32::from(name.hidden);
+    if builtin.is_some() {
+        flags |= 0x20;
+    }
+    let mut out = flags.to_le_bytes().to_vec();
+    out.push(0);
+    out.extend_from_slice(
+        &name
+            .sheet
+            .map_or(u32::MAX, |s| u32::try_from(s).unwrap_or(0))
+            .to_le_bytes(),
+    );
+    wide(&mut out, builtin.unwrap_or(&name.name));
+    let broken = Compiled {
+        tokens: vec![0x1C, xls_formula::error_code(crate::error::CellError::Ref)],
+        extra: Vec::new(),
+    };
+    formula(&mut out, compiled.unwrap_or(&broken));
+    match &name.comment {
+        Some(comment) => wide(&mut out, comment),
+        None => out.extend_from_slice(&u32::MAX.to_le_bytes()),
+    }
+    out
+}
+
+/// The name a function with no number is called through, as Excel writes
+/// one. A function newer than the format (`_xlfn.`) is hidden, a function, a
+/// future function, with `#NAME?` for a formula and five empty strings; one
+/// Excel does not know is a hidden name with no formula at all.
+fn function_name(name: &str) -> Vec<u8> {
+    if !name.starts_with("_xlfn.") {
+        let mut out = 0x0000_0001u32.to_le_bytes().to_vec();
+        out.push(0);
+        out.extend_from_slice(&u32::MAX.to_le_bytes());
+        wide(&mut out, name);
+        out.extend_from_slice(&[0; 8]);
+        out.extend_from_slice(&u32::MAX.to_le_bytes());
+        return out;
+    }
+    let mut out = 0x0002_000Bu32.to_le_bytes().to_vec();
+    out.push(0);
+    out.extend_from_slice(&u32::MAX.to_le_bytes());
+    wide(&mut out, name);
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&[0x1C, xls_formula::error_code(crate::error::CellError::Name)]);
+    out.extend_from_slice(&0u32.to_le_bytes());
+    for _ in 0..5 {
+        out.extend_from_slice(&u32::MAX.to_le_bytes());
+    }
+    out
+}
+
+/// The row height a sheet falls back on, in twips: fifteen points.
+const DEFAULT_ROW_HEIGHT: u16 = 300;
+
+fn twips(points: f64) -> u16 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a row height is at most 409 points"
+    )]
+    let twips = (points * 20.0).round().clamp(0.0, 8190.0) as u16;
+    twips
+}
+
+fn worksheet(sheet: &Worksheet, index: usize, plan: &Plan) -> Vec<u8> {
+    let mut out = Vec::new();
+    record(&mut out, record::BEGIN_SHEET, &[]);
+    // Flags as Excel sets them, no tab colour, no sync, the code name.
+    let mut properties = vec![0xC9, 0x04, 0x02, 0x00, 0x40, 0, 0, 0, 0, 0, 0];
+    properties.extend_from_slice(&u32::MAX.to_le_bytes());
+    properties.extend_from_slice(&u32::MAX.to_le_bytes());
+    wide(
+        &mut properties,
+        sheet.properties.code_name.as_deref().unwrap_or(""),
+    );
+    record(&mut out, record::WS_PROP, &properties);
+    let mut dimension = Vec::with_capacity(16);
+    rfx(
+        &mut dimension,
+        sheet.dimension().unwrap_or_else(|| {
+            let corner = CellRef::from_row_col(1, 1).unwrap_or_default();
+            Range::new(corner, corner)
+        }),
+    );
+    record(&mut out, record::WS_DIM, &dimension);
+    sheet_view(&mut out, sheet);
+
+    let default_height = sheet.default_row_height.map_or(DEFAULT_ROW_HEIGHT, twips);
+    let mut format = Vec::with_capacity(12);
+    format.extend_from_slice(&u32::MAX.to_le_bytes());
+    format.extend_from_slice(&8u16.to_le_bytes());
+    format.extend_from_slice(&default_height.to_le_bytes());
+    format.extend_from_slice(&0u16.to_le_bytes());
+    let row_levels = sheet
+        .rows
+        .values()
+        .map(|r| r.outline_level)
+        .max()
+        .unwrap_or(0);
+    let col_levels = sheet
+        .columns
+        .iter()
+        .map(|c| c.outline_level)
+        .max()
+        .unwrap_or(0);
+    format.push(row_levels);
+    format.push(col_levels);
+    record(&mut out, record::WS_FMT_INFO, &format);
+
+    if !sheet.columns.is_empty() {
+        record(&mut out, record::BEGIN_COL_INFOS, &[]);
+        for run in &sheet.columns {
+            record(&mut out, record::COL_INFO, &column_info(run));
+        }
+        record(&mut out, record::END_COL_INFOS, &[]);
+    }
+
+    record(&mut out, record::BEGIN_SHEET_DATA, &[]);
+    sheet_data(&mut out, sheet, index, plan, default_height);
+    record(&mut out, record::END_SHEET_DATA, &[]);
+
+    if let Some(filter) = &sheet.auto_filter {
+        auto_filter(&mut out, filter);
+    }
+    if !sheet.merges.is_empty() {
+        record(
+            &mut out,
+            record::BEGIN_MERGE_CELLS,
+            &u32_of(sheet.merges.len()),
+        );
+        for merge in &sheet.merges {
+            let mut body = Vec::with_capacity(16);
+            rfx(&mut body, *merge);
+            record(&mut out, record::MERGE_CELL, &body);
+        }
+        record(&mut out, record::END_MERGE_CELLS, &[]);
+    }
+    print_setup(&mut out, sheet);
+    record(&mut out, record::END_SHEET, &[]);
+    out
+}
+
+/// What goes on paper: the print options, the margins and the page setup,
+/// in the order Excel writes them.
+///
+/// The flags of `BrtPageSetup` follow MS-XLSB 2.4.722; the errors are
+/// printed as displayed (`iErrors` 0). ONLYOFFICE prints the scale and the
+/// orientation back as set.
+///
+/// ponytail: headers and footers, page breaks and fit-to-page (a bit of
+/// `BrtWsProp`) are not written.
+fn print_setup(out: &mut Vec<u8>, sheet: &Worksheet) {
+    let options = &sheet.print_options;
+    // Bit 4 is set in every file Excel writes.
+    let mut flags = 0x0010u16;
+    for (on, bit) in [
+        (options.horizontal_centered, 0x01),
+        (options.vertical_centered, 0x02),
+        (options.headings, 0x04),
+        (options.grid_lines, 0x08),
+    ] {
+        if on {
+            flags |= bit;
+        }
+    }
+    record(out, record::PRINT_OPTIONS, &flags.to_le_bytes());
+    let margins = &sheet.margins;
+    let mut body = Vec::with_capacity(48);
+    for inches in [
+        margins.left,
+        margins.right,
+        margins.top,
+        margins.bottom,
+        margins.header,
+        margins.footer,
+    ] {
+        body.extend_from_slice(&inches.to_le_bytes());
+    }
+    record(out, record::MARGINS, &body);
+    let setup = &sheet.page_setup;
+    let mut body = Vec::with_capacity(38);
+    for value in [
+        setup.paper_size.unwrap_or(9),
+        setup.scale.unwrap_or(100),
+        setup.horizontal_dpi.unwrap_or(300),
+        setup.vertical_dpi.unwrap_or(300),
+        1,
+        setup.first_page_number.unwrap_or(1),
+        setup.fit_to_width.unwrap_or(1),
+        setup.fit_to_height.unwrap_or(1),
+    ] {
+        body.extend_from_slice(&value.to_le_bytes());
+    }
+    let mut flags = 0u16;
+    for (on, bit) in [
+        (setup.over_then_down, 0x01),
+        (
+            setup.orientation == crate::model::Orientation::Landscape,
+            0x02,
+        ),
+        (setup.black_and_white, 0x08),
+        (setup.draft, 0x10),
+        (
+            setup.orientation == crate::model::Orientation::Default,
+            0x40,
+        ),
+        (setup.use_first_page_number, 0x80),
+    ] {
+        if on {
+            flags |= bit;
+        }
+    }
+    body.extend_from_slice(&flags.to_le_bytes());
+    body.extend_from_slice(&u32::MAX.to_le_bytes());
+    record(out, record::PAGE_SETUP, &body);
+}
+
+fn column_info(run: &crate::model::ColumnRun) -> Vec<u8> {
+    let mut out = Vec::with_capacity(18);
+    out.extend_from_slice(&run.first.index().to_le_bytes());
+    out.extend_from_slice(&run.last.index().to_le_bytes());
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a column is at most 255 characters wide"
+    )]
+    let width = (run.width.unwrap_or(8.43).clamp(0.0, 255.0) * 256.0).round() as u32;
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(
+        &run.style
+            .map_or(0, crate::style::StyleId::index)
+            .to_le_bytes(),
+    );
+    let mut flags = u16::from(run.outline_level.min(7)) << 8;
+    if run.hidden {
+        flags |= 0x0001;
+    }
+    if run.custom_width {
+        flags |= 0x0002;
+    }
+    if run.best_fit {
+        flags |= 0x0004;
+    }
+    if run.collapsed {
+        flags |= 0x1000;
+    }
+    out.extend_from_slice(&flags.to_le_bytes());
+    out
+}
+
+fn sheet_view(out: &mut Vec<u8>, sheet: &Worksheet) {
+    let view = &sheet.view;
+    record(out, record::BEGIN_WS_VIEWS, &[]);
+    let mut flags = 0x0200u16;
+    for (on, bit) in [
+        (view.window_protection, 0x0001),
+        (view.show_formulas, 0x0002),
+        (view.show_grid_lines, 0x0004),
+        (view.show_row_col_headers, 0x0008),
+        (view.show_zeros, 0x0010),
+        (view.right_to_left, 0x0020),
+        (view.tab_selected, 0x0040),
+        (view.show_ruler, 0x0080),
+        (view.show_outline_symbols, 0x0100),
+        (!view.show_white_space, 0x0400),
+    ] {
+        if on {
+            flags |= bit;
+        }
+    }
+    let mut body = flags.to_le_bytes().to_vec();
+    // Normal view, then the top left cell.
+    body.extend_from_slice(&0u32.to_le_bytes());
+    let corner = view
+        .top_left_cell
+        .map_or((0, 0), |c| (c.row.index(), c.col.index()));
+    body.extend_from_slice(&corner.0.to_le_bytes());
+    body.extend_from_slice(&corner.1.to_le_bytes());
+    // The grid colour, then the zooms: current, normal, page break preview,
+    // page layout.
+    body.extend_from_slice(&0x40u32.to_le_bytes());
+    let zoom = |z: Option<u32>| u16::try_from(z.unwrap_or(100)).unwrap_or(100);
+    body.extend_from_slice(&zoom(view.zoom_scale).to_le_bytes());
+    body.extend_from_slice(&zoom(view.zoom_scale_normal).to_le_bytes());
+    body.extend_from_slice(&0u16.to_le_bytes());
+    body.extend_from_slice(&zoom(view.zoom_scale_page_layout).to_le_bytes());
+    body.extend_from_slice(&0u32.to_le_bytes());
+    record(out, record::BEGIN_WS_VIEW, &body);
+    if let Some(pane) = &view.pane {
+        let mut body = Vec::with_capacity(29);
+        body.extend_from_slice(&f64::from(pane.x_split).to_le_bytes());
+        body.extend_from_slice(&f64::from(pane.y_split).to_le_bytes());
+        let top = pane
+            .top_left_cell
+            .map_or((0, 0), |c| (c.row.index(), c.col.index()));
+        body.extend_from_slice(&top.0.to_le_bytes());
+        body.extend_from_slice(&top.1.to_le_bytes());
+        body.extend_from_slice(&pane_number(pane.active_pane).to_le_bytes());
+        body.push(match pane.state {
+            PaneState::Split => 0,
+            PaneState::FrozenSplit => 0x01,
+            PaneState::Frozen => 0x03,
+        });
+        record(out, record::PANE, &body);
+    }
+    let corner = CellRef::from_row_col(1, 1).unwrap_or_default();
+    let default = [Selection {
+        pane: None,
+        active_cell: Some(corner),
+        sqref: vec![Range::new(corner, corner)],
+    }];
+    let selections = if view.selections.is_empty() {
+        &default[..]
+    } else {
+        &view.selections[..]
+    };
+    for selection in selections {
+        let active = selection.active_cell.unwrap_or(corner);
+        let mut body = pane_number(selection.pane.unwrap_or(PanePosition::TopLeft))
+            .to_le_bytes()
+            .to_vec();
+        body.extend_from_slice(&active.row.index().to_le_bytes());
+        body.extend_from_slice(&active.col.index().to_le_bytes());
+        body.extend_from_slice(&0u32.to_le_bytes());
+        let ranges: Vec<Range> = if selection.sqref.is_empty() {
+            vec![Range::new(active, active)]
+        } else {
+            selection.sqref.clone()
+        };
+        body.extend_from_slice(&u32_of(ranges.len()));
+        for range in ranges {
+            rfx(&mut body, range);
+        }
+        record(out, record::SEL, &body);
+    }
+    record(out, record::END_WS_VIEW, &[]);
+    record(out, record::END_WS_VIEWS, &[]);
+}
+
+/// The number the format gives a pane.
+const fn pane_number(position: PanePosition) -> u32 {
+    match position {
+        PanePosition::BottomRight => 0,
+        PanePosition::TopRight => 1,
+        PanePosition::BottomLeft => 2,
+        PanePosition::TopLeft => 3,
+    }
+}
+
+fn sheet_data(
+    out: &mut Vec<u8>,
+    sheet: &Worksheet,
+    index: usize,
+    plan: &Plan,
+    default_height: u16,
+) {
+    let mut rows: BTreeSet<crate::Row> = sheet.rows.keys().copied().collect();
+    let mut last_row = None;
+    for (at, _) in sheet.iter() {
+        if last_row != Some(at.row) {
+            rows.insert(at.row);
+            last_row = Some(at.row);
+        }
+    }
+    // Every cell of an array area points at the area's top left cell.
+    let mut array_of: HashMap<CellRef, Range> = HashMap::new();
+    for area in &sheet.array_formulas {
+        if plan.compiled.contains_key(&(index, area.start)) {
+            for cell in area.cells() {
+                array_of.insert(cell, *area);
+            }
+        }
+    }
+    for row in rows {
+        let cells: Vec<_> = sheet.row_cells(row).collect();
+        let span = cells
+            .first()
+            .zip(cells.last())
+            .map(|((a, _), (b, _))| (*a, *b));
+        let header = row_header(row, sheet.rows.get(&row), span, default_height);
+        record(out, record::ROW_HDR, &header);
+        for (col, cell) in cells {
+            let at = CellRef::new(col, row);
+            let mut head = col.index().to_le_bytes().to_vec();
+            head.extend_from_slice(&cell.style.index().to_le_bytes());
+            let base = plan
+                .styles
+                .xfs
+                .get(usize::try_from(cell.style.index()).unwrap_or(0))
+                .map(|(_, s)| s.font.clone())
+                .unwrap_or_default();
+            if let Some(area) = array_of.get(&at) {
+                let anchor = plan.compiled.get(&(index, area.start));
+                let value = if area.start == at {
+                    anchor.map(|(_, v)| v.clone()).unwrap_or_default()
+                } else {
+                    cell.value.clone()
+                };
+                let mut pointer = Compiled {
+                    tokens: vec![0x01],
+                    extra: area.start.col.index().to_le_bytes().to_vec(),
+                };
+                pointer
+                    .tokens
+                    .extend_from_slice(&area.start.row.index().to_le_bytes());
+                formula_cell(out, head, &value, &pointer);
+                if area.start == at
+                    && let Some((compiled, _)) = anchor
+                {
+                    let mut body = Vec::new();
+                    rfx(&mut body, *area);
+                    body.push(0);
+                    formula(&mut body, compiled);
+                    record(out, record::ARR_FMLA, &body);
+                }
+                continue;
+            }
+            if let Some((compiled, value)) = plan.compiled.get(&(index, at)) {
+                formula_cell(out, head, value, compiled);
+                continue;
+            }
+            let value = plan.values.get(&(index, at)).unwrap_or(&cell.value);
+            value_cell(out, head, value, plan.string(value, &base, &plan.styles));
+        }
+    }
+}
+
+/// A `BrtRowHdr`: the row, its style, height and flags, and the span of
+/// columns its cells take.
+fn row_header(
+    row: crate::Row,
+    properties: Option<&crate::model::RowProperties>,
+    span: Option<(crate::Col, crate::Col)>,
+    default_height: u16,
+) -> Vec<u8> {
+    let mut header = row.index().to_le_bytes().to_vec();
+    let style = properties.and_then(|p| p.style);
+    header.extend_from_slice(&style.map_or(0, crate::style::StyleId::index).to_le_bytes());
+    let height = properties
+        .and_then(|p| p.height)
+        .map_or(default_height, twips);
+    header.extend_from_slice(&height.to_le_bytes());
+    header.push(0);
+    let mut flags = properties.map_or(0, |p| p.outline_level.min(7));
+    if let Some(p) = properties {
+        if p.collapsed {
+            flags |= 0x08;
+        }
+        if p.hidden {
+            flags |= 0x10;
+        }
+        if p.custom_height {
+            flags |= 0x20;
+        }
+    }
+    if style.is_some() {
+        flags |= 0x40;
+    }
+    header.push(flags);
+    header.push(0);
+    match span {
+        Some((first, last)) => {
+            header.extend_from_slice(&1u32.to_le_bytes());
+            header.extend_from_slice(&first.index().to_le_bytes());
+            header.extend_from_slice(&last.index().to_le_bytes());
+        }
+        None => header.extend_from_slice(&0u32.to_le_bytes()),
+    }
+    header
+}
+
+/// A cell holding a value; `string` is its place in the shared strings when
+/// it is text.
+fn value_cell(out: &mut Vec<u8>, mut body: Vec<u8>, value: &CellValue, string: Option<u32>) {
+    let id = match value {
+        CellValue::Number(n) => {
+            body.extend_from_slice(&n.to_le_bytes());
+            record::CELL_REAL
+        }
+        CellValue::Bool(b) => {
+            body.push(u8::from(*b));
+            record::CELL_BOOL
+        }
+        CellValue::Error(e) => {
+            body.push(xls_formula::error_code(*e));
+            record::CELL_ERROR
+        }
+        CellValue::Text(_) | CellValue::RichText(_) => match string {
+            Some(index) => {
+                body.extend_from_slice(&index.to_le_bytes());
+                record::CELL_ISST
+            }
+            None => record::CELL_BLANK,
+        },
+        _ => record::CELL_BLANK,
+    };
+    record(out, id, &body);
+}
+
+/// A cell holding a formula, its cached result first.
+fn formula_cell(out: &mut Vec<u8>, mut body: Vec<u8>, value: &CellValue, compiled: &Compiled) {
+    let id = match value {
+        CellValue::Number(n) => {
+            body.extend_from_slice(&n.to_le_bytes());
+            record::FMLA_NUM
+        }
+        CellValue::Bool(b) => {
+            body.push(u8::from(*b));
+            record::FMLA_BOOL
+        }
+        CellValue::Error(e) => {
+            body.push(xls_formula::error_code(*e));
+            record::FMLA_ERROR
+        }
+        CellValue::Text(text) => {
+            wide(&mut body, text);
+            record::FMLA_STRING
+        }
+        CellValue::RichText(runs) => {
+            let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+            wide(&mut body, &text);
+            record::FMLA_STRING
+        }
+        // An empty result is the empty string Excel shows for it.
+        _ => {
+            wide(&mut body, "");
+            record::FMLA_STRING
+        }
+    };
+    body.extend_from_slice(&0u16.to_le_bytes());
+    formula(&mut body, compiled);
+    record(out, id, &body);
+}
+
+/// The auto filter and the custom conditions of its columns.
+///
+/// ponytail: a column filtered by a list of values, by colour, by an icon,
+/// dynamically or by top ten is written as unfiltered; only custom
+/// conditions, which the reader reads back, are carried.
+fn auto_filter(out: &mut Vec<u8>, filter: &crate::model::AutoFilter) {
+    use crate::model::autofilter::{ColumnFilter, FilterOperator};
+    let mut body = Vec::with_capacity(16);
+    rfx(&mut body, filter.range);
+    record(out, record::BEGIN_AFILTER, &body);
+    for column in &filter.columns {
+        let Some(ColumnFilter::Custom { and, rules }) = &column.filter else {
+            continue;
+        };
+        let mut head = column.col_id.to_le_bytes().to_vec();
+        head.extend_from_slice(&0u16.to_le_bytes());
+        record(out, record::BEGIN_FILTER_COLUMN, &head);
+        record(
+            out,
+            record::BEGIN_CUSTOM_FILTERS,
+            &u32::from(*and).to_le_bytes(),
+        );
+        for rule in rules {
+            let operator = match rule.operator {
+                FilterOperator::LessThan => 1,
+                FilterOperator::LessThanOrEqual => 3,
+                FilterOperator::GreaterThan => 4,
+                FilterOperator::NotEqual => 5,
+                FilterOperator::GreaterThanOrEqual => 6,
+                FilterOperator::Equal => 2,
+            };
+            let mut body = Vec::new();
+            if let Ok(n) = rule.value.parse::<f64>() {
+                body.extend_from_slice(&[0x04, operator]);
+                body.extend_from_slice(&n.to_le_bytes());
+            } else {
+                body.extend_from_slice(&[0x06, operator]);
+                wide(&mut body, &rule.value);
+            }
+            record(out, record::CUSTOM_FILTER, &body);
+        }
+        record(out, record::END_CUSTOM_FILTERS, &[]);
+        record(out, record::END_FILTER_COLUMN, &[]);
+    }
+    record(out, record::END_AFILTER, &[]);
+}
+
+const XML_DECL: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
+const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+fn content_types(book: &Spreadsheet) -> String {
+    let mut s = format!(
+        concat!(
+            "{decl}",
+            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">"#,
+            r#"<Default Extension="bin" ContentType="application/vnd.ms-excel.sheet.binary.macroEnabled.main"/>"#,
+            r#"<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>"#,
+            r#"<Default Extension="xml" ContentType="application/xml"/>"#,
+            r#"<Override PartName="/xl/styles.bin" ContentType="application/vnd.ms-excel.styles"/>"#,
+            r#"<Override PartName="/xl/sharedStrings.bin" ContentType="application/vnd.ms-excel.sharedStrings"/>"#,
+            r#"<Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>"#,
+        ),
+        decl = XML_DECL
+    );
+    for i in 1..=book.sheets().len() {
+        let _ = write!(
+            s,
+            r#"<Override PartName="/xl/worksheets/sheet{i}.bin" ContentType="application/vnd.ms-excel.worksheet"/>"#
+        );
+    }
+    for doc in &book.doc_props {
+        if let Some(kind) = book
+            .parts
+            .iter()
+            .find(|p| p.path == doc.target)
+            .and_then(|p| p.content_type.as_deref())
+        {
+            let _ = write!(
+                s,
+                r#"<Override PartName="/{}" ContentType="{}"/>"#,
+                escape(&doc.target),
+                escape(kind)
+            );
+        }
+    }
+    s.push_str("</Types>");
+    s
+}
+
+fn root_rels(book: &Spreadsheet) -> String {
+    let mut s = format!(
+        concat!(
+            "{decl}",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+            r#"<Relationship Id="rId1" Type="{rel}/officeDocument" Target="xl/workbook.bin"/>"#
+        ),
+        decl = XML_DECL,
+        rel = REL
+    );
+    for (i, doc) in book.doc_props.iter().enumerate() {
+        if book.parts.iter().any(|p| p.path == doc.target) {
+            let _ = write!(
+                s,
+                r#"<Relationship Id="rId{}" Type="{}" Target="{}"/>"#,
+                i + 2,
+                escape(&doc.kind),
+                escape(&doc.target)
+            );
+        }
+    }
+    s.push_str("</Relationships>");
+    s
+}
+
+fn workbook_rels(book: &Spreadsheet) -> String {
+    let mut s = format!(
+        concat!(
+            "{decl}",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#
+        ),
+        decl = XML_DECL
+    );
+    let sheets = book.sheets().len();
+    for i in 1..=sheets {
+        let _ = write!(
+            s,
+            r#"<Relationship Id="rId{i}" Type="{REL}/worksheet" Target="worksheets/sheet{i}.bin"/>"#
+        );
+    }
+    for (offset, (kind, target)) in [
+        ("styles", "styles.bin"),
+        ("theme", "theme/theme1.xml"),
+        ("sharedStrings", "sharedStrings.bin"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let _ = write!(
+            s,
+            r#"<Relationship Id="rId{}" Type="{REL}/{kind}" Target="{target}"/>"#,
+            sheets + offset + 1
+        );
+    }
+    s.push_str("</Relationships>");
+    s
+}

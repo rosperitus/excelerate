@@ -80,6 +80,13 @@ pub struct Anchors {
 }
 
 impl Anchors {
+    /// Whether both corners carry the same `$` signs, as a single cell's
+    /// reference does.
+    #[must_use]
+    pub const fn is_single(self) -> bool {
+        self.start_col == self.end_col && self.start_row == self.end_row
+    }
+
     /// The anchors of `left:right` as written, moved to the corners a
     /// normalised range puts them on: `D9:B4` is `B4:D9`, and a `$` travels
     /// with the column or row it was written against.

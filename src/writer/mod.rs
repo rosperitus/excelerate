@@ -16,6 +16,7 @@ mod properties;
 mod shape;
 pub mod xls;
 mod xls_formula;
+pub mod xlsb;
 pub mod xlsx;
 pub(crate) mod xmlesc;
 
@@ -23,6 +24,7 @@ pub use csv::{write_csv, write_csv_to};
 pub use html::{HtmlOptions, write_html, write_html_to};
 pub use ods::{write_ods, write_ods_to};
 pub use xls::{write_xls, write_xls_to};
+pub use xlsb::{write_xlsb, write_xlsb_to};
 pub use xlsx::{write_xlsx, write_xlsx_to};
 
 /// Whether the workbook iterates circular references (`iterate` of
