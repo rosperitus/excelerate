@@ -356,6 +356,7 @@ class Book {
   recalculateFrom(sheet: number, address: string): number;
   recalculateFromMany(sheet: number, addresses: string[]): number;
   circularReferences(): CircularCell[];               // { sheet, address } on each cycle
+  missingFiles(): string[];                           // files [name.xlsx]Sheet!A1 asks for
   precedents(sheet: number, address: string): Precedent[];  // { sheet, range } a formula reads
   dependents(sheet: number, address: string): FormulaCell[]; // { sheet, address } reading a cell
   setIteration(settings: IterationSettings | null): void; // { maxIterations?, tolerance? }

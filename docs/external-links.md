@@ -58,7 +58,7 @@ Rules of the road:
 | cell is in the cache | its value |
 | cell is not cached | blank - same as the app shows before a refresh |
 | no such sheet, or no such link | `#REF!` |
-| link written by file (`[prices.xlsx]Sheet1!A1`) | `#REF!` - see below |
+| link written by file (`[prices.xlsx]Sheet1!A1`) | the link with that path; `#REF!` without one - see below |
 
 The cached parts also ride through a write untouched, so saving a book does not
 break its links.
@@ -138,12 +138,15 @@ Three things to keep in mind:
 ## Known limits
 
 - A link spelled by its file - `[prices.xlsx]Sheet1!A1` or
-  `'C:\work\[prices.xlsx]Sheet1'!A1` - is `#REF!`, even when a link to a file
-  of that name is cached. Excel answers such a formula by reading the file
+  `'C:\work\[prices.xlsx]Sheet1'!A1` - is `#REF!` until a link with that very
+  path is in `book.external`. Excel answers such a formula by reading the file
   itself, asks for it when it is not there and shows `#REF!` when the user
-  cancels; the cache serves only the `[N]` form Excel saves. Files written by
-  Excel always hold the number; the named form shows up in hand-written
-  formulas and files from other generators.
+  cancels. `missing_files(&book)` (in JS `missingFiles()`) lists the files
+  those formulas ask for, spelled as the link's `path` must be (case aside):
+  read the file, push an `ExternalBook` with that path as in the recipe above,
+  recalculate. The name is not matched against other paths - `[prices.xlsx]`
+  does not find a link to `file:///C:/work/prices.xlsx` - and the formula
+  keeps its spelling when written.
 - xlsb links are not read: a formula reading another workbook keeps its
   cached result and nothing more, and the link is gone once written again.
   Writing xls keeps such a formula as its value.
