@@ -4,6 +4,17 @@
 
 ### Added
 
+- `GROUPBY` and `PIVOTBY` follow Microsoft's description further: left
+  out, the total depth subtotals every level of fields (it used to stop at
+  the grand total), `PIVOTBY` subtotals rows and columns at depth 2 and
+  more (it read them as 1), `sort_order` takes a vector of field columns,
+  `field_relationship` 1 sorts whole keys without subtotals, `relative_to`
+  chooses the total a two-argument function such as `PERCENTOF` gets
+  second, several functions side by side (`HSTACK(SUM,AVERAGE)`) give a
+  column each under their names, and headers found in the data are shown
+  when there are several levels of fields. A column of functions
+  (`VSTACK`) is `#VALUE!`. `examples/probe_groupby.rs` writes the cases
+  for Excel to answer; none is checked against Excel yet.
 - `PivotTable::field_headers`, the report's own `compact="0"`, read and
   written. Without it refresh heads the first column of row labels "Row
   Labels" in every form, as Excel 2019 did on a probe; before, an outline

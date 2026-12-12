@@ -3,7 +3,8 @@
 //!
 //! The summarising function is a lambda or a bare function name, as Excel
 //! lets it be written: `GROUPBY(A2:A9, C2:C9, SUM)`. A bare name is not a value
-//! anywhere else in this engine, so these two look for it themselves.
+//! anywhere else in this engine, so these two look for it themselves. Several
+//! functions side by side (`HSTACK(SUM, AVERAGE)`) give a column each.
 //!
 //! The layout - headers, where the totals go, how groups sort - follows
 //! Microsoft's description of the functions. No other engine at hand
@@ -16,16 +17,17 @@ use crate::formula::parser::Expr;
 use crate::formula::value::{Value, compare};
 use std::cmp::Ordering;
 
-/// What a group of values is summarised with.
-enum Summary {
+/// One function a group of values is summarised with.
+enum Function {
     Lambda(Value),
     Builtin(String),
 }
 
-/// The name a bare function's argument is bound to while it runs.
+/// The names a bare function's arguments are bound to while it runs.
 const ETA: &str = "_xleta.values";
+const ETA_TOTAL: &str = "_xleta.total";
 
-impl Summary {
+impl Function {
     fn read(engine: &mut Engine<'_>, origin: Origin, expr: &Expr) -> Result<Self, Value> {
         let value = engine.eval_expr(origin, expr);
         match (&value, expr) {
@@ -38,15 +40,68 @@ impl Summary {
         }
     }
 
-    fn apply(&self, engine: &mut Engine<'_>, origin: Origin, values: Vec<Value>) -> Value {
-        let column = Value::array(values.into_iter().map(|v| vec![v]).collect());
+    /// Whether the function wants the total set as well, as `PERCENTOF` does.
+    fn takes_total(&self) -> bool {
+        match self {
+            Self::Lambda(Value::Lambda(l)) => l.params.len() == 2,
+            Self::Lambda(_) => false,
+            Self::Builtin(name) => name == "PERCENTOF",
+        }
+    }
+
+    /// The function's name for a header row.
+    fn caption(&self) -> Value {
+        match self {
+            Self::Builtin(name) => Value::Text(name.clone()),
+            // ponytail: Excel's caption for a lambda is not known; blank until
+            // the probe says otherwise.
+            Self::Lambda(_) => Value::Blank,
+        }
+    }
+
+    /// The summary of `values`; `total` is what a two-argument function gets
+    /// second, `values` themselves when there is no other.
+    fn apply(
+        &self,
+        engine: &mut Engine<'_>,
+        origin: Origin,
+        values: Vec<Value>,
+        total: Option<Vec<Value>>,
+    ) -> Value {
+        let column = |v: Vec<Value>| Value::array(v.into_iter().map(|v| vec![v]).collect());
+        let mut args = vec![column(values.clone())];
+        if self.takes_total() {
+            args.push(column(total.unwrap_or(values)));
+        }
         let out = match self {
-            Self::Lambda(f) => engine.apply(origin, f, vec![column]),
-            Self::Builtin(name) => engine.scoped(vec![(ETA.to_owned(), column)], |engine| {
-                super::call(engine, origin, name, &[Expr::Name(ETA.to_owned())])
-            }),
+            Self::Lambda(f) => engine.apply(origin, f, args),
+            Self::Builtin(name) => {
+                let names = [ETA, ETA_TOTAL];
+                let bound = names.iter().map(|n| (*n).to_owned()).zip(args).collect();
+                let exprs: Vec<Expr> = names
+                    .iter()
+                    .take(if self.takes_total() { 2 } else { 1 })
+                    .map(|n| Expr::Name((*n).to_owned()))
+                    .collect();
+                engine.scoped(bound, |engine| super::call(engine, origin, name, &exprs))
+            }
         };
         out.scalar().clone()
+    }
+}
+
+/// The functions of a summary: one, or a row of them in `HSTACK`.
+fn functions(engine: &mut Engine<'_>, origin: Origin, expr: &Expr) -> Result<Vec<Function>, Value> {
+    match expr {
+        Expr::Call { name, args } if bare(name) == "HSTACK" => args
+            .iter()
+            .map(|a| Function::read(engine, origin, a))
+            .collect(),
+        // ponytail: a column of functions lays each group out over several
+        // rows; that layout is not written, so it is refused rather than
+        // guessed.
+        Expr::Call { name, .. } if bare(name) == "VSTACK" => Err(Value::Error(CellError::Value)),
+        _ => Ok(vec![Function::read(engine, origin, expr)?]),
     }
 }
 
@@ -55,7 +110,7 @@ impl Summary {
 fn bare(name: &str) -> String {
     let upper = name.to_ascii_uppercase();
     let mut rest = upper.as_str();
-    for prefix in ["_XLFN.", "_XLETA."] {
+    for prefix in ["_XLFN.", "_XLETA.", "_XLWS."] {
         rest = rest.strip_prefix(prefix).unwrap_or(rest);
     }
     rest.to_owned()
@@ -69,6 +124,24 @@ fn grid(value: Value) -> Vec<Vec<Value>> {
     }
 }
 
+/// An optional numeric argument, `None` when left out.
+fn given(
+    engine: &mut Engine<'_>,
+    origin: Origin,
+    args: &[Expr],
+    at: usize,
+) -> Result<Option<f64>, Value> {
+    match args.get(at) {
+        None | Some(Expr::Missing) => Ok(None),
+        Some(expr) => engine
+            .eval_expr(origin, expr)
+            .scalar()
+            .number()
+            .map(|n| Some(n.trunc()))
+            .map_err(Value::Error),
+    }
+}
+
 /// An optional numeric argument, `default` when left out.
 fn option(
     engine: &mut Engine<'_>,
@@ -77,15 +150,7 @@ fn option(
     at: usize,
     default: f64,
 ) -> Result<f64, Value> {
-    match args.get(at) {
-        None | Some(Expr::Missing) => Ok(default),
-        Some(expr) => engine
-            .eval_expr(origin, expr)
-            .scalar()
-            .number()
-            .map(f64::trunc)
-            .map_err(Value::Error),
-    }
+    Ok(given(engine, origin, args, at)?.unwrap_or(default))
 }
 
 /// Header handling: whether the first row is headers, and whether to show them.
@@ -99,14 +164,18 @@ struct Headers {
 impl Headers {
     /// Reads `field_headers`. Left out, the first row counts as headers when
     /// the first value is text and the one under it a number, and they are
-    /// not shown.
-    fn read(mode: Option<f64>, values: &[Vec<Value>]) -> Result<Self, Value> {
+    /// shown when there are several levels of fields.
+    fn read(mode: Option<f64>, values: &[Vec<Value>], levels: bool) -> Result<Self, Value> {
         let mode = mode.unwrap_or_else(|| {
             let first = values.first().and_then(|r| r.first());
             let second = values.get(1).and_then(|r| r.first());
             let looks =
                 matches!(first, Some(Value::Text(_))) && matches!(second, Some(Value::Number(_)));
-            if looks { 1.0 } else { 0.0 }
+            match (looks, levels) {
+                (false, _) => 0.0,
+                (true, false) => 1.0,
+                (true, true) => 3.0,
+            }
         });
         Ok(match mode {
             0.0 => Self {
@@ -157,9 +226,9 @@ fn kept(
     filter: Option<&Expr>,
     height: usize,
     headers: bool,
-) -> Result<Vec<bool>, Value> {
+) -> Result<Vec<usize>, Value> {
     let Some(expr) = filter.filter(|e| !matches!(e, Expr::Missing)) else {
-        return Ok(vec![true; height]);
+        return Ok((0..height).collect());
     };
     let mut flat: Vec<Value> = grid(engine.eval_expr(origin, expr))
         .into_iter()
@@ -172,12 +241,269 @@ fn kept(
     if flat.len() != height {
         return Err(Value::Error(CellError::Value));
     }
-    flat.iter()
-        .map(|v| match v {
-            Value::Error(e) => Err(Value::Error(*e)),
-            other => Ok(other.boolean().unwrap_or(false)),
-        })
-        .collect()
+    let mut rows = Vec::new();
+    for (r, v) in flat.iter().enumerate() {
+        match v {
+            Value::Error(e) => return Err(Value::Error(*e)),
+            other if other.boolean().unwrap_or(false) => rows.push(r),
+            _ => {}
+        }
+    }
+    Ok(rows)
+}
+
+fn error_in(rows: &[Vec<Value>]) -> Option<CellError> {
+    rows.iter().flatten().find_map(|v| match v {
+        Value::Error(e) => Some(*e),
+        _ => None,
+    })
+}
+
+/// Rows in both lists; both ascending.
+fn both(a: &[usize], b: &[usize]) -> Vec<usize> {
+    let (mut i, mut j, mut out) = (0, 0, Vec::new());
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            Ordering::Less => i += 1,
+            Ordering::Greater => j += 1,
+            Ordering::Equal => {
+                out.push(a[i]);
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    out
+}
+
+/// A one-based column number as an index.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a small column index"
+)]
+fn index(n: f64) -> usize {
+    (n.abs() as usize).saturating_sub(1)
+}
+
+/// How an axis sorts: by its field columns, each ascending unless named
+/// negative, or by one summary column.
+enum Sort {
+    Fields(Vec<f64>),
+    Summary { column: usize, descending: bool },
+}
+
+impl Sort {
+    /// Reads `sort_order` against `width` field columns and `columns` summary
+    /// columns. A vector may name field columns only.
+    fn read(
+        engine: &mut Engine<'_>,
+        origin: Origin,
+        args: &[Expr],
+        at: usize,
+        width: usize,
+        columns: usize,
+    ) -> Result<Self, Value> {
+        let order: Vec<f64> = match args.get(at) {
+            None | Some(Expr::Missing) => return Ok(Self::Fields(Vec::new())),
+            Some(expr) => grid(engine.eval_expr(origin, expr))
+                .into_iter()
+                .flatten()
+                .map(|v| v.number().map(f64::trunc).map_err(Value::Error))
+                .collect::<Result<_, _>>()?,
+        };
+        if order
+            .iter()
+            .any(|&n| n == 0.0 || index(n) >= width + columns)
+        {
+            return Err(Value::Error(CellError::Value));
+        }
+        match order.as_slice() {
+            [n] if index(*n) >= width => Ok(Self::Summary {
+                column: index(*n) - width,
+                descending: *n < 0.0,
+            }),
+            _ if order.iter().any(|&n| index(n) >= width) => Err(Value::Error(CellError::Value)),
+            _ => Ok(Self::Fields(order)),
+        }
+    }
+
+    /// Whether field column `c` sorts descending.
+    fn descending(&self, c: usize) -> bool {
+        match self {
+            Self::Fields(order) => order.iter().any(|&n| index(n) == c && n < 0.0),
+            Self::Summary { .. } => false,
+        }
+    }
+}
+
+/// One row (or column) of a report: the key it shows, how many of its
+/// leading key columns pick its rows (none for the grand total), and the rows.
+#[derive(Clone)]
+struct Entry {
+    key: Vec<Value>,
+    depth: usize,
+    members: Vec<usize>,
+}
+
+/// The rows (or the columns) of a report, laid out from their fields.
+struct Axis<'f> {
+    fields: &'f [Vec<Value>],
+    width: usize,
+    /// Total depth: 0 none, 1 the grand total, 2 and on subtotals too;
+    /// negative puts them before what they total.
+    depth: i64,
+    sort: Sort,
+    /// `field_relationship` 1: every field column sorts on its own, no
+    /// subtotals.
+    table: bool,
+}
+
+impl Axis<'_> {
+    /// The entries over `rows`; `score` gives a group's summary in a column,
+    /// for a sort by summary.
+    fn entries(
+        &self,
+        rows: &[usize],
+        score: &mut dyn FnMut(&[usize], usize) -> Value,
+    ) -> Vec<Entry> {
+        let mut out = Vec::new();
+        if self.width == 0 {
+            // No fields on this axis: one entry for all the rows.
+            out.push(Entry {
+                key: Vec::new(),
+                depth: 0,
+                members: rows.to_vec(),
+            });
+            return out;
+        }
+        let grand = Entry {
+            key: total_label(self.width),
+            depth: 0,
+            members: rows.to_vec(),
+        };
+        if self.depth < 0 {
+            out.push(grand.clone());
+        }
+        if self.table {
+            let mut leaves = self.groups(rows, self.width);
+            leaves.sort_by(|a, b| {
+                (0..self.width)
+                    .map(|c| {
+                        let o = compare(&a.key[c], &b.key[c]);
+                        if self.sort.descending(c) {
+                            o.reverse()
+                        } else {
+                            o
+                        }
+                    })
+                    .find(|o| o.is_ne())
+                    .unwrap_or(Ordering::Equal)
+            });
+            self.by_summary(&mut leaves, score);
+            out.extend(leaves);
+        } else {
+            self.level(0, rows, score, &mut out);
+        }
+        if self.depth > 0 {
+            out.push(grand);
+        }
+        out
+    }
+
+    /// The distinct keys among `rows` on the first `depth` columns, in order
+    /// of first appearance, each padded with blanks to the full width.
+    fn groups(&self, rows: &[usize], depth: usize) -> Vec<Entry> {
+        let mut out: Vec<Entry> = Vec::new();
+        for &r in rows {
+            let k = self.fields[r][..depth].to_vec();
+            if let Some(e) = out.iter_mut().find(|e| same_key(&e.key[..depth], &k)) {
+                e.members.push(r);
+            } else {
+                let mut padded = k;
+                padded.resize(self.width, Value::Blank);
+                out.push(Entry {
+                    key: padded,
+                    depth,
+                    members: vec![r],
+                });
+            }
+        }
+        out
+    }
+
+    fn by_summary(&self, entries: &mut [Entry], score: &mut dyn FnMut(&[usize], usize) -> Value) {
+        if let Sort::Summary { column, descending } = self.sort {
+            let mut scored: Vec<(Value, Entry)> = entries
+                .iter()
+                .map(|e| (score(&e.members, column), e.clone()))
+                .collect();
+            scored.sort_by(|a, b| {
+                let o = compare(&a.0, &b.0);
+                if descending { o.reverse() } else { o }
+            });
+            for (slot, (_, e)) in entries.iter_mut().zip(scored) {
+                *slot = e;
+            }
+        }
+    }
+
+    /// The groups of field `level` among `rows`, with what is under them.
+    fn level(
+        &self,
+        level: usize,
+        rows: &[usize],
+        score: &mut dyn FnMut(&[usize], usize) -> Value,
+        out: &mut Vec<Entry>,
+    ) {
+        let mut groups = self.groups(rows, level + 1);
+        groups.sort_by(|a, b| {
+            let o = compare(&a.key[level], &b.key[level]);
+            if self.sort.descending(level) {
+                o.reverse()
+            } else {
+                o
+            }
+        });
+        self.by_summary(&mut groups, score);
+        let last = level + 1 == self.width;
+        let subtotal = !last && level as u64 + 2 <= self.depth.unsigned_abs();
+        for group in groups {
+            if last {
+                out.push(group);
+                continue;
+            }
+            if subtotal && self.depth < 0 {
+                out.push(group.clone());
+            }
+            self.level(level + 1, &group.members, score, out);
+            if subtotal && self.depth > 0 {
+                out.push(group);
+            }
+        }
+    }
+
+    /// The rows of the group one level above `entry`: all of `rows` for a
+    /// top-level group or a total.
+    fn parent(&self, entry: &Entry, rows: &[usize]) -> Vec<usize> {
+        let depth = entry.depth.saturating_sub(1);
+        rows.iter()
+            .copied()
+            .filter(|&r| same_key(&self.fields[r][..depth], &entry.key[..depth]))
+            .collect()
+    }
+}
+
+/// Reads an axis's total depth: left out, the grand total and every subtotal
+/// the fields allow (none in a table).
+fn depth(given: Option<f64>, width: usize, table: bool) -> i64 {
+    let most = i64::try_from(width.max(1)).unwrap_or(1);
+    match given {
+        #[expect(clippy::cast_possible_truncation, reason = "clamped below")]
+        Some(d) => (d.clamp(-1e9, 1e9) as i64).clamp(-most, most),
+        None if table => 1,
+        None => most,
+    }
 }
 
 /// Keys equal the way Excel groups them: by value, text without case.
@@ -188,23 +514,24 @@ fn same_key(a: &[Value], b: &[Value]) -> bool {
             .all(|(x, y)| compare(x, y) == Ordering::Equal)
 }
 
-/// The distinct keys, in order of first appearance.
-fn distinct(keys: &[Vec<Value>], rows: &[usize]) -> Vec<Vec<Value>> {
-    let mut out: Vec<Vec<Value>> = Vec::new();
-    for &r in rows {
-        if !out.iter().any(|k| same_key(k, &keys[r])) {
-            out.push(keys[r].clone());
-        }
-    }
-    out
-}
-
 fn total_label(width: usize) -> Vec<Value> {
     let mut row = vec![Value::Blank; width];
     if let Some(first) = row.first_mut() {
         *first = Value::Text("Total".into());
     }
     row
+}
+
+/// The summary columns: each value column with each function.
+fn summary_columns(values: usize, functions: usize) -> Vec<(usize, usize)> {
+    (0..values)
+        .flat_map(|v| (0..functions).map(move |f| (v, f)))
+        .collect()
+}
+
+/// The column of `values` at `c` over `rows`.
+fn pick(values: &[Vec<Value>], rows: &[usize], c: usize) -> Vec<Value> {
+    rows.iter().map(|&r| values[r][c].clone()).collect()
 }
 
 /// `GROUPBY(row_fields, values, function, [field_headers], [total_depth],
@@ -221,175 +548,66 @@ fn groupby_inner(engine: &mut Engine<'_>, origin: Origin, args: &[Expr]) -> Resu
     }
     let mut fields = grid(engine.eval_expr(origin, &args[0]));
     let mut values = grid(engine.eval_expr(origin, &args[1]));
-    let summary = Summary::read(engine, origin, &args[2])?;
+    let functions = functions(engine, origin, &args[2])?;
     if let Some(e) = error_in(&fields).or_else(|| error_in(&values)) {
         return Err(Value::Error(e));
     }
     if fields.len() != values.len() || fields.is_empty() {
         return Err(Value::Error(CellError::Value));
     }
-    let mode = match args.get(3) {
-        None | Some(Expr::Missing) => None,
-        Some(_) => Some(option(engine, origin, args, 3, 0.0)?),
-    };
-    let headers = Headers::read(mode, &values)?;
-    let depth = option(engine, origin, args, 4, 1.0)?;
-    let sort = option(engine, origin, args, 5, 1.0)?;
     let width = fields[0].len();
     let value_width = values[0].len();
+    let headers = Headers::read(given(engine, origin, args, 3)?, &values, width > 1)?;
+    let table = match option(engine, origin, args, 7, 0.0)? {
+        0.0 => false,
+        1.0 => true,
+        _ => return Err(Value::Error(CellError::Value)),
+    };
+    let columns = summary_columns(value_width, functions.len());
+    let total_depth = depth(given(engine, origin, args, 4)?, width, table);
+    let sort = Sort::read(engine, origin, args, 5, width, columns.len())?;
     let field_names = headers.take(&mut fields, width, "Row Field");
     let value_names = headers.take(&mut values, value_width, "Value");
-    let height = fields.len();
-    let keep = kept(engine, origin, args.get(6), height, headers.present)?;
-    let rows: Vec<usize> = (0..height).filter(|&r| keep[r]).collect();
-
-    let mut ctx = Grouping {
-        engine,
-        origin,
-        summary: &summary,
+    let axis = Axis {
         fields: &fields,
-        values: &values,
-        depth,
+        width,
+        depth: total_depth,
         sort,
+        table,
     };
+    let rows = kept(engine, origin, args.get(6), fields.len(), headers.present)?;
+
+    let cell = |engine: &mut Engine<'_>, members: &[usize], c: usize| {
+        let (v, f) = columns[c];
+        let total = functions[f].takes_total().then(|| pick(&values, &rows, v));
+        functions[f].apply(engine, origin, pick(&values, members, v), total)
+    };
+    let entries = axis.entries(&rows, &mut |members, c| cell(engine, members, c));
+
     let mut out = Vec::new();
     if headers.shown {
-        out.push(field_names.into_iter().chain(value_names).collect());
+        let mut row = field_names;
+        row.extend(columns.iter().map(|&(v, _)| value_names[v].clone()));
+        out.push(row);
     }
-    let grand = |ctx: &mut Grouping<'_, '_>| {
-        let mut row = total_label(width);
-        row.extend(ctx.summarise(&rows));
-        row
-    };
-    if depth < 0.0 {
-        out.push(grand(&mut ctx));
+    if functions.len() > 1 {
+        let mut row = vec![Value::Blank; width];
+        row.extend(columns.iter().map(|&(_, f)| functions[f].caption()));
+        out.push(row);
     }
-    ctx.level(0, &rows, &mut out);
-    if depth > 0.0 {
-        out.push(grand(&mut ctx));
+    for entry in entries {
+        let mut row = entry.key;
+        for c in 0..columns.len() {
+            row.push(cell(engine, &entry.members, c));
+        }
+        out.push(row);
     }
     Ok(Value::array(out))
-}
-
-fn error_in(rows: &[Vec<Value>]) -> Option<CellError> {
-    rows.iter().flatten().find_map(|v| match v {
-        Value::Error(e) => Some(*e),
-        _ => None,
-    })
-}
-
-/// What one `GROUPBY` works with while it lays the groups out.
-struct Grouping<'e, 'a> {
-    engine: &'e mut Engine<'a>,
-    origin: Origin,
-    summary: &'e Summary,
-    fields: &'e [Vec<Value>],
-    values: &'e [Vec<Value>],
-    depth: f64,
-    sort: f64,
-}
-
-impl Grouping<'_, '_> {
-    /// The summary of each value column over `rows`.
-    fn summarise(&mut self, rows: &[usize]) -> Vec<Value> {
-        let width = self.values.first().map_or(0, Vec::len);
-        (0..width)
-            .map(|c| {
-                let column = rows.iter().map(|&r| self.values[r][c].clone()).collect();
-                self.summary.apply(self.engine, self.origin, column)
-            })
-            .collect()
-    }
-
-    /// Lays out the groups of field `level` among `rows`.
-    fn level(&mut self, level: usize, rows: &[usize], out: &mut Vec<Vec<Value>>) {
-        let width = self.fields.first().map_or(0, Vec::len);
-        let keys: Vec<Vec<Value>> = self.fields.iter().map(|r| vec![r[level].clone()]).collect();
-        let mut groups: Vec<(Vec<Value>, Vec<usize>, Vec<Value>)> = distinct(&keys, rows)
-            .into_iter()
-            .map(|key| {
-                let members: Vec<usize> = rows
-                    .iter()
-                    .copied()
-                    .filter(|&r| same_key(&keys[r], &key))
-                    .collect();
-                let summary = self.summarise(&members);
-                (key, members, summary)
-            })
-            .collect();
-        // The sort column counts the fields and then the values, from one.
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "a small column index"
-        )]
-        let column = self.sort.abs() as usize;
-        let descending = self.sort < 0.0;
-        groups.sort_by(|a, b| {
-            let ordering = if column > width {
-                let c = column - width - 1;
-                match (a.2.get(c), b.2.get(c)) {
-                    (Some(x), Some(y)) => compare(x, y),
-                    _ => Ordering::Equal,
-                }
-            } else {
-                compare(&a.0[0], &b.0[0])
-            };
-            if descending && (column == level + 1 || column > width) {
-                ordering.reverse()
-            } else {
-                ordering
-            }
-        });
-        let last = level + 1 == width;
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "a small depth"
-        )]
-        let depth = self.depth.abs() as usize;
-        let subtotal = !last && level + 1 < depth;
-        for (_, members, summary) in groups {
-            let prefix = |fields: &[Vec<Value>]| -> Vec<Value> {
-                let first = members[0];
-                (0..width)
-                    .map(|c| {
-                        if c <= level {
-                            fields[first][c].clone()
-                        } else {
-                            Value::Blank
-                        }
-                    })
-                    .collect()
-            };
-            let total_row = || {
-                let mut row = prefix(self.fields);
-                row.extend(summary.iter().cloned());
-                row
-            };
-            if subtotal && self.depth < 0.0 {
-                out.push(total_row());
-            }
-            if last {
-                out.push(total_row());
-            } else {
-                self.level(level + 1, &members, out);
-            }
-            if subtotal && self.depth > 0.0 {
-                let mut row = prefix(self.fields);
-                row.extend(summary.iter().cloned());
-                out.push(row);
-            }
-        }
-    }
 }
 
 /// `PIVOTBY(row_fields, col_fields, values, function, [field_headers],
 /// [row_total_depth], [row_sort_order], [col_total_depth], [col_sort_order],
 /// [filter_array], [relative_to])`
-///
-/// ponytail: totals are grand totals only; a depth of two or more, which asks
-/// for subtotals, is read as one.
 pub fn pivotby(engine: &mut Engine<'_>, origin: Origin, args: &[Expr]) -> Value {
     match pivotby_inner(engine, origin, args) {
         Ok(v) | Err(v) => v,
@@ -403,7 +621,7 @@ fn pivotby_inner(engine: &mut Engine<'_>, origin: Origin, args: &[Expr]) -> Resu
     let mut row_fields = grid(engine.eval_expr(origin, &args[0]));
     let mut col_fields = grid(engine.eval_expr(origin, &args[1]));
     let mut values = grid(engine.eval_expr(origin, &args[2]));
-    let summary = Summary::read(engine, origin, &args[3])?;
+    let functions = functions(engine, origin, &args[3])?;
     for g in [&row_fields, &col_fields, &values] {
         if let Some(e) = error_in(g) {
             return Err(Value::Error(e));
@@ -412,136 +630,131 @@ fn pivotby_inner(engine: &mut Engine<'_>, origin: Origin, args: &[Expr]) -> Resu
     if row_fields.len() != values.len() || col_fields.len() != values.len() || values.is_empty() {
         return Err(Value::Error(CellError::Value));
     }
-    let mode = match args.get(4) {
-        None | Some(Expr::Missing) => None,
-        Some(_) => Some(option(engine, origin, args, 4, 0.0)?),
-    };
-    let headers = Headers::read(mode, &values)?;
-    let row_depth = option(engine, origin, args, 5, 1.0)?;
-    let row_sort = option(engine, origin, args, 6, 1.0)?;
-    let col_depth = option(engine, origin, args, 7, 1.0)?;
-    let col_sort = option(engine, origin, args, 8, 1.0)?;
     let (row_width, col_width, value_width) =
         (row_fields[0].len(), col_fields[0].len(), values[0].len());
+    let levels = row_width > 1 || col_width > 1;
+    let headers = Headers::read(given(engine, origin, args, 4)?, &values, levels)?;
+    let summaries = summary_columns(value_width, functions.len());
+    let row_depth = depth(given(engine, origin, args, 5)?, row_width, false);
+    let row_sort = Sort::read(engine, origin, args, 6, row_width, summaries.len())?;
+    let col_depth = depth(given(engine, origin, args, 7)?, col_width, false);
+    let col_sort = Sort::read(engine, origin, args, 8, col_width, summaries.len())?;
+    let relative @ 0.0..=4.0 = option(engine, origin, args, 10, 0.0)? else {
+        return Err(Value::Error(CellError::Value));
+    };
     let row_names = headers.take(&mut row_fields, row_width, "Row Field");
     let _ = headers.take(&mut col_fields, col_width, "Col Field");
     let value_names = headers.take(&mut values, value_width, "Value");
-    let height = values.len();
-    let keep = kept(engine, origin, args.get(9), height, headers.present)?;
-    let rows: Vec<usize> = (0..height).filter(|&r| keep[r]).collect();
+    let rows = kept(engine, origin, args.get(9), values.len(), headers.present)?;
 
-    let row_keys = sorted_keys(&row_fields, &rows, row_sort);
-    let col_keys = sorted_keys(&col_fields, &rows, col_sort);
-
-    // Each column of the report: a column key (or the total) and a value.
-    let mut columns: Vec<(Option<&Vec<Value>>, usize)> = Vec::new();
-    let totals_column: Vec<(Option<&Vec<Value>>, usize)> = if col_depth == 0.0 {
-        Vec::new()
-    } else {
-        (0..value_width).map(|v| (None, v)).collect()
+    let row_axis = Axis {
+        fields: &row_fields,
+        width: row_width,
+        depth: row_depth,
+        sort: row_sort,
+        table: false,
     };
-    if col_depth < 0.0 {
-        columns.extend(totals_column.iter().copied());
-    }
-    for key in &col_keys {
-        columns.extend((0..value_width).map(|v| (Some(key), v)));
-    }
-    if col_depth > 0.0 {
-        columns.extend(totals_column.iter().copied());
-    }
-
-    let names = headers.shown.then_some((row_names, value_names.as_slice()));
-    let mut out = column_headers(&columns, row_width, col_width, value_width, names);
-
-    let mut cell = |row_key: Option<&Vec<Value>>, col_key: Option<&Vec<Value>>, value: usize| {
-        let members: Vec<Value> = rows
-            .iter()
-            .copied()
-            .filter(|&r| row_key.is_none_or(|k| same_key(k, &row_fields[r])))
-            .filter(|&r| col_key.is_none_or(|k| same_key(k, &col_fields[r])))
-            .map(|r| values[r][value].clone())
-            .collect();
-        if members.is_empty() {
-            Value::Blank
-        } else {
-            summary.apply(engine, origin, members)
-        }
+    let col_axis = Axis {
+        fields: &col_fields,
+        width: col_width,
+        depth: col_depth,
+        sort: col_sort,
+        table: false,
     };
-    let mut body: Vec<Vec<Value>> = Vec::new();
-    for key in &row_keys {
-        let mut row = key.clone();
-        for (col, value) in &columns {
-            row.push(cell(Some(key), *col, *value));
+    let summarise = |engine: &mut Engine<'_>, members: &[usize], c: usize| {
+        let (v, f) = summaries[c];
+        functions[f].apply(engine, origin, pick(&values, members, v), None)
+    };
+    let row_entries = row_axis.entries(&rows, &mut |m, c| summarise(engine, m, c));
+    let col_entries = col_axis.entries(&rows, &mut |m, c| summarise(engine, m, c));
+
+    // Each column of the report: a column entry and a summary column.
+    let columns: Vec<(&Entry, usize)> = col_entries
+        .iter()
+        .flat_map(|e| (0..summaries.len()).map(move |c| (e, c)))
+        .collect();
+
+    let mut out = pivot_headers(
+        &columns,
+        col_width,
+        headers,
+        row_names,
+        &value_names,
+        &summaries,
+        &functions,
+    );
+    for row_entry in &row_entries {
+        let mut line = row_entry.key.clone();
+        for (col_entry, c) in &columns {
+            let members = both(&row_entry.members, &col_entry.members);
+            if members.is_empty() {
+                line.push(Value::Blank);
+                continue;
+            }
+            let (v, f) = summaries[*c];
+            let total = functions[f].takes_total().then(|| {
+                let set = match relative {
+                    0.0 => col_entry.members.clone(),
+                    1.0 => row_entry.members.clone(),
+                    2.0 => rows.clone(),
+                    3.0 => both(&col_entry.members, &row_axis.parent(row_entry, &rows)),
+                    _ => both(&row_entry.members, &col_axis.parent(col_entry, &rows)),
+                };
+                pick(&values, &set, v)
+            });
+            line.push(functions[f].apply(engine, origin, pick(&values, &members, v), total));
         }
-        body.push(row);
-    }
-    let mut total = total_label(row_width);
-    for (col, value) in &columns {
-        total.push(cell(None, *col, *value));
-    }
-    if row_depth < 0.0 {
-        out.push(total);
-        out.extend(body);
-    } else {
-        out.extend(body);
-        if row_depth > 0.0 {
-            out.push(total);
-        }
+        out.push(line);
     }
     Ok(Value::array(out))
 }
 
-/// The distinct keys among `rows`, sorted by the one-based key column
-/// `order` names, descending when it is negative.
-fn sorted_keys(keys: &[Vec<Value>], rows: &[usize], order: f64) -> Vec<Vec<Value>> {
-    let mut distinct = distinct(keys, rows);
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "a small column index"
-    )]
-    let column = (order.abs() as usize).saturating_sub(1);
-    distinct.sort_by(|a, b| {
-        let o = match (a.get(column), b.get(column)) {
-            (Some(x), Some(y)) => compare(x, y),
-            _ => Ordering::Equal,
-        };
-        if order < 0.0 { o.reverse() } else { o }
-    });
-    distinct
-}
-
 /// The header rows of a `PIVOTBY`: a row per column field with its keys over
-/// the columns, and a row of value names when there are several values or the
-/// headers are shown (`names`: the row field names and the value names).
-fn column_headers(
-    columns: &[(Option<&Vec<Value>>, usize)],
-    row_width: usize,
+/// the columns, then the row of value names and the row of function names
+/// when there are any.
+fn pivot_headers(
+    columns: &[(&Entry, usize)],
     col_width: usize,
-    value_width: usize,
-    names: Option<(Vec<Value>, &[Value])>,
+    headers: Headers,
+    row_names: Vec<Value>,
+    value_names: &[Value],
+    summaries: &[(usize, usize)],
+    functions: &[Function],
 ) -> Vec<Vec<Value>> {
+    let row_width = row_names.len();
     let mut out: Vec<Vec<Value>> = Vec::new();
     for level in 0..col_width {
         let mut row = vec![Value::Blank; row_width];
-        for (key, value) in columns {
-            row.push(match key {
-                Some(k) if *value == 0 => k[level].clone(),
-                None if *value == 0 && level == 0 => Value::Text("Total".into()),
-                _ => Value::Blank,
-            });
-        }
+        row.extend(columns.iter().map(|(e, c)| {
+            if *c == 0 {
+                e.key[level].clone()
+            } else {
+                Value::Blank
+            }
+        }));
         out.push(row);
     }
-    if value_width > 1 || names.is_some() {
-        let (mut row, value_names) = match names {
-            Some((rows, values)) => (rows, Some(values)),
-            None => (vec![Value::Blank; row_width], None),
+    if value_names.len() > 1 || headers.shown {
+        let mut row = if headers.shown {
+            row_names
+        } else {
+            vec![Value::Blank; row_width]
         };
+        row.extend(columns.iter().map(|(_, c)| {
+            if headers.shown {
+                value_names[summaries[*c].0].clone()
+            } else {
+                Value::Blank
+            }
+        }));
+        out.push(row);
+    }
+    if functions.len() > 1 {
+        let mut row = vec![Value::Blank; row_width];
         row.extend(
             columns
                 .iter()
-                .map(|(_, v)| value_names.map_or(Value::Blank, |n| n[*v].clone())),
+                .map(|(_, c)| functions[summaries[*c].1].caption()),
         );
         out.push(row);
     }
@@ -580,7 +793,7 @@ fn rolling_inner(engine: &mut Engine<'_>, origin: Origin, args: &[Expr]) -> Resu
     if least < 1.0 {
         return Err(Value::Error(CellError::Value));
     }
-    let summary = Summary::read(engine, origin, function)?;
+    let summary = Function::read(engine, origin, function)?;
     let columns = values.first().map_or(0, Vec::len);
     let mut out = vec![Vec::with_capacity(columns); values.len()];
     for c in 0..columns {
@@ -595,7 +808,7 @@ fn rolling_inner(engine: &mut Engine<'_>, origin: Origin, args: &[Expr]) -> Resu
             line.push(if (present as f64) < least {
                 Value::Error(CellError::Na)
             } else {
-                summary.apply(engine, origin, slice)
+                summary.apply(engine, origin, slice, None)
             });
         }
     }
