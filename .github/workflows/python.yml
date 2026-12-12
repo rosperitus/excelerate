@@ -11,7 +11,14 @@ on:
     tags: ["v*"]
   pull_request:
     branches: [main]
+  # A manual run publishes only when asked: it retries a release whose
+  # upload failed without moving the tag.
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the version in Cargo.toml to PyPI
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -79,7 +86,7 @@ jobs:
           path: python/dist
 
   publish:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish
     needs: [wheels, sdist]
     runs-on: ubuntu-latest
     permissions:
@@ -91,16 +98,19 @@ jobs:
         run: |
           crate=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           python=$(grep -m1 '^version' python/Cargo.toml | cut -d'"' -f2)
-          [ "v$crate" = "$GITHUB_REF_NAME" ] && [ "$python" = "$crate" ] \
-            || { echo "tag $GITHUB_REF_NAME, crate $crate, python $python" >&2; exit 1; }
+          [ "$python" = "$crate" ] || { echo "crate $crate, python $python" >&2; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "v$crate" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME, crate $crate" >&2; exit 1
+          fi
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           path: dist
           merge-multiple: true
 
-      # Pinned by commit: this step publishes as the owner. skip-existing
+      # Pinned by commit, not by the tag object: the action pulls its Docker
+      # image by this ref, and only commits have images. skip-existing
       # lets a rerun after a half-finished release upload the rest.
-      - uses: pypa/gh-action-pypi-publish@aef6c9b6e301dc803e1bc9133e9ce67ae9b0906b # v1.14.3
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           skip-existing: true
