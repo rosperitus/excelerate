@@ -15,6 +15,7 @@ mod pivot;
 mod properties;
 mod shape;
 pub mod xls;
+mod xls_drawing;
 mod xls_formula;
 pub mod xlsb;
 pub mod xlsx;

@@ -6,7 +6,6 @@ rust-version = "1.92"
 description = "Read, write and recalculate Excel files in pure Rust: xlsx, xls, xlsb, ods, csv and html, with a 518-function formula engine. Builds for WebAssembly."
 license = "MIT"
 repository = "https://github.com/rosperitus/excelerate"
-homepage = "https://github.com/rosperitus/excelerate"
 documentation = "https://docs.rs/excelerate"
 readme = "README.md"
 keywords = ["excel", "xlsx", "xls", "spreadsheet", "formula"]

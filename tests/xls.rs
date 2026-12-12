@@ -426,3 +426,126 @@ fn iteration_of_circular_references_survives_a_round_trip() {
     // Read from the first sheet only, not once per sheet.
     assert_eq!(back.calculation_properties.len(), 3);
 }
+
+/// Pictures go into the workbook's store once and onto each sheet as a
+/// shape; `fixtures/pictures.xlsx` was written by excelize, so what comes
+/// back is checked against another program's file, not ours.
+#[test]
+fn pictures_survive_our_writer() {
+    use excelerate::model::chart::Anchor;
+    let path = format!(
+        "{}/tests/fixtures/pictures.xlsx",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let mut book = excelerate::reader::read(path).unwrap();
+    // The same picture on a second sheet shares the store entry.
+    let copy = book.sheets()[0].images[0].clone();
+    let mut second = excelerate::model::Worksheet::new("Second").unwrap();
+    second.images.push(copy);
+    book.add_sheet(second).unwrap();
+
+    let back = rewrite(&book);
+    for (before, after) in book.sheets().iter().zip(back.sheets()) {
+        assert_eq!(before.images.len(), after.images.len());
+        for (a, b) in before.images.iter().zip(&after.images) {
+            assert_eq!((a.format, &a.data, &a.name), (b.format, &b.data, &b.name));
+            let (
+                Anchor::TwoCell {
+                    from: f1, to: t1, ..
+                },
+                Anchor::TwoCell {
+                    from: f2, to: t2, ..
+                },
+            ) = (a.anchor, b.anchor)
+            else {
+                panic!("both anchors are two-cell ones");
+            };
+            assert_eq!(
+                (f1.col, f1.row, t1.col, t1.row),
+                (f2.col, f2.row, t2.col, t2.row)
+            );
+            // A row is cut in 256ths: a pixel either way at most.
+            assert!((t1.row_offset - t2.row_offset).abs() <= 9525);
+        }
+    }
+}
+
+/// Every kind of form control comes back with its caption, links and state.
+#[test]
+fn form_controls_survive_our_writer() {
+    use excelerate::model::chart::Anchor;
+    use excelerate::model::control::{CheckState, ControlKind, FormControl, ScrollValues};
+    let mut book = Spreadsheet::new();
+    book.sheet_mut(0).unwrap().set_title("Data").unwrap();
+    let control = |kind, text: Option<&str>, link: Option<&str>| {
+        let mut c = FormControl::new(kind, Anchor::default());
+        c.text = text.map(str::to_owned);
+        c.linked_cell = link.map(str::to_owned);
+        c
+    };
+    let mut check = control(ControlKind::CheckBox, Some("Флажок"), Some("$B$2"));
+    check.checked = Some(CheckState::Checked);
+    let mut combo = control(ControlKind::ComboBox, None, Some("$C$1"));
+    combo.input_range = Some("$D$1:$D$5".to_owned());
+    let mut scroll = control(ControlKind::ScrollBar, None, Some("Data!$E$1"));
+    scroll.scroll = Some(ScrollValues {
+        value: 3,
+        min: 0,
+        max: 10,
+        step: 1,
+        page: 2,
+    });
+    let mut list = control(ControlKind::ListBox, None, Some("$G$1"));
+    list.input_range = Some("$D$1:$D$5".to_owned());
+    let controls = vec![
+        check,
+        combo,
+        control(ControlKind::Button, Some("Go"), None),
+        scroll,
+        control(ControlKind::OptionButton, Some("A"), Some("$F$1")),
+        control(ControlKind::OptionButton, Some("B"), Some("$F$1")),
+        list,
+        control(ControlKind::GroupBox, Some("Group"), None),
+        control(ControlKind::Label, Some("Label"), None),
+    ];
+    book.sheet_mut(0).unwrap().controls = controls.clone();
+
+    let back = rewrite(&book);
+    let read = &back.sheets()[0].controls;
+    assert_eq!(read.len(), controls.len());
+    for (a, b) in controls.iter().zip(read) {
+        assert_eq!(a.kind, b.kind);
+        assert_eq!(a.text, b.text, "{:?}", a.kind);
+        assert_eq!(a.linked_cell, b.linked_cell, "{:?}", a.kind);
+        assert_eq!(a.input_range, b.input_range, "{:?}", a.kind);
+        assert_eq!(a.scroll, b.scroll, "{:?}", a.kind);
+    }
+    assert_eq!(read[0].checked, Some(CheckState::Checked));
+    assert_eq!(read[4].checked, Some(CheckState::Unchecked));
+}
+
+/// Excel's own pictures: a JPEG and a PNG from `picture.xls` of calamine's
+/// test set, read and written again. Passes without checking anything when
+/// the corpus is not on the machine.
+#[test]
+fn pictures_of_an_excel_workbook_are_read_and_written_again() {
+    use excelerate::model::image::ImageFormat;
+    let path = format!(
+        "{}/tests/corpus/foreign/picture.xls",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let Ok(bytes) = std::fs::read(path) else {
+        return;
+    };
+    let book = read_xls_from(&bytes).unwrap();
+    let images: Vec<_> = book.sheets().iter().flat_map(|s| &s.images).collect();
+    let formats: Vec<_> = images.iter().map(|i| i.format).collect();
+    assert_eq!(formats, [ImageFormat::Jpeg, ImageFormat::Png]);
+    assert_eq!(images[0].name, "图片 2");
+    let back = rewrite(&book);
+    let again: Vec<_> = back.sheets().iter().flat_map(|s| &s.images).collect();
+    assert_eq!(
+        images.iter().map(|i| &i.data).collect::<Vec<_>>(),
+        again.iter().map(|i| &i.data).collect::<Vec<_>>()
+    );
+}

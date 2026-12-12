@@ -40,11 +40,13 @@ use crate::error::{Error, Result};
 use crate::model::DefinedName;
 use crate::model::chart::{Anchor, Marker};
 use crate::model::control::{CheckState, ControlKind, FormControl, ScrollValues};
+use crate::model::image::Image;
 use crate::model::{
     CellValue, ColumnRun, Pane, PanePosition, PaneState, Selection, Spreadsheet, Worksheet,
 };
 use crate::shared::codepage;
 use crate::shared::date::Epoch;
+use crate::shared::escher;
 use crate::shared::palette;
 use crate::style::{
     Alignment, Border, BorderStyle, Borders, Color, DiagonalDirection, DiffFont, Fill, Font,
@@ -113,6 +115,8 @@ mod record {
     pub const ITERATION: u16 = 0x0011;
     /// A piece of the sheet's drawing: shape properties and anchors.
     pub const MSODRAWING: u16 = 0x00EC;
+    /// The workbook's drawing settings and its store of pictures.
+    pub const MSODRAWINGGROUP: u16 = 0x00EB;
     /// What a drawn object is: a control, a note, a picture.
     pub const OBJ: u16 = 0x005D;
     /// The text of a drawn object; the characters follow in `CONTINUE`.
@@ -234,6 +238,11 @@ struct Record<'a> {
 struct Drawing {
     /// The anchor of the shape the next `OBJ` describes, in BIFF units.
     anchor: Option<[u16; 8]>,
+    /// The picture that shape shows, if it names one: its 1-based place in
+    /// the workbook's store, its name and its alternative text.
+    picture: Option<(u32, String, String)>,
+    /// Pictures with their anchors still in BIFF units.
+    images: Vec<([u16; 8], Image)>,
     /// Controls with their anchors still in BIFF units: they become EMU once
     /// the column widths and row heights are all known.
     controls: Vec<([u16; 8], FormControl)>,
@@ -242,15 +251,27 @@ struct Drawing {
 }
 
 impl Drawing {
-    /// The controls, anchored in EMU against the sheet's columns and rows.
-    fn finish(self, sheet: &Worksheet) -> Vec<FormControl> {
-        self.controls
+    /// The controls and pictures, anchored in EMU against the sheet's
+    /// columns and rows.
+    fn finish(self, sheet: &mut Worksheet) {
+        let controls = self
+            .controls
             .into_iter()
             .map(|(place, mut control)| {
                 control.anchor = biff_anchor(sheet, place);
                 control
             })
-            .collect()
+            .collect();
+        let images = self
+            .images
+            .into_iter()
+            .map(|(place, mut image)| {
+                image.anchor = biff_anchor(sheet, place);
+                image
+            })
+            .collect();
+        sheet.controls = controls;
+        sheet.images = images;
     }
 }
 
@@ -271,25 +292,59 @@ fn zoom(data: &[u8]) -> Option<u32> {
         .filter(|z| (10..=400).contains(z))
 }
 
-/// The last `OfficeArtClientAnchor` in a piece of drawing: left column,
-/// its offset, top row, its offset, then the bottom-right corner the same way.
-fn client_anchor(data: &[u8]) -> Option<[u16; 8]> {
-    let mut found = None;
-    let mut at = 0;
-    while at + 8 <= data.len() {
-        let container = u16_at(data, at) & 0x0F == 0x0F;
-        let kind = u16_at(data, at + 2);
-        let length = usize::try_from(u32_at(data, at + 4)).ok()?;
-        if kind == 0xF010 && data.len() >= at + 26 {
-            // Two bytes of flags, then the eight numbers.
-            found = Some(core::array::from_fn(|i| u16_at(data, at + 10 + 2 * i)));
+/// What a piece of drawing says about the shape the next `OBJ` describes:
+/// its last `OfficeArtClientAnchor` (left column, its offset, top row, its
+/// offset, then the bottom-right corner the same way) and the picture its
+/// properties name.
+fn shape_of(data: &[u8], drawing: &mut Drawing) {
+    escher::walk(data, |kind, instance, body| match kind {
+        // Two bytes of flags, then the eight numbers.
+        0xF010 if body.len() >= 18 => {
+            drawing.anchor = Some(core::array::from_fn(|i| u16_at(body, 2 + 2 * i)));
         }
-        // Step into a container, over an atom.
-        at = at
-            .checked_add(8)?
-            .checked_add(if container { 0 } else { length })?;
+        0xF00B => {
+            let mut picture = (0, String::new(), String::new());
+            for (id, value, complex) in escher::properties(instance, body) {
+                match (id, complex) {
+                    (0x0104, None) => picture.0 = value,
+                    (0x0380, Some(text)) => picture.1 = escher::wide_text(text),
+                    (0x0381, Some(text)) => picture.2 = escher::wide_text(text),
+                    _ => {}
+                }
+            }
+            drawing.picture = (picture.0 > 0).then_some(picture);
+        }
+        _ => {}
+    });
+}
+
+/// The pictures of the workbook's store, in the order shapes number them
+/// from 1, `None` for one kept outside the record or in a metafile; and
+/// where the records after the store start. The store goes on in `CONTINUE`
+/// records, and Excel also starts a second `MSODRAWINGGROUP` for the rest.
+fn picture_store(stream: &[u8], first: &[u8], mut at: usize) -> (Vec<Option<Vec<u8>>>, usize) {
+    let mut data = first.to_vec();
+    while let Some(next) = record_at(stream, at)
+        && matches!(next.id, record::CONTINUE | record::MSODRAWINGGROUP)
+    {
+        data.extend_from_slice(next.data);
+        at = next.next;
     }
-    found
+    let mut store = Vec::new();
+    escher::walk(&data, |kind, _, body| {
+        if kind != 0xF007 {
+            return;
+        }
+        // The `FBSE` fields take 36 bytes; the blip record follows.
+        let blip = body.get(36..).and_then(|blip| {
+            let word = u16_at(blip, 0);
+            let length = usize::try_from(u32_at(blip, 4)).ok()?;
+            let payload = blip.get(8..8usize.checked_add(length)?)?;
+            escher::blip_file(u16_at(blip, 2), word >> 4, payload)
+        });
+        store.push(blip);
+    });
+    (store, at)
 }
 
 /// A BIFF anchor in EMU. Column offsets count 1024ths of the column, row
@@ -410,6 +465,8 @@ struct Reader<'a> {
     shared: HashMap<(u16, u16), Group>,
     /// The area of the last `ARRAY` record, until the sheet takes it.
     array: Option<Range>,
+    /// The workbook's pictures, from `MSODRAWINGGROUP`.
+    pictures: Vec<Option<Vec<u8>>>,
 }
 
 /// A shared or array formula: its tokens, their extra data, and whether the
@@ -437,6 +494,7 @@ impl<'a> Reader<'a> {
             name_records: Vec::new(),
             shared: HashMap::new(),
             array: None,
+            pictures: Vec::new(),
         }
     }
 
@@ -523,6 +581,9 @@ impl<'a> Reader<'a> {
                     if u16_at(record.data, 0) == 1 {
                         self.book.epoch = Epoch::Mac1904;
                     }
+                }
+                record::MSODRAWINGGROUP => {
+                    (self.pictures, at) = picture_store(self.stream, record.data, at);
                 }
                 record::BOUNDSHEET => {
                     let position = u32_at(record.data, 0) as usize;
@@ -770,7 +831,7 @@ impl<'a> Reader<'a> {
                 _ => self.cell_record(&mut sheet, &record, &mut at),
             }
         }
-        sheet.controls = drawing.finish(&sheet);
+        drawing.finish(&mut sheet);
         Ok(sheet)
     }
 
@@ -797,18 +858,27 @@ impl<'a> Reader<'a> {
     /// One record of the sheet's drawing: an anchor, an object, its text.
     fn drawing_record(&self, drawing: &mut Drawing, record: &Record<'_>, at: &mut usize) {
         match record.id {
-            record::MSODRAWING => {
-                if let Some(found) = client_anchor(record.data) {
-                    drawing.anchor = Some(found);
-                }
-            }
+            record::MSODRAWING => shape_of(record.data, drawing),
             record::OBJ => {
                 drawing.caption = false;
-                if let Some(found) = drawing.anchor.take()
-                    && let Some(control) = self.control(record.data)
-                {
+                let picture = drawing.picture.take();
+                let Some(found) = drawing.anchor.take() else {
+                    return;
+                };
+                if let Some(control) = self.control(record.data) {
                     drawing.controls.push((found, control));
                     drawing.caption = true;
+                } else if u16_at(record.data, 0) == 0x15
+                    && u16_at(record.data, 4) == 0x08
+                    && let Some((pib, name, description)) = picture
+                    && let Some(Some(data)) = (pib as usize)
+                        .checked_sub(1)
+                        .and_then(|i| self.pictures.get(i))
+                    && let Some(mut image) = Image::new(data.clone(), Anchor::default())
+                {
+                    image.name = name;
+                    image.description = description;
+                    drawing.images.push((found, image));
                 }
             }
             // The `TXO` after a control's `OBJ` is its caption; the
@@ -848,7 +918,10 @@ impl<'a> Reader<'a> {
     /// (notes, pictures, charts).
     fn control(&self, data: &[u8]) -> Option<FormControl> {
         // `ftCmo` always comes first: its id, its length, then the kind.
-        if u16_at(data, 0) != 0x15 {
+        // fUIObj marks what Excel draws for itself: the arrows of an auto
+        // filter, of a validation list, of a pivot field, which are combo
+        // boxes in the file and no one's controls.
+        if u16_at(data, 0) != 0x15 || u16_at(data, 8) & 0x0100 != 0 {
             return None;
         }
         let kind = ControlKind::from_biff(u16_at(data, 4))?;
@@ -859,9 +932,10 @@ impl<'a> Reader<'a> {
             let body = data.get(at + 4..).unwrap_or(&[]);
             match ft {
                 0x00 => break,
-                // ftMacro, ftCblsFmla, ftSbsFmla: the record length serves as
-                // the formula's, which follows at once.
-                0x04 | 0x0D | 0x0E => {
+                // ftMacro, the link of a scroll bar or list (0x0E) and of a
+                // check box or option button (0x14): the record length
+                // serves as the formula's, which follows at once.
+                0x04 | 0x0E | 0x14 => {
                     let formula = self.object_formula(body);
                     match ft {
                         0x04 => control.macro_name = formula,
@@ -2213,6 +2287,27 @@ mod tests {
             ("Arial", 1000, true)
         );
         assert_eq!(combo.font, None, "a combo box has no caption");
+    }
+
+    /// The arrow of an auto filter is a combo box marked as Excel's own
+    /// (fUIObj, as in the 1C exports of the corpus), not a control.
+    #[test]
+    fn an_auto_filter_arrow_is_not_a_form_control() {
+        let mut sheet = Vec::new();
+        push(&mut sheet, record::BOF, &[0x00, 0x06, 0x10, 0x00]);
+        push(
+            &mut sheet,
+            record::MSODRAWING,
+            &drawing([0, 0, 0, 0, 1, 0, 1, 0]),
+        );
+        push(
+            &mut sheet,
+            record::OBJ,
+            &hex("150012001400010001210000000000000000000000000000000000"),
+        );
+        push(&mut sheet, record::EOF, &[]);
+        let book = Reader::new(&one_sheet(&sheet)).read().unwrap();
+        assert_eq!(book.sheets()[0].controls, []);
     }
 
     #[test]

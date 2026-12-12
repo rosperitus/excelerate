@@ -155,6 +155,17 @@ structured reference, a reference past row 65536 or column IV, a string
 literal over 255 characters, a function called with more arguments than the
 format allows.
 
+Pictures and form controls are read and written. A picture is kept once in
+the workbook's store, however many sheets show it, and placed on its sheet as
+a shape with its name and alternative text; PNG, JPEG, BMP and TIFF can be
+stored, while GIF, SVG and metafiles cannot, and such a picture is left out of
+the xls file. Form controls - buttons, check boxes, option buttons, drop-downs,
+lists, scroll bars, spinners, group boxes and labels - keep their caption,
+linked cell, source range, check state and scroll values; a button's macro is
+not written. The arrows Excel draws for an auto filter are drop-downs in the
+file too, and are not read as controls. Excel has not opened these files yet;
+ONLYOFFICE draws the pictures, the check box and the button where they belong.
+
 BIFF5 - the xls Excel 5 and 95 wrote - is read too, and by the same code: the
 records are the same ones in the same order, packed more narrowly. One byte per
 character in the workbook's code page rather than UTF-16, one byte per column,
