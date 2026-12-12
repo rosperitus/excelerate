@@ -464,8 +464,27 @@ for (cells, limit) in [("A1", 4.0), ("A2", 12.0), ("A3", 18.0)] {
 }
 let solved = solve(&mut book, 0, &model)?;
 assert!((solved.objective - 36.0).abs() < 1e-9);   // x = 2, y = 6
+
+// Excel's Sensitivity report: one more hour of plant 3 is worth 1.
+let report = solved.sensitivity.expect("an LP optimum");
+let plant3 = &report.constraints[1];             // A3; A1 <= 4 is a bound on x
+assert_eq!(plant3.cell, at!("A3"));
+assert!((plant3.shadow_price - 1.0).abs() < 1e-9);
+assert!((plant3.allowable_increase - 6.0).abs() < 1e-9);
 # Ok::<(), excelerate::Error>(())
 ```
+
+`solved.sensitivity` is Excel's Sensitivity report as data, for an optimum
+Simplex LP found on a model that maximises or minimises without integer
+constraints (Excel prints none for those either): per variable cell its
+reduced cost and how far its objective coefficient may move with the
+solution unchanged; per constraint its shadow price and how far its right
+side may move with that price holding. A limit that does not exist is
+infinite, where Excel prints `1E+30`. A constant bound on a variable cell
+(`A1 <= 4`) is not a constraint line: its price is the variable's reduced
+cost, as in Excel. When the model has ties (several optimal vertices), the
+ranges describe the vertex found, which is what Excel does too. Laying the
+report out on a sheet is left to the caller.
 
 `save_model` keeps a model in the hidden `solver_*` names Excel's Solver
 add-in uses, and `saved_model` reads one back, so a model set up in Excel
