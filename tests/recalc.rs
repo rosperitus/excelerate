@@ -4,8 +4,8 @@
 
 use excelerate::coordinate::CellRef;
 use excelerate::formula::eval::{
-    Dependencies, iteration, precedents, recalculate, recalculate_cell, recalculate_from,
-    set_iteration,
+    Dependencies, iteration, missing_files, precedents, recalculate, recalculate_cell,
+    recalculate_from, set_iteration,
 };
 use excelerate::formula::what_if::SeekLimits;
 use excelerate::model::{
@@ -240,6 +240,20 @@ fn a_link_to_another_workbook_recalculates_from_its_cache() {
     for address in ["A6", "A7", "A8"] {
         assert!(text(address).contains("Ref"), "{address}");
     }
+
+    // The book says which files those are, and a link with that path answers
+    // them - what picking the file in Excel's dialog does.
+    assert_eq!(
+        missing_files(&book),
+        ["prices.xlsx", r"C:\work\PRICES.XLSX", "other.xlsx"]
+    );
+    let mut prices = book.external[0].clone();
+    prices.path = Some(r"c:\work\prices.xlsx".into());
+    book.external.push(prices);
+    recalculate(&mut book, None, &Options::default());
+    assert_eq!(cached(&book, 0, "A7"), Some(1.0));
+    assert!(format!("{:?}", book.sheet(0).unwrap().get(at("A6")).unwrap().value).contains("Ref"));
+    assert_eq!(missing_files(&book), ["prices.xlsx", "other.xlsx"]);
 }
 
 /// A link the model holds with no part behind it - a workbook read from xls,

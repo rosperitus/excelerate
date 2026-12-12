@@ -1106,7 +1106,7 @@ impl<'a> Engine<'a> {
     }
 
     pub(crate) fn range(&mut self, origin: Origin, sheet: Option<&str>, range: Range) -> Value {
-        if let Some((book, name)) = sheet.and_then(external_ref) {
+        if let Some((book, name)) = sheet.and_then(|s| external_ref(self.book, s)) {
             return self.external(book, name, range);
         }
         let Some(index) = self.sheet_index(origin, sheet) else {
@@ -2787,6 +2787,80 @@ fn formulas_in(
 }
 
 /// The index entry for a cell, if it holds a formula that parses.
+/// The files the book's formulas name and no link holds, as Excel would ask
+/// for them: `prices.xlsx` from `[prices.xlsx]Sheet1!A1`,
+/// `C:\work\prices.xlsx` from `'C:\work\[prices.xlsx]Sheet1'!A1`, each
+/// once, in order of first use. Cells and defined names are read.
+///
+/// Such a formula is `#REF!` until a link answers it: push an
+/// [`ExternalBook`](crate::model::ExternalBook) whose `path` is the file as
+/// listed here (case does not matter) with the file's values, and recalculate.
+/// A reference built at evaluation time (`INDIRECT`) is not seen.
+#[must_use]
+pub fn missing_files(book: &Spreadsheet) -> Vec<String> {
+    fn walk(expr: &Expr, book: &Spreadsheet, out: &mut Vec<String>) {
+        match expr {
+            Expr::Range {
+                sheet: Some(sheet), ..
+            } => {
+                if let Some(file) = named_file(sheet)
+                    && link_for(book, &file).is_none()
+                    && !out.iter().any(|f| f.eq_ignore_ascii_case(&file))
+                {
+                    out.push(file);
+                }
+            }
+            Expr::Unary(_, a) => walk(a, book, out),
+            Expr::Binary(_, a, b) => {
+                walk(a, book, out);
+                walk(b, book, out);
+            }
+            Expr::Call { args, .. } => args.iter().for_each(|a| walk(a, book, out)),
+            Expr::Apply { callee, args } => {
+                walk(callee, book, out);
+                for arg in args {
+                    walk(arg, book, out);
+                }
+            }
+            Expr::Array(rows) => rows.iter().flatten().for_each(|a| walk(a, book, out)),
+            _ => {}
+        }
+    }
+    let cells = book.sheets().iter().flat_map(|sheet| {
+        sheet.iter().filter_map(|(_, cell)| match &cell.value {
+            CellValue::Formula { formula, .. } => Some(formula.as_str()),
+            _ => None,
+        })
+    });
+    let names = book.defined_names.iter().map(|n| n.formula.as_str());
+    let mut out = Vec::new();
+    for text in cells.chain(names) {
+        if text.contains('[')
+            && let Ok(expr) = parse(text)
+        {
+            walk(&expr, book, &mut out);
+        }
+    }
+    out
+}
+
+/// The file a qualifier spells by name, folder included: `prices.xlsx` from
+/// `[prices.xlsx]Sheet1`. `None` for `[1]Sheet1` and a plain sheet.
+fn named_file(sheet: &str) -> Option<String> {
+    let (folder, rest) = sheet.split_once('[')?;
+    let (file, _) = rest.split_once(']')?;
+    (!folder.is_empty() || file.parse::<usize>().is_err()).then(|| format!("{folder}{file}"))
+}
+
+/// The link whose path is `file`, compared without case.
+fn link_for(book: &Spreadsheet, file: &str) -> Option<usize> {
+    book.external.iter().position(|link| {
+        link.path
+            .as_deref()
+            .is_some_and(|p| p.to_lowercase() == file.to_lowercase())
+    })
+}
+
 /// The cells a formula reads, as Excel's Trace Precedents draws them: one
 /// (sheet index, rectangle) per reference, in sheet and address order and
 /// without repeats. A defined name counts as the ranges it stands for, a table
@@ -3079,20 +3153,24 @@ impl<'b> Refs<'b> {
     }
 }
 
-/// Splits `[1]Sheet1` into the workbook's index in [`Spreadsheet::external`]
-/// and the sheet name inside it.
 /// The link and the sheet a qualifier like `[1]Sheet1` names: `[N]` is the
 /// N-th link. A link spelled by its file, `[prices.xlsx]Sheet1` or
 /// `C:\work\[prices.xlsx]Sheet1`, is a reference Excel answers by reading
 /// that file - it asks for it when it is not there, and gives `#REF!` when
-/// the user cancels. Nothing here reads files, so such a qualifier names no
-/// link, and the caller answers `#REF!` too.
-fn external_ref(sheet: &str) -> Option<(usize, &str)> {
-    let (folder, rest) = sheet.split_once('[')?;
-    let (link, name) = rest.split_once(']')?;
-    let index = match link.parse::<usize>() {
-        Ok(index) if folder.is_empty() => index.checked_sub(1)?,
-        _ => usize::MAX,
+/// the user cancels. Nothing here reads files: such a qualifier reads the
+/// link whose path is that file exactly, put there by the caller (see
+/// [`missing_files`]), and is `#REF!` without one.
+fn external_ref<'s>(book: &Spreadsheet, sheet: &'s str) -> Option<(usize, &'s str)> {
+    let (_, rest) = sheet.split_once('[')?;
+    let (_, name) = rest.split_once(']')?;
+    let index = match named_file(sheet) {
+        None => rest
+            .split_once(']')?
+            .0
+            .parse::<usize>()
+            .ok()?
+            .checked_sub(1)?,
+        Some(file) => link_for(book, &file).unwrap_or(usize::MAX),
     };
     Some((index, name))
 }

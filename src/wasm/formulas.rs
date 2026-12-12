@@ -289,6 +289,18 @@ impl Book {
         })
     }
 
+    /// The files formulas name by file (`[prices.xlsx]Sheet1!A1`) and no link
+    /// holds - what Excel would ask for. Those formulas are `#REF!`.
+    ///
+    /// ```js
+    /// book.missingFiles(); // ["prices.xlsx"]
+    /// ```
+    #[wasm_bindgen(js_name = missingFiles)]
+    #[must_use]
+    pub fn missing_files(&self) -> Vec<String> {
+        crate::formula::eval::missing_files(&self.workbook)
+    }
+
     /// The cells a formula reads, as Excel's Trace Precedents draws them: one
     /// `{ sheet, range }` per reference, a defined name followed to its
     /// ranges. A reference `OFFSET` or `INDIRECT` builds while computing is

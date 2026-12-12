@@ -4,6 +4,9 @@
 
 ### Added
 
+- `formula::eval::missing_files` (in JS `missingFiles`): the files formulas
+  name by file - `[prices.xlsx]Sheet1!A1` - that no link holds, what Excel
+  would ask for. A link whose `path` is that file answers those formulas.
 - Solver: the Evolutionary method (`SolverMethod::Evolutionary`) for models
   that are not smooth, a seeded genetic search inside the variables' bounds.
   A model saved by Excel with it (`solver_eng` 3) now reads as Evolutionary
@@ -38,9 +41,9 @@
 ### Fixed
 
 - A link to another workbook spelled by its file without quotes,
-  `[prices.xlsx]Sheet1!A1`, parses as a link and gives `#REF!` - what Excel
-  shows when the file it asks for is not given - instead of being read as a
-  table column (`#NAME?`).
+  `[prices.xlsx]Sheet1!A1`, parses as a link instead of a table column
+  (`#NAME?`). Without a link of that path it is `#REF!`, what Excel shows
+  when the file it asks for is not given.
 - xls: links to other workbooks are read - the `SUPBOOK` path and sheets
   and the values cached in `XCT`/`CRN` go into `Spreadsheet::external`, and
   formulas name the link as `[1]Sheet!A1` instead of `[file.xls]Sheet!A1`.
