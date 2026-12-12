@@ -289,6 +289,49 @@ impl Book {
         })
     }
 
+    /// The cells a formula reads, as Excel's Trace Precedents draws them: one
+    /// `{ sheet, range }` per reference, a defined name followed to its
+    /// ranges. A reference `OFFSET` or `INDIRECT` builds while computing is
+    /// not seen. Empty for a cell without a formula.
+    ///
+    /// ```js
+    /// book.precedents(0, "C1"); // [{ sheet: 0, range: "A1:B1" }]
+    /// ```
+    #[wasm_bindgen(unchecked_return_type = "Precedent[]")]
+    pub fn precedents(&self, sheet: usize, address: &str) -> Result<JsValue, JsError> {
+        self.precedents_of(sheet, CellRef::parse(address).map_err(js)?)
+    }
+
+    /// The same by 1-based row and column.
+    #[wasm_bindgen(js_name = precedentsAt, unchecked_return_type = "Precedent[]")]
+    pub fn precedents_at(&self, sheet: usize, row: u32, column: u32) -> Result<JsValue, JsError> {
+        self.precedents_of(sheet, at_index(row, column)?)
+    }
+
+    /// The formulas that read a cell directly, by its address or through a
+    /// range or name holding it, as Excel's Trace Dependents draws them:
+    /// `{ sheet, address }` each. A formula reading it through `OFFSET` or
+    /// `INDIRECT` is not seen.
+    ///
+    /// ```js
+    /// book.dependents(0, "A1"); // [{ sheet: 0, address: "C1" }]
+    /// ```
+    #[wasm_bindgen(unchecked_return_type = "FormulaCell[]")]
+    pub fn dependents(&mut self, sheet: usize, address: &str) -> Result<JsValue, JsError> {
+        self.dependents_of(sheet, CellRef::parse(address).map_err(js)?)
+    }
+
+    /// The same by 1-based row and column.
+    #[wasm_bindgen(js_name = dependentsAt, unchecked_return_type = "FormulaCell[]")]
+    pub fn dependents_at(
+        &mut self,
+        sheet: usize,
+        row: u32,
+        column: u32,
+    ) -> Result<JsValue, JsError> {
+        self.dependents_of(sheet, at_index(row, column)?)
+    }
+
     /// Whether circular references are iterated, Excel's Enable iterative
     /// calculation, and with what limits; `null` when they are not.
     #[wasm_bindgen(unchecked_return_type = "IterationSettings | null")]
@@ -377,6 +420,39 @@ impl Book {
             .deps
             .get_or_insert_with(|| Dependencies::of(&self.workbook));
         Ok(deps.recalculate_from(&mut self.workbook, &changed))
+    }
+
+    fn precedents_of(&self, sheet: usize, at: CellRef) -> Result<JsValue, JsError> {
+        use super::convert::{count, list, object};
+        self.sheet_of(sheet)?;
+        let reads = crate::formula::eval::precedents(&self.workbook, sheet, at);
+        Ok(list(reads, |(sheet, range)| {
+            object(&[
+                ("sheet", count(sheet)),
+                (
+                    "range",
+                    JsValue::from_str(&if range.start == range.end {
+                        range.start.to_string()
+                    } else {
+                        range.to_string()
+                    }),
+                ),
+            ])
+        }))
+    }
+
+    fn dependents_of(&mut self, sheet: usize, at: CellRef) -> Result<JsValue, JsError> {
+        use super::convert::{count, list, object};
+        self.sheet_of(sheet)?;
+        let deps = self
+            .deps
+            .get_or_insert_with(|| Dependencies::of(&self.workbook));
+        Ok(list(deps.readers(sheet, at), |(sheet, at)| {
+            object(&[
+                ("sheet", count(sheet)),
+                ("address", JsValue::from_str(&at.to_string())),
+            ])
+        }))
     }
 }
 

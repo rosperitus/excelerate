@@ -356,6 +356,8 @@ class Book {
   recalculateFrom(sheet: number, address: string): number;
   recalculateFromMany(sheet: number, addresses: string[]): number;
   circularReferences(): CircularCell[];               // { sheet, address } on each cycle
+  precedents(sheet: number, address: string): Precedent[];  // { sheet, range } a formula reads
+  dependents(sheet: number, address: string): FormulaCell[]; // { sheet, address } reading a cell
   setIteration(settings: IterationSettings | null): void; // { maxIterations?, tolerance? }
   iteration(): IterationSettings | null;
   goalSeek(sheet: number, set: string, target: number, changing: string, options?: GoalSeekOptions): GoalSeekResult;

@@ -991,6 +991,27 @@ test("circular references: listed, and iterated when asked", () => {
   assert.deepStrictEqual(workbook.circularReferences(), []);
 });
 
+test("precedents and dependents, as Trace Precedents draws them", () => {
+  const { Workbook } = require("excelerate");
+  const book = new Book();
+  book.setRange(0, "A1", [[1, 2, "=A1+B1", "=SUM(A1:C1)"]]);
+  assert.deepStrictEqual(book.precedents(0, "D1"), [{ sheet: 0, range: "A1:C1" }]);
+  assert.deepStrictEqual(book.precedentsAt(0, 1, 3), [
+    { sheet: 0, range: "A1" },
+    { sheet: 0, range: "B1" },
+  ]);
+  assert.deepStrictEqual(book.dependents(0, "A1"), [
+    { sheet: 0, address: "C1" },
+    { sheet: 0, address: "D1" },
+  ]);
+  assert.deepStrictEqual(book.dependentsAt(0, 1, 3), [{ sheet: 0, address: "D1" }]);
+  assert.deepStrictEqual(book.precedents(0, "A1"), []);
+  assert.throws(() => book.precedents(3, "A1"));
+
+  const sheet = new Workbook().addSheet("S").set("A1", 1).set("B1", "=A1*2");
+  assert.deepStrictEqual(sheet.dependents("A1"), [{ sheet: 0, address: "B1" }]);
+});
+
 test("data validation rules, checked", () => {
   const book = new Book();
   book.setRange(0, "E1", [["Red"], ["Green"]]);

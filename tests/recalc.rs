@@ -4,7 +4,8 @@
 
 use excelerate::coordinate::CellRef;
 use excelerate::formula::eval::{
-    Dependencies, iteration, recalculate, recalculate_cell, recalculate_from, set_iteration,
+    Dependencies, iteration, precedents, recalculate, recalculate_cell, recalculate_from,
+    set_iteration,
 };
 use excelerate::formula::what_if::SeekLimits;
 use excelerate::model::{Attachment, CellValue, OpaquePart, Spreadsheet, Worksheet};
@@ -985,4 +986,49 @@ fn computed_references_narrow_and_keep_their_size() {
     })
     .collect::<Vec<_>>();
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Trace Precedents: every reference a formula spells, a name followed to
+/// its range, `INDIRECT` of literal text to its target, each rectangle once,
+/// in sheet and address order; and Trace Dependents is its mirror.
+#[test]
+fn precedents_are_what_a_formula_spells_out() {
+    use excelerate::coordinate::Range;
+    use excelerate::model::DefinedName;
+    let mut book = book();
+    book.defined_names.push(DefinedName {
+        name: "Rate".to_owned(),
+        sheet: None,
+        formula: "Second!$B$2".to_owned(),
+        hidden: false,
+        comment: None,
+    });
+    book.sheet_mut(0).unwrap().set(
+        at("C1"),
+        formula("SUM(A1:A2)+A1:A2+Rate+INDIRECT(\"B9\")+OFFSET(A1,1,0)+Second!A1"),
+    );
+    let range = |text: &str| Range::parse(text).unwrap();
+    assert_eq!(
+        precedents(&book, 0, at("C1")),
+        vec![
+            (0, range("A1")),
+            (0, range("A1:A2")),
+            (0, range("B9")),
+            (1, range("A1")),
+            (1, range("B2")),
+        ],
+    );
+    assert!(
+        precedents(&book, 0, at("A1")).is_empty(),
+        "a value reads nothing"
+    );
+    assert!(precedents(&book, 5, at("A1")).is_empty(), "no such sheet");
+
+    let deps = Dependencies::of(&book);
+    for (sheet, range) in precedents(&book, 0, at("C1")) {
+        assert!(
+            deps.readers(sheet, range.start).contains(&(0, at("C1"))),
+            "{range}"
+        );
+    }
 }

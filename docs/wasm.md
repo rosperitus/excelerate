@@ -156,6 +156,8 @@ most of what they do writes.
 | `recalculateFrom(sheet, address)` | recompute what one edit reached |
 | `recalculateFromMany(sheet, addresses)` | same, for a batch of edits |
 | `circularReferences()` | the formula cells on a circular reference, `{ sheet, address }` |
+| `precedents(sheet, address)` / `precedentsAt` | what a formula reads, `{ sheet, range }` per reference: Trace Precedents |
+| `dependents(sheet, address)` / `dependentsAt` | the formulas reading a cell, `{ sheet, address }`: Trace Dependents |
 | `setIteration({ maxIterations?, tolerance? } or null)` / `iteration()` | Excel's iterative calculation: step cycles instead of `#REF!` |
 | `registerFunction(name, fn)` / `unregisterFunction` / `registeredFunctions()` | functions of your own for names no built-in claims |
 | `toXlsx(onProgress?)` / `toOds()` / `toXls()` | the workbook as bytes |
