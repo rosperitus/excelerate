@@ -7,6 +7,9 @@ pub(crate) mod biff_functions;
 pub mod codepage;
 pub mod date;
 pub(crate) mod date_parse;
+// The writer half (headers, blip encoding) idles in a read-only build.
+#[cfg_attr(not(feature = "write"), allow(dead_code))]
+pub(crate) mod escher;
 pub(crate) mod future;
 #[cfg_attr(not(any(feature = "write", feature = "formulas")), allow(dead_code))]
 pub(crate) mod odf_formula;

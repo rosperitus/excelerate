@@ -29,6 +29,7 @@
 //!   conditional formatting, data validation, rich text inside a cell, opaque
 //!   parts.
 
+use super::xls_drawing::Art;
 use super::xls_formula::{self, Compiled, Links, Place};
 use crate::error::{Error, Result};
 use crate::formula::eval::{Engine, Origin};
@@ -159,6 +160,8 @@ struct Plan {
     /// Maximum Iterations and Maximum Change, when the workbook iterates its
     /// circular references.
     iteration: Option<(u16, f64)>,
+    /// The pictures and form controls.
+    art: Art,
 }
 
 impl Plan {
@@ -187,6 +190,7 @@ impl Plan {
             ),
             boundsheet_offsets: Vec::new(),
             iteration: super::iteration(book),
+            art: Art::default(),
         };
         for style in book.styles.all() {
             plan.font_of.push(plan_font(&mut plan.fonts, &style.font));
@@ -198,6 +202,8 @@ impl Plan {
             let first = plan.fonts.first().cloned().unwrap_or_default();
             plan.fonts.push(first);
         }
+        let fonts = &mut plan.fonts;
+        plan.art = Art::plan(book, &mut plan.links, |font| plan_font(fonts, font));
         for (index, sheet) in book.sheets().iter().enumerate() {
             for (at, cell) in sheet.iter() {
                 let value = match &cell.value {
@@ -350,6 +356,7 @@ impl Plan {
             record(&mut out, 0x0085, &data);
         }
         self.links_and_names(book, &mut out);
+        self.art.group(book, &mut out);
         self.shared_strings(&mut out);
         out
     }
@@ -602,6 +609,7 @@ fn substream(sheet: &Worksheet, index: usize, plan: &Plan) -> Vec<u8> {
     }
 
     cells(&mut out, sheet, index, plan);
+    plan.art.sheet(index, sheet, &mut out);
 
     // A record holds 1027 merges at most.
     for chunk in sheet.merges.chunks(1027) {
@@ -1365,7 +1373,7 @@ fn write_sst_string(chunks: &mut Vec<Vec<u8>>, text: &str, runs: &[(u16, u16)]) 
 }
 
 /// Appends one record: its number, its length, and its payload.
-fn record(out: &mut Vec<u8>, id: u16, data: &[u8]) {
+pub(super) fn record(out: &mut Vec<u8>, id: u16, data: &[u8]) {
     out.extend_from_slice(&id.to_le_bytes());
     out.extend_from_slice(&u16::try_from(data.len()).unwrap_or(0).to_le_bytes());
     out.extend_from_slice(data);

@@ -615,7 +615,7 @@ cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test
 
 Formats, styles, the formula engine and the xlsx object model (protection,
 autofilters, validation, conditional formatting, print setup, tables, charts,
-pictures, shapes, comments, pivot tables) are in. xls keeps formulas and styles both ways. See [docs/formats.md](docs/formats.md) for the exact line
+pictures, shapes, comments, pivot tables) are in. xls keeps formulas, styles, pictures and form controls both ways. See [docs/formats.md](docs/formats.md) for the exact line
 between "modelled" and "carried".
 
 ## License

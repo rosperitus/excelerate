@@ -200,7 +200,7 @@ fn controls_element(
 
 /// The anchor as VML states it: column, pixels into it, row, pixels into it,
 /// for each corner.
-fn pixel_anchor(sheet: &Worksheet, anchor: Anchor) -> [u32; 8] {
+pub(super) fn pixel_anchor(sheet: &Worksheet, anchor: Anchor) -> [u32; 8] {
     let pixels = |emu: i64| u32::try_from(emu.max(0) / EMU_PER_PIXEL).unwrap_or(u32::MAX);
     let across =
         |col: u32, dx: u32, by: u32| walk(col, dx, by, MAX_COL, |c| column_pixels(sheet, c));

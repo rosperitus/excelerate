@@ -86,10 +86,11 @@ impl ControlKind {
         }
     }
 
-    /// The kind BIFF names in `ftCmo.ot`.
+    /// The kind BIFF names in `ftCmo.ot`. 0x06 is a text box, a drawing
+    /// shape rather than a control.
     pub(crate) fn from_biff(ot: u16) -> Option<Self> {
         Some(match ot {
-            0x06 => Self::Label,
+            0x0E => Self::Label,
             0x07 => Self::Button,
             0x0B => Self::CheckBox,
             0x0C => Self::OptionButton,

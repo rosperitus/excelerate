@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Pictures and form controls in xls, both ways. The xls reader now reads the
+  workbook's picture store (`MSODRAWINGGROUP`) and the pictures placed on
+  each sheet (PNG, JPEG, BMP, TIFF, with their names and alternative text);
+  the xls writer writes them back, one store entry per distinct picture, and
+  writes form controls with their captions, linked cells, source ranges,
+  check state and scroll values. A button's macro is not written; GIF, SVG
+  and metafile pictures are left out of the xls file.
+
+### Fixed
+
+- xls: the arrows of an auto filter (and of validation lists and pivot
+  fields, drop-downs Excel draws for itself) were read as form controls and
+  would have been written into xlsx as real drop-downs.
+- xls: a text box (object type 6) was read as a label control; the label is
+  type 14.
+- xls: the cell link of a check box or an option button was looked for in
+  the notes subrecord (0x0D) instead of the one MS-XLS gives it (0x14).
+
 ## 0.20.0
 
 ### Added
