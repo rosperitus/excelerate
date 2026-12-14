@@ -10,8 +10,8 @@ for f in "$fixtures"/*.xlsx "$fixtures"/*.xls "$fixtures"/sample.slk \
          "$fixtures"/sample.xml "$fixtures"/sample.gnumeric; do
     { printf '\000'; cat "$f"; } > "seeds/read_bytes/$(basename "$f")"
 done
-# No xlsb fixture is committed - this crate cannot write one, and the only
-# ones on hand are corpus workbooks, which git ignores. Seed from those when
+# No xlsb fixture is committed: the only ones on hand are corpus workbooks,
+# which git ignores. Seed from those when
 # the corpus is there; without it the target starts from the other packages,
 # which share the container but not a single part.
 for f in ../tests/corpus/*.xlsb; do

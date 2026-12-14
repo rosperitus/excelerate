@@ -3008,13 +3008,15 @@ pub fn recalculate_from_with(
 
 /// Every cell range an expression reads, with the sheet each one lives on;
 /// a structured reference counts as the cells its table covers.
-/// `always` is set if the formula reads a defined name or calls a volatile
-/// function: either way `reads` may not describe it.
+/// `always` is set if the formula calls a volatile function, or reads a name
+/// or a table reference this walk cannot resolve: then `reads` may not
+/// describe it.
 ///
-/// A name that stands for ranges, and `INDIRECT` handed a literal text, add
-/// what they point at as well. The formula stays `always`, but the order of a
-/// pass knows to compute those cells first; without it every engine of a
-/// parallel pass computed them again for itself.
+/// A name that stands for ranges is read like those ranges. `INDIRECT` handed
+/// a literal text adds what it points at as well: the formula stays `always`
+/// (the function is volatile), but the order of a pass knows to compute those
+/// cells first; without it every engine of a parallel pass computed them
+/// again for itself.
 fn collect_refs(
     expr: &Expr,
     own_sheet: usize,
