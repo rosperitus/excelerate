@@ -86,9 +86,15 @@ impl CellValue {
     pub fn text(value: impl Into<String>) -> Self {
         let s = value.into();
         // Excel counts characters, not bytes, so truncate on a char boundary.
-        let s = match s.char_indices().nth(MAX_STRING_LENGTH) {
-            Some((byte_idx, _)) => s[..byte_idx].to_owned(),
-            None => s,
+        // No more bytes than the limit is no more characters either, which
+        // spares walking every string a reader hands in.
+        let s = if s.len() <= MAX_STRING_LENGTH {
+            s
+        } else {
+            match s.char_indices().nth(MAX_STRING_LENGTH) {
+                Some((byte_idx, _)) => s[..byte_idx].to_owned(),
+                None => s,
+            }
         };
         Self::Text(s.into())
     }

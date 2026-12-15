@@ -71,6 +71,11 @@
 - A formula reading one another thread has already computed takes the
   answer without looking the cell up in the sheet first: 6.45 s to 6.2 s
   for a full pass of the same workbook, 5.2 s to 5.0 s for an edit.
+- Reading xlsx is faster: a `<row>` is read in one walk over its attributes
+  instead of eight, the check for repeated attributes is off on cells, and
+  text no longer walks every character to enforce the length limit. A
+  39 MB sheet reads in 2.45 s instead of 3.14 s, in Node 4.8 s instead of
+  6.0 s; a 70 MB one 4.06 s instead of 4.76 s.
 
 ### Fixed
 
