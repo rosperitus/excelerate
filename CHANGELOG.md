@@ -61,6 +61,10 @@
   is no slower (0.2 to 0.5 s faster) and an edit there is 0.7 to 0.9 s
   faster: holding 12 million parsed nodes cost fresh pages and 0.4 s to
   free them, more than parsing each formula a second time.
+- The maps a recalculation keys by cell, range or formula hash with a
+  multiply-and-add hash instead of SipHash. On the largest workbook in the
+  corpus a full pass went from about 8.0 s to 6.9 s and an edit from 6.2 s
+  to 5.7 s; in Node from 24.6 s to 22.8 s and 15.1 s to 13.8 s.
 
 ### Fixed
 

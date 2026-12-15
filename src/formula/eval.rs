@@ -16,6 +16,51 @@ use crate::formula::what_if::SeekLimits;
 use crate::model::{CellValue, Spreadsheet};
 use crate::progress::{Options, Stage};
 use std::collections::{HashMap, HashSet};
+
+/// The maps of the pass, keyed by positions: a cell, a rectangle, a formula's
+/// number in the index. Hashing those keys with the default `SipHash` was 5 %
+/// of a recalculation. Keys made from text in the file - a formula, a name -
+/// stay on `SipHash`, which a file cannot pick collisions for.
+type CellMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<Positions>>;
+/// A set of the same keys.
+type CellSet<K> = HashSet<K, std::hash::BuildHasherDefault<Positions>>;
+
+/// A multiply-and-add hash of integer keys, as `rustc-hash` does it. A file
+/// chooses which cells hold formulas, so it can crowd a bucket, but only
+/// among the cells of one workbook, which the sheet size bounds.
+#[derive(Default)]
+struct Positions(u64);
+
+impl std::hash::Hasher for Positions {
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.add(u64::from_le_bytes(word));
+        }
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.add(u64::from(n));
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.add(n);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.add(n as u64);
+    }
+    fn finish(&self) -> u64 {
+        // The multiply leaves its best bits at the top; the table indexes by
+        // the bottom ones.
+        self.0.rotate_left(26)
+    }
+}
+
+impl Positions {
+    fn add(&mut self, word: u64) {
+        const K: u64 = 0xf135_7aea_2e62_a9c5;
+        self.0 = self.0.wrapping_add(word).wrapping_mul(K);
+    }
+}
 use std::sync::{Arc, OnceLock};
 
 /// Where a formula sits: which sheet it belongs to and which cell holds it.
@@ -67,9 +112,9 @@ type Reference = (Option<String>, Range);
 pub struct Engine<'a> {
     book: &'a Spreadsheet,
     /// Values already computed, so a cell read many times is computed once.
-    cache: HashMap<(usize, CellRef), Value>,
+    cache: CellMap<(usize, CellRef), Value>,
     /// Cells being computed right now, which is how a cycle is spotted.
-    running: HashSet<(usize, CellRef)>,
+    running: CellSet<(usize, CellRef)>,
     /// Names being resolved right now, for the same reason: a name may stand
     /// for a formula that mentions the name.
     resolving: HashSet<String>,
@@ -92,7 +137,7 @@ pub struct Engine<'a> {
     /// Rectangles already read, by sheet. A column a thousand formulas read,
     /// as `SKEW(E$17:E$316)` down a sheet, would otherwise be rebuilt cell by
     /// cell a thousand times.
-    ranges: HashMap<(usize, Range), Value>,
+    ranges: CellMap<(usize, Range), Value>,
     /// How many times a cell was read while it was still being computed. A
     /// rectangle read across such a moment holds a stand-in error, not the
     /// cell's value, and must not be kept.
@@ -102,7 +147,7 @@ pub struct Engine<'a> {
     /// cached: those values stand on its stand-in error.
     deferred: Option<(usize, CellRef)>,
     /// Cells set aside for a deeper one they read, still to be finished.
-    waiting: HashSet<(usize, CellRef)>,
+    waiting: CellSet<(usize, CellRef)>,
     /// Files a reference named by file asked for and no link held, as
     /// [`missing_files`] reports them for references built while computing.
     missing: Vec<String>,
@@ -119,22 +164,22 @@ pub struct Engine<'a> {
     implicit: bool,
     /// The top left cells of the workbook's array formulas, built on first
     /// use.
-    array_starts: Option<HashSet<(usize, CellRef)>>,
+    array_starts: Option<CellSet<(usize, CellRef)>>,
     /// Every cell of an array formula's area but its top left one, and the
     /// area, built on first use.
-    array_cells: Option<HashMap<(usize, CellRef), Range>>,
+    array_cells: Option<CellMap<(usize, CellRef), Range>>,
     /// Results other engines finished in a parallel pass, looked at before a
     /// formula cell is computed here.
     shared: Option<&'a Shared>,
     /// The formula cells this pass recomputes. Any other formula cell answers
     /// with the result stored beside it, which is what makes an edit cost the
     /// formulas it touched rather than everything above them as well.
-    stale: Option<&'a HashSet<(usize, CellRef)>>,
+    stale: Option<&'a CellSet<(usize, CellRef)>>,
     /// What each formula on a cycle worked out to on the previous round of
     /// an iterative pass. Set, a cell read while it is still being computed
     /// answers this instead of `#REF!`, which is how Excel steps a circular
     /// reference when iteration is on.
-    previous: Option<&'a HashMap<(usize, CellRef), Value>>,
+    previous: Option<&'a CellMap<(usize, CellRef), Value>>,
     /// Whether a cell was met while it was still being computed: a cycle,
     /// one the index could not see when it is met outside the pass's tail.
     circular: bool,
@@ -146,7 +191,7 @@ pub struct Engine<'a> {
 /// The results of a parallel pass, one slot per formula of the index, which
 /// every engine of the pass reads and the one that computes a formula fills.
 pub(crate) struct Shared {
-    slots: HashMap<(usize, CellRef), usize>,
+    slots: CellMap<(usize, CellRef), usize>,
     values: Vec<std::sync::OnceLock<Value>>,
     /// Whether an engine has taken a formula on. One that finds a cell taken
     /// waits a little for the answer instead of computing the same chain
@@ -155,7 +200,7 @@ pub(crate) struct Shared {
     /// Rectangles read, as `Engine::ranges` keeps them for one engine: a
     /// table sixteen engines each read into a copy of their own was sixteen
     /// copies.
-    ranges: std::sync::RwLock<HashMap<(usize, Range), Value>>,
+    ranges: std::sync::RwLock<CellMap<(usize, Range), Value>>,
     /// Whether any engine met a cycle, as `Engine::circular` for one.
     circular: std::sync::atomic::AtomicBool,
 }
@@ -204,8 +249,8 @@ impl Shared {
 }
 
 /// No formula cell to recompute: see [`Engine::on_stored_results`].
-static NONE_STALE: std::sync::LazyLock<HashSet<(usize, CellRef)>> =
-    std::sync::LazyLock::new(HashSet::new);
+static NONE_STALE: std::sync::LazyLock<CellSet<(usize, CellRef)>> =
+    std::sync::LazyLock::new(CellSet::default);
 
 impl<'a> Engine<'a> {
     /// The same engine reading every formula cell that has a stored result
@@ -225,17 +270,17 @@ impl<'a> Engine<'a> {
     pub fn new(book: &'a Spreadsheet) -> Self {
         Self {
             book,
-            cache: HashMap::new(),
-            running: HashSet::new(),
+            cache: CellMap::default(),
+            running: CellSet::default(),
             resolving: HashSet::new(),
             custom: None,
             scope: Vec::new(),
             scope_refs: Vec::new(),
             dims: vec![None; book.sheets().len()],
-            ranges: HashMap::new(),
+            ranges: CellMap::default(),
             cycle_hits: 0,
             deferred: None,
-            waiting: HashSet::new(),
+            waiting: CellSet::default(),
             missing: Vec::new(),
             name_index: None,
             parsed: HashMap::new(),
@@ -712,7 +757,7 @@ impl<'a> Engine<'a> {
     fn array_area(&mut self, sheet: usize, at: CellRef) -> Option<Range> {
         let book = self.book;
         let cells = self.array_cells.get_or_insert_with(|| {
-            let mut cells = HashMap::new();
+            let mut cells = CellMap::default();
             for (index, ws) in book.sheets().iter().enumerate() {
                 for &area in &ws.array_formulas {
                     if !small_area(area)
@@ -1548,7 +1593,7 @@ pub fn recalculate(book: &mut Spreadsheet, sheet: Option<usize>, options: &Optio
         .filter(|&i| sheet.is_none_or(|only| only == deps.formulas[i].sheet))
         .collect();
     let mut results = pass(book, &deps, &indexed, None, options);
-    let known: HashSet<(usize, CellRef)> = indexed
+    let known: CellSet<(usize, CellRef)> = indexed
         .iter()
         .map(|&i| (deps.formulas[i].sheet, deps.formulas[i].at))
         .collect();
@@ -1585,7 +1630,7 @@ fn pass(
     book: &Spreadsheet,
     deps: &Dependencies,
     nodes: &[usize],
-    stale: Option<&HashSet<(usize, CellRef)>>,
+    stale: Option<&CellSet<(usize, CellRef)>>,
     options: &Options<'_>,
 ) -> Vec<(usize, CellRef, Value)> {
     let (levels, tail) = deps.levels(nodes);
@@ -1640,10 +1685,10 @@ fn pass(
     let Some(limits) = limits else {
         // Excel leaves the cells of a cycle as they are; what reads them is
         // computed from that.
-        let kept: HashSet<usize> = if options.keeps_circular_values() {
+        let kept: CellSet<usize> = if options.keeps_circular_values() {
             deps.on_cycle(&tail).into_iter().collect()
         } else {
-            HashSet::new()
+            CellSet::default()
         };
         for &i in &tail {
             let Node { sheet, at, .. } = deps.formulas[i];
@@ -1739,20 +1784,20 @@ fn iterate(
     book: &Spreadsheet,
     done: &[(usize, CellRef, Value)],
     cells: &[(usize, CellRef)],
-    stale: Option<&HashSet<(usize, CellRef)>>,
+    stale: Option<&CellSet<(usize, CellRef)>>,
     limits: SeekLimits,
     options: &Options<'_>,
 ) -> Vec<(usize, CellRef, Value)> {
-    let base: HashMap<(usize, CellRef), Value> = done
+    let base: CellMap<(usize, CellRef), Value> = done
         .iter()
         .map(|(sheet, at, value)| ((*sheet, *at), value.clone()))
         .collect();
-    let mut previous: HashMap<(usize, CellRef), Value> = cells
+    let mut previous: CellMap<(usize, CellRef), Value> = cells
         .iter()
         .map(|&(sheet, at)| ((sheet, at), held(book, sheet, at)))
         .collect();
     for _ in 0..limits.max_iterations {
-        let current: HashMap<(usize, CellRef), Value> = {
+        let current: CellMap<(usize, CellRef), Value> = {
             let mut engine = match options.functions() {
                 Some(custom) => Engine::with_functions(book, custom),
                 None => Engine::new(book),
@@ -1943,7 +1988,7 @@ fn spill(sheet: &mut crate::model::Worksheet, at: CellRef, value: &Value) -> (Va
 
 /// The areas of the workbook's array formulas wider than one cell, by their
 /// top left cell.
-fn array_areas(book: &Spreadsheet) -> HashMap<(usize, CellRef), Range> {
+fn array_areas(book: &Spreadsheet) -> CellMap<(usize, CellRef), Range> {
     book.sheets()
         .iter()
         .enumerate()
@@ -2060,14 +2105,14 @@ fn parallel(
     indexed: &[usize],
     levels: &[Vec<usize>],
     shared: &Shared,
-    stale: Option<&HashSet<(usize, CellRef)>>,
+    stale: Option<&CellSet<(usize, CellRef)>>,
     threads: usize,
     options: &Options<'_>,
 ) {
     use std::sync::Barrier;
     use std::sync::atomic::{AtomicUsize, Ordering};
     const MIN_WAVE: usize = 256;
-    let slot_of: HashMap<usize, usize> = indexed
+    let slot_of: CellMap<usize, usize> = indexed
         .iter()
         .enumerate()
         .map(|(slot, &i)| (i, slot))
@@ -2545,7 +2590,7 @@ impl Dependencies {
         // indexed by formula rather than in maps: a workbook of 650,000
         // formulas has millions of these edges, and hashing each of them was
         // most of what the walk cost.
-        let mut ids: HashMap<(usize, Range), usize> = HashMap::new();
+        let mut ids: CellMap<(usize, Range), usize> = CellMap::default();
         let mut graph = Graph {
             reads: vec![Vec::new(); self.formulas.len()],
             member_of: vec![Vec::new(); self.formulas.len()],
@@ -2615,7 +2660,7 @@ impl Dependencies {
             let left = built.members.iter().map(Vec::len).collect();
             (&built, left)
         };
-        let mut waiting: HashMap<usize, usize> =
+        let mut waiting: CellMap<usize, usize> =
             nodes.iter().map(|&i| (i, graph.reads[i].len())).collect();
         let (range_readers, member_of) = (&graph.readers, &graph.member_of);
 
@@ -2653,7 +2698,7 @@ impl Dependencies {
             release(&mut ready, &mut next);
             levels.push(std::mem::replace(&mut wave, next));
         }
-        let placed: HashSet<usize> = levels.iter().flatten().copied().collect();
+        let placed: CellSet<usize> = levels.iter().flatten().copied().collect();
         let tail = nodes
             .iter()
             .copied()
@@ -2688,7 +2733,7 @@ impl Dependencies {
     /// readers and leaves the cycles.
     fn on_cycle(&self, tail: &[usize]) -> Vec<usize> {
         let graph = self.graph(tail);
-        let mut read_by: HashMap<usize, usize> = tail
+        let mut read_by: CellMap<usize, usize> = tail
             .iter()
             .map(|&i| {
                 let n = wide(&graph.member_of[i])
@@ -2743,7 +2788,7 @@ impl Dependencies {
         options: &Options<'_>,
     ) -> Vec<(usize, CellRef, Value)> {
         let nodes = self.affected(changed);
-        let stale: HashSet<(usize, CellRef)> = nodes
+        let stale: CellSet<(usize, CellRef)> = nodes
             .iter()
             .map(|&i| (self.formulas[i].sheet, self.formulas[i].at))
             .collect();
