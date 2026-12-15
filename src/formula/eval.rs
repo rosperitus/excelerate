@@ -814,14 +814,17 @@ impl<'a> Engine<'a> {
         if let Some(v) = self.cache.get(&(sheet, at)) {
             return v.clone();
         }
-        let Some(ws) = self.book.sheet(sheet) else {
+        let book = self.book;
+        let Some(ws) = book.sheet(sheet) else {
             return Value::Error(CellError::Ref);
         };
-        let stored = ws.get(at).map(|c| c.value.clone());
+        // Borrowed from the book, which outlives the engine: a copy of the
+        // cell was a copy of its formula text on every read.
+        let stored = ws.get(at).map(|c| &c.value);
         // A formula cell answered without computing it here: finished by
         // another engine of a parallel pass, outside this pass and so as
         // stored, or claimed from another engine now.
-        let ready = match &stored {
+        let ready = match stored {
             Some(CellValue::Formula { cached, .. }) => {
                 if let Some(done) = self.shared.and_then(|sh| sh.get(sheet, at)) {
                     Some(done.clone())
@@ -842,15 +845,15 @@ impl<'a> Engine<'a> {
         let value = match (ready, stored) {
             (Some(done), _) => done,
             (None, None | Some(CellValue::Empty)) => Value::Blank,
-            (None, Some(CellValue::Number(n))) => Value::Number(n),
+            (None, Some(CellValue::Number(n))) => Value::Number(*n),
             (None, Some(CellValue::Text(t))) => Value::Text(t.to_string()),
             // Formatting inside the cell is presentation; a formula reads the
             // text it spells.
             (None, Some(rich @ CellValue::RichText(_))) => {
                 Value::Text(rich.plain_text().unwrap_or_default())
             }
-            (None, Some(CellValue::Bool(b))) => Value::Bool(b),
-            (None, Some(CellValue::Error(e))) => Value::Error(e),
+            (None, Some(CellValue::Bool(b))) => Value::Bool(*b),
+            (None, Some(CellValue::Error(e))) => Value::Error(*e),
             (None, Some(CellValue::Formula { formula, .. })) => {
                 // A formula that refers back to its own cell would recurse for
                 // ever. Excel answers 0 and warns; making it visible is more
@@ -879,7 +882,7 @@ impl<'a> Engine<'a> {
                     self.cycle_hits += 1;
                     return Value::Error(CellError::Value);
                 }
-                let value = self.eval(Origin::new(sheet, at), &formula);
+                let value = self.eval(Origin::new(sheet, at), formula);
                 self.running.remove(&(sheet, at));
                 value
             }

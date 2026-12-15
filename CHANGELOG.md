@@ -65,6 +65,9 @@
   multiply-and-add hash instead of SipHash. On the largest workbook in the
   corpus a full pass went from about 8.0 s to 6.9 s and an edit from 6.2 s
   to 5.7 s; in Node from 24.6 s to 22.8 s and 15.1 s to 13.8 s.
+- A formula reading a cell no longer copies the whole cell, formula text
+  included, to look at it: on the same workbook a full pass went from 6.65 s
+  to 6.2 s and an edit from 5.5 s to 5.2 s.
 
 ### Fixed
 
