@@ -47,6 +47,15 @@
   check state and scroll values. A button's macro is not written; GIF, SVG
   and metafile pictures are left out of the xls file.
 
+### Changed
+
+- `Expr::Structured` holds a `Box<Structured>`, so a match on it binds a box.
+  The structured reference was the largest variant and set the size of
+  every node: `Expr` went from 80 to 56 bytes, and the parsed trees of the
+  largest workbook in the corpus (651,614 formulas, 12 million nodes) from
+  1.30 GB to 0.92 GB. The peak of a full recalculation there fell from
+  2.26 GB to 1.88 GB of heap.
+
 ### Fixed
 
 - A link to another workbook spelled by its file without quotes,

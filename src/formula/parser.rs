@@ -50,7 +50,7 @@ pub enum Expr {
     /// An array constant: rows of literals, as `{1,2;3,4}`.
     Array(Vec<Vec<Self>>),
     /// A structured reference into a table, as `Sales[Amount]`.
-    Structured(Structured),
+    Structured(Box<Structured>),
     /// A call on something other than a name, as `LAMBDA(x,x+1)(5)`: the
     /// callee is computed first and has to answer with a function.
     Apply {
@@ -296,7 +296,7 @@ enum Tok {
         text: String,
     },
     /// A structured reference, brackets already read.
-    Structured(Structured),
+    Structured(Box<Structured>),
     Op(Op),
     Eof,
 }
@@ -540,7 +540,7 @@ fn lex_structured(c: &[char], i: &mut usize, table: Option<String>) -> Result<To
     if let Some(first) = names.next() {
         out.columns = Some((first, spans.then(|| names.next()).flatten()));
     }
-    Ok(Tok::Structured(out))
+    Ok(Tok::Structured(Box::new(out)))
 }
 
 /// One item of a bracket body: a `#specifier`, or a column name.

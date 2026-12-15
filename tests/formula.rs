@@ -1596,9 +1596,9 @@ fn structured_references_parse_in_every_form() {
 
     let shape = |text: &str| -> Structured {
         match parse(text).unwrap_or_else(|e| panic!("{text}: {e}")) {
-            Expr::Structured(s) => s,
+            Expr::Structured(s) => *s,
             Expr::Call { args, .. } => match args.into_iter().next() {
-                Some(Expr::Structured(s)) => s,
+                Some(Expr::Structured(s)) => *s,
                 other => panic!("{text}: {other:?}"),
             },
             other => panic!("{text}: {other:?}"),
