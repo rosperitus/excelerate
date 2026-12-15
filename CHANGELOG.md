@@ -4,6 +4,13 @@
 
 ### Added
 
+- `Dependencies::keep_graph`: a kept index now keeps, beside it, the graph
+  of what reads what that every edit walks, built by the first edit. On the
+  largest workbook in the corpus (651,614 formulas) a repeated edit went
+  from 8.1 s to 6.9 s, for 250 MB more while the index lives;
+  `keep_graph(false)` turns it off. The free `recalculate_from` does not keep
+  one.
+
 - `formula::eval::missing_files` (in JS `missingFiles`): the files formulas
   name by file - `[prices.xlsx]Sheet1!A1` - that no link holds, what Excel
   would ask for, `INDIRECT` included: a cell calling it is computed to see

@@ -100,6 +100,10 @@ deps.note(&book, 0, b1);
 # Ok::<(), excelerate::Error>(())
 ```
 
+A kept index also keeps the graph every edit walks, built by the first edit:
+on a workbook of 650,000 formulas that is a second saved per edit and about
+250 MB held. `deps.keep_graph(false)` trades the second back for the memory.
+
 Numbers from a real book with 19,811 formulas: full recalc 635 ms, building the
 index 16 ms, 50 edits in one batch -> 184 formulas in 13 ms. The same 50 edits
 one at a time: 263 ms. Batch your edits; the pass is per call, not per cell.

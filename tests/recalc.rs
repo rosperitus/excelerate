@@ -161,6 +161,12 @@ fn one_index_serves_a_run_of_edits() {
     book.sheet_mut(0).unwrap().set(at("B1"), 0.0);
     deps.note(&book, 0, at("B1"));
     assert_eq!(deps.len(), 3);
+
+    // Without the kept graph an edit answers the same, only builds it anew.
+    deps.keep_graph(false);
+    book.sheet_mut(0).unwrap().set(at("A1"), 2.0);
+    assert_eq!(deps.recalculate_from(&mut book, &[(0, at("A1"))]), 3);
+    assert_eq!(cached(&book, 0, "A3"), Some(22.0));
 }
 
 /// A workbook that links to a closed one recalculates from the cached values

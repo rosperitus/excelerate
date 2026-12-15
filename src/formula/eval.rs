@@ -16,7 +16,7 @@ use crate::formula::what_if::SeekLimits;
 use crate::model::{CellValue, Spreadsheet};
 use crate::progress::{Options, Stage};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Where a formula sits: which sheet it belongs to and which cell holds it.
 ///
@@ -1833,7 +1833,7 @@ fn store(
         if moved.is_empty() {
             break;
         }
-        let deps = Dependencies::of(book);
+        let deps = throwaway(book);
         let results = deps.compute_from(book, &moved, options);
         computed += results.len();
         moved = lay_out(book, results);
@@ -2162,13 +2162,25 @@ struct Graph {
     /// Which rectangle each id stands for.
     ranges: Vec<(usize, Range)>,
     /// The formulas inside each rectangle.
-    members: Vec<Vec<usize>>,
+    members: Vec<Vec<u32>>,
     /// The formulas reading each rectangle.
-    readers: Vec<Vec<usize>>,
+    readers: Vec<Vec<u32>>,
     /// The rectangles each formula reads, by formula.
-    reads: Vec<Vec<usize>>,
+    reads: Vec<Vec<u32>>,
     /// The rectangles each formula sits in, by formula.
-    member_of: Vec<Vec<usize>>,
+    member_of: Vec<Vec<u32>>,
+}
+
+// The graph keeps its edges as `u32`: on the largest workbook in the corpus
+// they are millions, and `usize` doubled what a kept graph costs. Four
+// billion formulas or rectangles is past what a workbook in memory holds.
+#[expect(clippy::cast_possible_truncation, reason = "see the note above")]
+fn narrow(i: usize) -> u32 {
+    i as u32
+}
+
+fn wide(list: &[u32]) -> impl Iterator<Item = usize> + '_ {
+    list.iter().map(|&i| i as usize)
 }
 
 /// One formula of a workbook: where it sits, what it reads, and whether it
@@ -2318,6 +2330,13 @@ fn find_table<'t>(
 /// table is resized, added or removed, build the index again.
 pub struct Dependencies {
     formulas: Vec<Node>,
+    /// The graph over every formula, built by the first edit and kept for
+    /// the next ones: building it cost 0.8 s of each edit to the largest
+    /// workbook in the corpus. A full pass does not keep it, so the memory is
+    /// paid only by an index someone keeps for edits.
+    whole: OnceLock<Graph>,
+    /// Whether `whole` is kept; see [`Dependencies::keep_graph`].
+    keep: bool,
 }
 
 impl Dependencies {
@@ -2374,7 +2393,14 @@ impl Dependencies {
             formulas.push(node);
             trees.push(tree);
         }
-        (Self { formulas }, trees)
+        (
+            Self {
+                formulas,
+                whole: OnceLock::new(),
+                keep: true,
+            },
+            trees,
+        )
     }
 
     /// How many formulas the index holds.
@@ -2418,6 +2444,23 @@ impl Dependencies {
             node.area = array_areas(book).get(&(sheet, at)).copied();
             self.formulas.push(node);
         }
+        // The graph numbers formulas by position, which has just changed.
+        self.whole = OnceLock::new();
+    }
+
+    /// Whether to keep the graph of what reads what between edits; on by
+    /// default.
+    ///
+    /// Each edit walks a graph over every formula. Kept, it is built by the
+    /// first edit only: on a workbook of 650,000 formulas that saves about a
+    /// second per edit and costs a few hundred megabytes for as long as the
+    /// index lives. Off, every edit builds it and lets it go. Turning it off
+    /// drops a graph already built.
+    pub fn keep_graph(&mut self, keep: bool) {
+        self.keep = keep;
+        if !keep {
+            self.whole = OnceLock::new();
+        }
     }
 
     /// Orders `nodes` so that a formula comes after every formula it reads.
@@ -2446,7 +2489,13 @@ impl Dependencies {
     /// reads: one edit in a workbook of 650,000 formulas did not finish.
     fn affected(&self, changed: &[(usize, CellRef)]) -> Vec<usize> {
         let all: Vec<usize> = (0..self.formulas.len()).collect();
-        let graph = self.graph(&all);
+        let built;
+        let graph = if self.keep {
+            self.whole.get_or_init(|| self.graph(&all))
+        } else {
+            built = self.graph(&all);
+            &built
+        };
         let mut dirty = vec![false; self.formulas.len()];
         let mut queue: Vec<usize> = Vec::new();
         let mut dirty_range = vec![false; graph.members.len()];
@@ -2469,7 +2518,7 @@ impl Dependencies {
         }
         while !queue.is_empty() || !ranges.is_empty() {
             while let Some(id) = ranges.pop() {
-                for &r in &graph.readers[id] {
+                for r in wide(&graph.readers[id]) {
                     if !dirty[r] {
                         dirty[r] = true;
                         queue.push(r);
@@ -2477,7 +2526,7 @@ impl Dependencies {
                 }
             }
             while let Some(i) = queue.pop() {
-                for &id in &graph.member_of[i] {
+                for id in wide(&graph.member_of[i]) {
                     if !dirty_range[id] {
                         dirty_range[id] = true;
                         ranges.push(id);
@@ -2528,9 +2577,9 @@ impl Dependencies {
                 });
                 // A formula reads a handful of rectangles, so a look through
                 // them beats a set of its own for every formula.
-                if !graph.reads[i].contains(&id) {
-                    graph.readers[id].push(i);
-                    graph.reads[i].push(id);
+                if !graph.reads[i].contains(&narrow(id)) {
+                    graph.readers[id].push(narrow(i));
+                    graph.reads[i].push(narrow(id));
                 }
             }
         }
@@ -2547,14 +2596,15 @@ impl Dependencies {
             };
             let sheet = self.formulas[i].sheet;
             for (id, &(s, range)) in graph.ranges.iter().enumerate() {
-                if s == sheet && range.intersects(&area) && !graph.members[id].contains(&i) {
-                    graph.members[id].push(i);
+                if s == sheet && range.intersects(&area) && !graph.members[id].contains(&narrow(i))
+                {
+                    graph.members[id].push(narrow(i));
                 }
             }
         }
         for (id, members) in graph.members.iter().enumerate() {
-            for &j in members {
-                graph.member_of[j].push(id);
+            for j in wide(members) {
+                graph.member_of[j].push(narrow(id));
             }
         }
         graph
@@ -2563,8 +2613,25 @@ impl Dependencies {
     /// The formulas among `nodes` in waves, each after the waves it reads,
     /// and the ones no wave could take - the formulas on a cycle - apart.
     fn levels(&self, nodes: &[usize]) -> (Vec<Vec<usize>>, Vec<usize>) {
-        let graph = self.graph(nodes);
-        let mut range_left: Vec<usize> = graph.members.iter().map(Vec::len).collect();
+        // The graph an edit already built answers for any `nodes`: a member
+        // outside them is not computed in this pass, so it is not waited for.
+        let built;
+        let (graph, mut range_left): (&Graph, Vec<usize>) = if let Some(whole) = self.whole.get() {
+            let mut inside = vec![false; self.formulas.len()];
+            for &i in nodes {
+                inside[i] = true;
+            }
+            let left = whole
+                .members
+                .iter()
+                .map(|m| wide(m).filter(|&j| inside[j]).count())
+                .collect();
+            (whole, left)
+        } else {
+            built = self.graph(nodes);
+            let left = built.members.iter().map(Vec::len).collect();
+            (&built, left)
+        };
         let mut waiting: HashMap<usize, usize> =
             nodes.iter().map(|&i| (i, graph.reads[i].len())).collect();
         let (range_readers, member_of) = (&graph.readers, &graph.member_of);
@@ -2578,7 +2645,7 @@ impl Dependencies {
             .collect();
         let mut release = |ready: &mut Vec<usize>, next: &mut Vec<usize>| {
             while let Some(id) = ready.pop() {
-                for &r in &range_readers[id] {
+                for r in wide(&range_readers[id]) {
                     if let Some(left) = waiting.get_mut(&r) {
                         *left -= 1;
                         if *left == 0 {
@@ -2593,7 +2660,7 @@ impl Dependencies {
         while !wave.is_empty() {
             let mut next = Vec::new();
             for &i in &wave {
-                for &id in &member_of[i] {
+                for id in wide(&member_of[i]) {
                     range_left[id] -= 1;
                     if range_left[id] == 0 {
                         ready.push(id);
@@ -2641,17 +2708,16 @@ impl Dependencies {
         let mut read_by: HashMap<usize, usize> = tail
             .iter()
             .map(|&i| {
-                let n = graph.member_of[i]
-                    .iter()
-                    .map(|&id| graph.readers[id].len())
+                let n = wide(&graph.member_of[i])
+                    .map(|id| graph.readers[id].len())
                     .sum();
                 (i, n)
             })
             .collect();
         let mut free: Vec<usize> = tail.iter().copied().filter(|i| read_by[i] == 0).collect();
         while let Some(r) = free.pop() {
-            for &id in &graph.reads[r] {
-                for &m in &graph.members[id] {
+            for id in wide(&graph.reads[r]) {
+                for m in wide(&graph.members[id]) {
                     if let Some(n) = read_by.get_mut(&m) {
                         *n -= 1;
                         if *n == 0 {
@@ -2773,7 +2839,7 @@ fn formulas_in(
     by_sheet: &HashMap<usize, Vec<(CellRef, usize)>>,
     sheet: usize,
     range: Range,
-) -> Vec<usize> {
+) -> Vec<u32> {
     let Some(list) = by_sheet.get(&sheet) else {
         return Vec::new();
     };
@@ -2789,7 +2855,7 @@ fn formulas_in(
             list[from..]
                 .iter()
                 .take_while(|(at, _)| at.col == col && at.row <= range.end.row)
-                .map(|(_, i)| *i),
+                .map(|(_, i)| narrow(*i)),
         );
     }
     out
@@ -2994,7 +3060,15 @@ fn parse_all(texts: &[&str], options: &Options<'_>) -> Vec<Expr> {
 /// The index of what reads what is built here and thrown away. For a run of
 /// edits, build a [`Dependencies`] once and keep it.
 pub fn recalculate_from(book: &mut Spreadsheet, changed: &[(usize, CellRef)]) -> usize {
-    Dependencies::of(book).recalculate_from(book, changed)
+    throwaway(book).recalculate_from(book, changed)
+}
+
+/// An index for one edit: keeping its graph would only hold the memory
+/// through the pass.
+fn throwaway(book: &Spreadsheet) -> Dependencies {
+    let mut deps = Dependencies::of(book);
+    deps.keep_graph(false);
+    deps
 }
 
 /// The same, with the caller's functions and a place to report progress.
@@ -3003,7 +3077,7 @@ pub fn recalculate_from_with(
     changed: &[(usize, CellRef)],
     options: &Options<'_>,
 ) -> usize {
-    Dependencies::of(book).recalculate_from_with(book, changed, options)
+    throwaway(book).recalculate_from_with(book, changed, options)
 }
 
 /// Every cell range an expression reads, with the sheet each one lives on;
