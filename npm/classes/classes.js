@@ -41,7 +41,7 @@ function build(Book) {
   ];
   const BOOK_ACTIONS = [
     "moveSheet", "protectWorkbook", "registerFunction", "setDefinedName",
-    "setDocumentProperties", "setIteration", "setTableFilter", "sortTable",
+    "setDocumentProperties", "setIteration", "setKeepGraph", "setTableFilter", "sortTable",
     "unprotectWorkbook",
   ];
   const BOOK_QUERIES = [

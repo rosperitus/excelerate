@@ -355,6 +355,7 @@ class Book {
   recalculateCell(sheet: number, address: string): boolean;
   recalculateFrom(sheet: number, address: string): number;
   recalculateFromMany(sheet: number, addresses: string[]): number;
+  setKeepGraph(keep: boolean): void;                  // false: less memory, slower edits
   circularReferences(): CircularCell[];               // { sheet, address } on each cycle
   missingFiles(): string[];                           // files [name.xlsx]Sheet!A1 asks for
   precedents(sheet: number, address: string): Precedent[];  // { sheet, range } a formula reads

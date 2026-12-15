@@ -155,6 +155,7 @@ most of what they do writes.
 | `recalculateCell(sheet, address)` | recompute one formula and store its result |
 | `recalculateFrom(sheet, address)` | recompute what one edit reached |
 | `recalculateFromMany(sheet, addresses)` | same, for a batch of edits |
+| `setKeepGraph(keep)` | keep the graph edits walk between them (the default), or rebuild it per edit to save memory |
 | `circularReferences()` | the formula cells on a circular reference, `{ sheet, address }` |
 | `missingFiles()` | files formulas name by file (`[prices.xlsx]Sheet1!A1`) that no link holds |
 | `precedents(sheet, address)` / `precedentsAt` | what a formula reads, `{ sheet, range }` per reference: Trace Precedents |
@@ -172,6 +173,9 @@ table and nothing else; a grid edit without a way to save it is no use.
 
 `recalculateFrom` keeps its dependency index across calls, and `set` keeps that
 index in step - so a loop of edit-then-recalc does not rebuild it each time.
+It also keeps the graph each edit walks: about a second saved per edit on a
+workbook of 650,000 formulas, for about 250 MB held. `setKeepGraph(false)`
+gives the memory back and builds the graph per edit.
 
 ## Gotchas
 

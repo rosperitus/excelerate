@@ -168,6 +168,12 @@ test("an edit recalculates only the cells that depend on it", () => {
   assert.strictEqual(book.recalculateFrom(0, "Z99"), 0);
 
   assert.throws(() => book.recalculateFrom(9, "A1"), /no such sheet/);
+
+  // Without the kept graph an edit answers the same.
+  book.setKeepGraph(false);
+  book.set(0, "A2", 5);
+  assert.strictEqual(book.recalculateFrom(0, "A2"), 2);
+  assert.strictEqual(book.get(0, "A4"), 150);
 });
 
 test("on a large workbook an edit is cheaper than a full recalculation", () => {
