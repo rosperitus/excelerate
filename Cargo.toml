@@ -25,14 +25,14 @@ formulas = ["dep:regex"]
 write = []
 
 [dependencies]
-# Already in the tree under `zip`: the cipher of a workbook encrypted with a
-# password to open (`reader::encryption`).
+# The cipher of a workbook encrypted with a password to open
+# (`reader::encryption`); CBC itself is written by hand.
 aes = "0.9"
 # Already in the tree under `zip`; naming it here is what lets the Gnumeric
 # reader gunzip its one XML part.
 flate2 = "1.1.9"
-# Both already in the tree under `zip`: the password hash of a protected
-# sheet or workbook (SHA-512, SHA-1 for older files) and its random salt.
+# With `sha1` and `sha2`: the password hash of a protected sheet or workbook
+# (SHA-512, SHA-1 for older files) and its random salt.
 getrandom = "0.4"
 quick-xml = "0.42.0"
 # `REGEXTEST`, `REGEXEXTRACT`, `REGEXREPLACE`: a pattern engine is not twenty
@@ -47,7 +47,11 @@ regex = { version = "1", optional = true, default-features = false, features = [
 sha1 = "0.11"
 sha2 = "0.11"
 thiserror = "2.0.20"
-zip = "8.6.0"
+# Only Deflate and Stored, all an xlsx, xlsb or ods package uses. The default
+# features add bzip2, zstd, lzma, xz, PPMd, Deflate64, zopfli and zip AES:
+# 27 crates, and 0.25 MB of the reader-only wasm (1.61 -> 1.36 MB) and
+# 0.92 MB of the full one (4.43 -> 3.50 MB).
+zip = { version = "8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # The wasm bindings only; a native build never sees this.
 [target.'cfg(target_arch = "wasm32")'.dependencies]

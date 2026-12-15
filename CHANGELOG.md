@@ -76,6 +76,12 @@
   text no longer walks every character to enforce the length limit. A
   39 MB sheet reads in 2.45 s instead of 3.14 s, in Node 4.8 s instead of
   6.0 s; a 70 MB one 4.06 s instead of 4.76 s.
+- The `zip` dependency is built with Deflate only, the one method xlsx,
+  xlsb and ods packages use: 27 fewer crates, and the wasm of the npm
+  packages went from 1.61 MB to 1.36 MB (reader) and from 4.43 MB to
+  3.50 MB (full). A zip entry packed with bzip2, zstd, LZMA or AES is no
+  longer read; the Open Packaging Conventions allow only Deflate and
+  Stored.
 
 ### Fixed
 
