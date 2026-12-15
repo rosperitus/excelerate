@@ -53,8 +53,14 @@
   The structured reference was the largest variant and set the size of
   every node: `Expr` went from 80 to 56 bytes, and the parsed trees of the
   largest workbook in the corpus (651,614 formulas, 12 million nodes) from
-  1.30 GB to 0.92 GB. The peak of a full recalculation there fell from
-  2.26 GB to 1.88 GB of heap.
+  1.30 GB to 0.92 GB.
+- A recalculation parses each formula just before computing it and lets
+  the tree go, instead of holding the trees of every formula for the whole
+  pass. With the change above, the heap peak of a full recalculation of the
+  largest workbook in the corpus fell from 2.26 GB to 0.94 GB. A full pass
+  is no slower (0.2 to 0.5 s faster) and an edit there is 0.7 to 0.9 s
+  faster: holding 12 million parsed nodes cost fresh pages and 0.4 s to
+  free them, more than parsing each formula a second time.
 
 ### Fixed
 

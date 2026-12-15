@@ -1540,16 +1540,14 @@ pub fn spanned(expr: &Expr) -> Option<(Option<String>, Range)> {
 /// wanted often enough to have its own entry point, so a caller with neither
 /// passes `&Options::default()`.
 pub fn recalculate(book: &mut Spreadsheet, sheet: Option<usize>, options: &Options<'_>) -> usize {
-    // The trees are kept beside the index for this one pass, so each formula
-    // is parsed once rather than once to index it and again to compute it.
-    let (deps, trees) = Dependencies::of_with_trees(book);
+    let deps = Dependencies::of(book);
     // Formulas the index knows come first, each after what it reads; one that
     // does not parse is not in the index and is computed after, where it
     // answers `#NAME?` on its own.
     let indexed: Vec<usize> = (0..deps.formulas.len())
         .filter(|&i| sheet.is_none_or(|only| only == deps.formulas[i].sheet))
         .collect();
-    let mut results = pass(book, &deps, &indexed, &|i| &trees[i], None, options);
+    let mut results = pass(book, &deps, &indexed, None, options);
     let known: HashSet<(usize, CellRef)> = indexed
         .iter()
         .map(|&i| (deps.formulas[i].sheet, deps.formulas[i].at))
@@ -1583,11 +1581,10 @@ pub fn recalculate(book: &mut Spreadsheet, sheet: Option<usize>, options: &Optio
 /// formula answers with the result stored beside it rather than being
 /// computed again. `None` recomputes whatever is read, which is what a full
 /// pass wants.
-fn pass<'t>(
+fn pass(
     book: &Spreadsheet,
     deps: &Dependencies,
     nodes: &[usize],
-    tree_of: &(dyn Fn(usize) -> &'t Expr + Sync),
     stale: Option<&HashSet<(usize, CellRef)>>,
     options: &Options<'_>,
 ) -> Vec<(usize, CellRef, Value)> {
@@ -1621,14 +1618,12 @@ fn pass<'t>(
         options.report(Stage::Recalculating, done, Some(total), "");
         done += 1;
         let Node { sheet, at, .. } = deps.formulas[i];
-        let value = engine.eval_tree(Origin::new(sheet, at), tree_of(i));
+        let value = engine.eval_tree(Origin::new(sheet, at), &tree_at(book, sheet, at));
         engine.remember(sheet, at, &value);
         results.push((sheet, at, value));
     };
     if let Some(shared) = &shared {
-        parallel(
-            book, deps, tree_of, nodes, &levels, shared, stale, threads, options,
-        );
+        parallel(book, deps, nodes, &levels, shared, stale, threads, options);
         // What is left goes round a cycle, and only one engine can see that
         // happen.
         engine.shared = Some(shared);
@@ -2059,10 +2054,9 @@ fn workers(formulas: usize, options: &Options<'_>) -> usize {
 /// others wait for the next large one: waking eight threads for one formula
 /// costs more than the formula.
 #[expect(clippy::too_many_arguments, reason = "the parts of one pass, borrowed")]
-fn parallel<'t>(
+fn parallel(
     book: &Spreadsheet,
     deps: &Dependencies,
-    tree_of: &(dyn Fn(usize) -> &'t Expr + Sync),
     indexed: &[usize],
     levels: &[Vec<usize>],
     shared: &Shared,
@@ -2100,7 +2094,7 @@ fn parallel<'t>(
                 let k = cursors[level].fetch_add(1, Ordering::Relaxed);
                 let Some(&i) = wave.get(k) else { break };
                 let Node { sheet, at, .. } = deps.formulas[i];
-                let value = engine.eval_tree(Origin::new(sheet, at), tree_of(i));
+                let value = engine.eval_tree(Origin::new(sheet, at), &tree_at(book, sheet, at));
                 let _ = shared.values[slot_of[&i]].set(value);
                 let finished = done.fetch_add(1, Ordering::Relaxed);
                 report(finished);
@@ -2343,13 +2337,6 @@ impl Dependencies {
     /// Reads every formula of the workbook and remembers what it depends on.
     #[must_use]
     pub fn of(book: &Spreadsheet) -> Self {
-        Self::of_with_trees(book).0
-    }
-
-    /// The same, with each formula's parsed tree at the same position.
-    fn of_with_trees(book: &Spreadsheet) -> (Self, Vec<Expr>) {
-        let mut formulas = Vec::new();
-        let mut trees = Vec::new();
         let cells: Vec<(usize, CellRef, &CellValue)> = book
             .sheets()
             .iter()
@@ -2371,7 +2358,7 @@ impl Dependencies {
                 .collect::<Vec<_>>()
         };
         let threads = workers(cells.len(), &Options::default());
-        let parts: Vec<Vec<(Node, Expr)>> = if threads > 1 {
+        let parts: Vec<Vec<Node>> = if threads > 1 {
             let size = cells.len().div_ceil(threads);
             std::thread::scope(|scope| {
                 #[expect(
@@ -2388,19 +2375,15 @@ impl Dependencies {
             vec![parse_chunk(&cells)]
         };
         let areas = array_areas(book);
-        for (mut node, tree) in parts.into_iter().flatten() {
+        let mut formulas: Vec<Node> = parts.into_iter().flatten().collect();
+        for node in &mut formulas {
             node.area = areas.get(&(node.sheet, node.at)).copied();
-            formulas.push(node);
-            trees.push(tree);
         }
-        (
-            Self {
-                formulas,
-                whole: OnceLock::new(),
-                keep: true,
-            },
-            trees,
-        )
+        Self {
+            formulas,
+            whole: OnceLock::new(),
+            keep: true,
+        }
     }
 
     /// How many formulas the index holds.
@@ -2439,7 +2422,7 @@ impl Dependencies {
         self.formulas
             .retain(|node| node.sheet != sheet || node.at != at);
         if let Some(value) = book.sheet(sheet).and_then(|s| s.get(at)).map(|c| &c.value)
-            && let Some((mut node, _)) = node_of(&mut Refs::new(book), sheet, at, value)
+            && let Some(mut node) = node_of(&mut Refs::new(book), sheet, at, value)
         {
             node.area = array_areas(book).get(&(sheet, at)).copied();
             self.formulas.push(node);
@@ -2764,36 +2747,19 @@ impl Dependencies {
             .iter()
             .map(|&i| (self.formulas[i].sheet, self.formulas[i].at))
             .collect();
-        // The index holds what each formula reads, not the formula itself, so
-        // the ones this pass computes are parsed here - beside each other, and
-        // on several threads when there are enough of them.
-        let texts: Vec<&str> = nodes
-            .iter()
-            .filter_map(|&i| {
-                let Node { sheet, at, .. } = self.formulas[i];
-                match book.sheet(sheet).and_then(|s| s.get(at)).map(|c| &c.value) {
-                    Some(CellValue::Formula { formula, .. }) => Some(formula.as_str()),
-                    _ => None,
-                }
-            })
-            .collect();
-        if texts.len() != nodes.len() {
+        let lost = nodes.iter().any(|&i| {
+            let Node { sheet, at, .. } = self.formulas[i];
+            !matches!(
+                book.sheet(sheet).and_then(|s| s.get(at)).map(|c| &c.value),
+                Some(CellValue::Formula { .. })
+            )
+        });
+        if lost {
             // A cell that lost its formula since the index was built; the
             // slow path answers correctly whatever happened to the book.
             return self.recompute_one_by_one(book, &nodes, options);
         }
-        let trees = parse_all(&texts, options);
-        let placed: HashMap<usize, usize> =
-            nodes.iter().enumerate().map(|(k, &i)| (i, k)).collect();
-        let blank = Expr::Missing;
-        pass(
-            book,
-            self,
-            &nodes,
-            &|i| placed.get(&i).map_or(&blank, |&k| &trees[k]),
-            Some(&stale),
-            options,
-        )
+        pass(book, self, &nodes, Some(&stale), options)
     }
 
     /// The pass as it was before the waves: one formula at a time, in an order
@@ -2968,7 +2934,7 @@ pub fn precedents(book: &Spreadsheet, sheet: usize, at: CellRef) -> Vec<(usize, 
     let Some(value) = book.sheet(sheet).and_then(|s| s.get(at)).map(|c| &c.value) else {
         return Vec::new();
     };
-    let Some((node, _)) = node_of(&mut Refs::new(book), sheet, at, value) else {
+    let Some(node) = node_of(&mut Refs::new(book), sheet, at, value) else {
         return Vec::new();
     };
     let mut reads = node.reads;
@@ -2977,12 +2943,19 @@ pub fn precedents(book: &Spreadsheet, sheet: usize, at: CellRef) -> Vec<(usize, 
     reads
 }
 
-fn node_of(
-    refs: &mut Refs<'_>,
-    sheet: usize,
-    at: CellRef,
-    value: &CellValue,
-) -> Option<(Node, Expr)> {
+/// The parsed formula of a cell, parsed where a pass computes it and let go
+/// after: the trees of every formula of a large workbook, held for the whole
+/// pass, were half its memory. A formula that does not parse is `#NAME?`.
+fn tree_at(book: &Spreadsheet, sheet: usize, at: CellRef) -> Expr {
+    match book.sheet(sheet).and_then(|s| s.get(at)).map(|c| &c.value) {
+        Some(CellValue::Formula { formula, .. }) => {
+            parse(formula).unwrap_or(Expr::Error(CellError::Name))
+        }
+        _ => Expr::Missing,
+    }
+}
+
+fn node_of(refs: &mut Refs<'_>, sheet: usize, at: CellRef, value: &CellValue) -> Option<Node> {
     let CellValue::Formula { formula, .. } = value else {
         return None;
     };
@@ -2990,16 +2963,13 @@ fn node_of(
     let (mut reads, mut always) = (Vec::new(), false);
     refs.at = Some(at);
     collect_refs(&expr, sheet, refs, &mut reads, &mut always);
-    Some((
-        Node {
-            sheet,
-            at,
-            reads,
-            always,
-            area: None,
-        },
-        expr,
-    ))
+    Some(Node {
+        sheet,
+        at,
+        reads,
+        always,
+        area: None,
+    })
 }
 
 /// Maps `items` in chunks, on several threads when there are enough of them.
@@ -3016,32 +2986,6 @@ fn map_chunks<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<
                 let f = &f;
                 scope.spawn(move || chunk.iter().map(f).collect::<Vec<_>>())
             })
-            .collect();
-        handles
-            .into_iter()
-            .filter_map(|h| h.join().ok())
-            .flatten()
-            .collect()
-    })
-}
-
-/// Parses a batch of formulas, on several threads when there are enough of
-/// them. A formula that does not parse becomes `#NAME?` where it is computed.
-fn parse_all(texts: &[&str], options: &Options<'_>) -> Vec<Expr> {
-    let one = |text: &&str| parse(text).unwrap_or(Expr::Error(CellError::Name));
-    let threads = workers(texts.len(), options);
-    if threads <= 1 {
-        return texts.iter().map(one).collect();
-    }
-    let size = texts.len().div_ceil(threads);
-    std::thread::scope(|scope| {
-        #[expect(
-            clippy::needless_collect,
-            reason = "every thread must be spawned before the first join"
-        )]
-        let handles: Vec<_> = texts
-            .chunks(size)
-            .map(|chunk| scope.spawn(move || chunk.iter().map(one).collect::<Vec<_>>()))
             .collect();
         handles
             .into_iter()
