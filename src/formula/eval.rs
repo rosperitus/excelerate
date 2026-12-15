@@ -814,6 +814,12 @@ impl<'a> Engine<'a> {
         if let Some(v) = self.cache.get(&(sheet, at)) {
             return v.clone();
         }
+        // A formula another engine of a parallel pass finished: only formulas
+        // of the index have a slot there, so the answer is the same as below,
+        // without looking the cell up in the book first.
+        if let Some(done) = self.shared.and_then(|sh| sh.get(sheet, at)) {
+            return done.clone();
+        }
         let book = self.book;
         let Some(ws) = book.sheet(sheet) else {
             return Value::Error(CellError::Ref);
@@ -821,14 +827,11 @@ impl<'a> Engine<'a> {
         // Borrowed from the book, which outlives the engine: a copy of the
         // cell was a copy of its formula text on every read.
         let stored = ws.get(at).map(|c| &c.value);
-        // A formula cell answered without computing it here: finished by
-        // another engine of a parallel pass, outside this pass and so as
-        // stored, or claimed from another engine now.
+        // A formula cell answered without computing it here: outside this
+        // pass and so as stored, or claimed from another engine now.
         let ready = match stored {
             Some(CellValue::Formula { cached, .. }) => {
-                if let Some(done) = self.shared.and_then(|sh| sh.get(sheet, at)) {
-                    Some(done.clone())
-                } else if let Some(cached) = cached
+                if let Some(cached) = cached
                     && self
                         .stale
                         .is_some_and(|stale| !stale.contains(&(sheet, at)))

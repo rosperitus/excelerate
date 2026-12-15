@@ -68,6 +68,9 @@
 - A formula reading a cell no longer copies the whole cell, formula text
   included, to look at it: on the same workbook a full pass went from 6.65 s
   to 6.2 s and an edit from 5.5 s to 5.2 s.
+- A formula reading one another thread has already computed takes the
+  answer without looking the cell up in the sheet first: 6.45 s to 6.2 s
+  for a full pass of the same workbook, 5.2 s to 5.0 s for an edit.
 
 ### Fixed
 
