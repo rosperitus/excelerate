@@ -1,7 +1,7 @@
 target/
 tmp/
-.claude/*
-!.claude/notes/
+.claude/
+CLAUDE.md
 tools/*
 !tools/excelize-oracle/
 !tools/docbuilder-oracle/
