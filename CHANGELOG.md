@@ -11,6 +11,27 @@
   reader assumes 1252, and Russian comes back as `Ðàñ÷åò`. A workbook that
   names its page is still read in it, unlike `read_xls_from_in`, which
   overrides the record.
+- `Book.forEachRow` and `Workbook.forEachRow` take `maxExpanded` and
+  `codepage` after `formatted`, as `Book.read` does.
+- `progress::Options::streaming_every_sheet(sink)`, and `null` for the sheet
+  of `forEachRow`: every sheet goes to the sink one after another and no
+  grid is kept. `streaming(sheet, sink)` still reads every other sheet
+  whole, so a workbook whose sheets do not fit in memory together could not
+  be read at all; an export of 1.29 GB and 43 sheets now reads in Node at a
+  2.7 GB peak. `RowBatch::index` says which sheet a row is from, and the JS
+  callback gets it as its third argument.
+- Python: `open`, `load`, `Book.open` and `Book.from_bytes` take `codepage`
+  and `max_expanded` by name.
+- `reader::ods::read_ods_from_limited`, the ods reader with the expansion cap
+  given, as xlsx and xlsb have it.
+
+### Fixed
+
+- An ods read through `read_bytes_limited` and `Book.read` kept the default
+  512 MB expansion cap whatever cap was given, and refused a package past it
+  however it compressed. It now takes the cap given and the same rule as
+  xlsx: past the cap, only a package that expands more than a hundred times
+  its size is refused.
 
 ## 0.21.0
 

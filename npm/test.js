@@ -1101,3 +1101,26 @@ test("Workbook.read passes the code page on", () => {
   assert.strictEqual(Book.read(...args).get(0, "A1"), "А");
   assert.strictEqual(Workbook.read(...args).sheet(0).get("A1"), "А");
 });
+
+test("Workbook.forEachRow passes the expansion cap and the code page on", () => {
+  const { Workbook } = require("excelerate");
+  const old = fixture("biff5_no_codepage.xls");
+  const seen = [];
+  Workbook.forEachRow(old, "old.xls", 0, (row, data) => seen.push(data.values[0]), false, undefined, 1251);
+  assert.deepStrictEqual(seen, ["А"]);
+  const packed = fixture("highly_compressed.xlsx");
+  assert.throws(() => Workbook.forEachRow(packed, "p.xlsx", 0, () => {}, false, 1 << 20), /limit/);
+  assert.ok(Workbook.forEachRow(packed, "p.xlsx", 0, () => {}, false, 64 << 20));
+});
+
+test("Workbook.forEachRow with no sheet reads every sheet", () => {
+  const { Workbook } = require("excelerate");
+  const book = new Book();
+  book.set(0, "A1", "first");
+  book.set(book.addSheet("Second"), "B2", "second");
+  const seen = [];
+  Workbook.forEachRow(book.toXlsx(), "two.xlsx", null, (row, data, sheet) => {
+    seen.push([sheet, row, data.values.filter((v) => v !== null)]);
+  }, false);
+  assert.deepStrictEqual(seen, [[0, 1, ["first"]], [1, 2, ["second"]]]);
+});

@@ -93,9 +93,11 @@ function build(Book) {
       return new Workbook(Book.readCsv(bytes, options));
     }
 
-    /** Hands one sheet over row by row without keeping its grid, as `Book.forEachRow` does. */
-    static forEachRow(bytes, name, sheet, callback, formatted) {
-      return new Workbook(Book.forEachRow(bytes, name, sheet, callback, formatted));
+    /** Hands one sheet, or every sheet with `sheet` null, over row by row, as `Book.forEachRow` does. */
+    static forEachRow(bytes, name, sheet, callback, formatted, maxExpanded, codepage) {
+      return new Workbook(
+        Book.forEachRow(bytes, name, sheet, callback, formatted, maxExpanded, codepage),
+      );
     }
 
     /** A sheet by position or by name. */

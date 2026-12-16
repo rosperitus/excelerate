@@ -225,7 +225,7 @@ pub fn read_bytes_limited_with(
             super::xlsb::read_xlsb_from_limited(std::io::Cursor::new(bytes), max_expanded)
         }
         Format::Xls => super::xls::read_xls_from_with(bytes, options),
-        Format::Ods => super::ods::read_ods_from(std::io::Cursor::new(bytes)),
+        Format::Ods => super::ods::read_ods_from_limited(std::io::Cursor::new(bytes), max_expanded),
         Format::Csv => Ok(super::csv::read_csv_str(
             &super::csv::decode(bytes),
             &super::csv::CsvOptions::default(),
@@ -244,6 +244,11 @@ pub fn read_bytes_limited_with(
     }?;
     if let Some((sheet, sink)) = options.streamed() {
         replay_rows(&mut book, sheet, sink);
+    }
+    if let Some(sink) = options.streams_every_sheet() {
+        for sheet in 0..book.sheets().len() {
+            replay_rows(&mut book, sheet, sink);
+        }
     }
     Ok(book)
 }
@@ -272,6 +277,7 @@ fn replay_rows(book: &mut Spreadsheet, sheet: usize, sink: crate::progress::RowS
         }
         sink(&crate::progress::RowBatch {
             row,
+            index: sheet,
             sheet: &rest,
             styles: &book.styles,
             epoch: book.epoch,

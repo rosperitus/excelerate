@@ -26,7 +26,7 @@ pub use detect::{
 };
 pub use gnumeric::{read_gnumeric, read_gnumeric_from, read_gnumeric_str};
 pub use html::{read_html, read_html_str};
-pub use ods::{read_ods, read_ods_from};
+pub use ods::{read_ods, read_ods_from, read_ods_from_limited};
 pub use slk::{read_slk, read_slk_str};
 pub use xls::{read_xls, read_xls_from};
 pub use xlsb::{read_xlsb, read_xlsb_from};

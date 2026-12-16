@@ -91,6 +91,35 @@ throws is not called again, and its error comes out of `forEachRow`. Only
 xlsx streams; any other format is read whole first and then handed over the
 same way, so the callback sees the same rows but nothing is saved.
 
+After `formatted` come the two read options `Book.read` takes,
+`maxExpanded` and `codepage`, in that order:
+
+```js
+Book.forEachRow(bytes, "big.xlsx", 0, onRow, false, 4 * 1024 ** 3);
+Book.forEachRow(bytes, "export.xls", 0, onRow, false, undefined, 1251);
+```
+
+## A workbook too big to hold
+
+`forEachRow` with one sheet still reads every other sheet into memory, and
+wasm has 4 GB of it. A workbook whose sheets do not fit together needs
+`null` for the sheet: every sheet then goes to the callback one after
+another, with its position as the third argument, and no grid is kept.
+
+```js
+Book.forEachRow(bytes, "export.xlsx", null, (row, data, sheet) => {
+  // sheet is the sheet's position, from 0
+}, false);
+```
+
+An export of 1.29 GB with 43 sheets, 8.1 GB of XML and 7.9 million rows,
+failed both `read` and one-sheet `forEachRow` once memory ran out
+(`RuntimeError: unreachable`). With `null` it read in 120 s, the Node
+process peaking at 2.7 GB: the file twice, once in JS and once copied into
+wasm, and little else (16.12.2026, Node 24). The copy is also the ceiling:
+the whole file has to sit in wasm's 4 GB, so a file near that size does not
+read at all.
+
 ## Reading many small files
 
 Reading a file under 50 KB takes `Book.read` well under a millisecond. Most

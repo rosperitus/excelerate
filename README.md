@@ -568,7 +568,7 @@ frame = ws.to_pandas()
 wb.save("report.xlsb")
 ```
 
-See its [README](python/README.md) for values, dates and building.
+See its [README](python/PYPI.md) for values, dates and reading options.
 
 ## Formats
 

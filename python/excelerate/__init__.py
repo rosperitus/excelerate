@@ -33,16 +33,35 @@ __all__ = [
 PathLike = Union[str, "os.PathLike[str]"]
 
 
-def open(path: PathLike, *, password: Optional[str] = None) -> "Workbook":  # noqa: A001
+def open(  # noqa: A001
+    path: PathLike,
+    *,
+    password: Optional[str] = None,
+    codepage: Optional[int] = None,
+    max_expanded: Optional[int] = None,
+) -> "Workbook":
     """Reads a workbook from a file: xlsx, xlsm, xlsb, xls, ods, csv, html,
-    SYLK, Gnumeric or SpreadsheetML. The bytes decide the format."""
-    return Workbook(Book.open(path, password))
+    SYLK, Gnumeric or SpreadsheetML. The bytes decide the format.
+
+    ``codepage`` (1251 for Cyrillic) reads an Excel 5 or 95 workbook that does
+    not name its code page; one that does keeps its own. ``max_expanded``
+    raises the 512 MB a zipped package may expand to, for a large file you
+    trust."""
+    return Workbook(Book.open(path, password, codepage, max_expanded))
 
 
-def load(data: bytes, name: Optional[str] = None, *, password: Optional[str] = None) -> "Workbook":
+def load(
+    data: bytes,
+    name: Optional[str] = None,
+    *,
+    password: Optional[str] = None,
+    codepage: Optional[int] = None,
+    max_expanded: Optional[int] = None,
+) -> "Workbook":
     """Reads a workbook from bytes in memory. ``name`` matters only where the
-    bytes do not tell the format, as with CSV."""
-    return Workbook(Book.from_bytes(data, name, password))
+    bytes do not tell the format, as with CSV. The other arguments are as for
+    :func:`open`."""
+    return Workbook(Book.from_bytes(data, name, password, codepage, max_expanded))
 
 
 class Workbook:

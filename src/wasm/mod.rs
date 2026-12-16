@@ -60,6 +60,18 @@ pub struct Book {
 /// The callback is handed `{ stage, done, total, what, fraction }`; anything
 /// it throws is dropped, because a progress report failing is not a reason to
 /// fail the read or the write it was watching.
+/// The cap on how far a zipped package may expand, which stops a zip bomb. A
+/// caller who knows where the file came from can raise it; the number crosses
+/// as an `f64` because JS has no `u64`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a byte count from JS is a whole positive number"
+)]
+pub(crate) fn expansion_limit(max_expanded: Option<f64>) -> u64 {
+    max_expanded.map_or(crate::reader::xlsx::MAX_UNCOMPRESSED_SIZE, |n| n as u64)
+}
+
 fn reporter(callback: &js_sys::Function) -> impl Fn(crate::progress::Progress<'_>) + '_ {
     move |progress| {
         let stage = match progress.stage {
@@ -126,15 +138,7 @@ impl Book {
         password: Option<String>,
         codepage: Option<u16>,
     ) -> Result<Self, JsError> {
-        // The cap on how far a zipped package may expand, which stops a zip
-        // bomb. A caller who knows where the file came from can raise it; the
-        // number crosses as an `f64` because JS has no `u64`.
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "a byte count from JS is a whole positive number"
-        )]
-        let limit = max_expanded.map_or(crate::reader::xlsx::MAX_UNCOMPRESSED_SIZE, |n| n as u64);
+        let limit = expansion_limit(max_expanded);
         // Only xlsx reports its progress: the other readers take a slice and
         // are done.
         let report = on_progress.as_ref().map(reporter);

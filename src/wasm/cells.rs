@@ -165,7 +165,12 @@ impl Book {
     /// streams; any other format is read whole and then handed over the same
     /// way, so the callback sees the same rows but nothing is saved.
     /// A callback that throws is not called again, and what it threw comes
-    /// out of `forEachRow` once the read is over.
+    /// out of `forEachRow` once the read is over. `maxExpanded` and
+    /// `codepage` are what `Book.read` takes under those names.
+    ///
+    /// With `sheet` left `null`, every sheet goes to the callback one after
+    /// another, `callback(row, data, sheet)`, and no grid is kept at all: the
+    /// read for a workbook whose sheets together do not fit in memory.
     #[wasm_bindgen(js_name = forEachRow)]
     #[expect(
         clippy::needless_pass_by_value,
@@ -174,9 +179,11 @@ impl Book {
     pub fn for_each_row(
         bytes: &[u8],
         name: Option<String>,
-        sheet: usize,
+        sheet: Option<usize>,
         callback: &js_sys::Function,
         formatted: Option<bool>,
+        max_expanded: Option<f64>,
+        codepage: Option<u16>,
     ) -> Result<Self, JsError> {
         let wanted = formatted.unwrap_or(true);
         let failed: std::cell::RefCell<Option<JsValue>> = std::cell::RefCell::new(None);
@@ -186,15 +193,22 @@ impl Book {
             }
             let data = row_object(batch.sheet, batch.styles, batch.epoch, batch.row, wanted);
             let row = JsValue::from(batch.row.index() + 1);
-            if let Err(e) = callback.call2(&JsValue::NULL, &row, &data) {
+            let index = JsValue::from(batch.index);
+            if let Err(e) = callback.call3(&JsValue::NULL, &row, &data, &index) {
                 *failed.borrow_mut() = Some(e);
             }
         };
-        let options = crate::progress::Options::new().streaming(sheet, &sink);
+        let mut options = match sheet {
+            Some(sheet) => crate::progress::Options::new().streaming(sheet, &sink),
+            None => crate::progress::Options::new().streaming_every_sheet(&sink),
+        };
+        if let Some(page) = codepage {
+            options = options.codepage(page);
+        }
         let book = crate::reader::read_bytes_limited_with(
             bytes,
             name.as_deref(),
-            crate::reader::xlsx::MAX_UNCOMPRESSED_SIZE,
+            super::expansion_limit(max_expanded),
             &options,
         )
         .map_err(js)?;

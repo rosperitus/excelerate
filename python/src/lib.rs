@@ -337,34 +337,49 @@ impl Book {
     /// Reads a file of any format this crate reads; the bytes decide the
     /// format, the extension only where they are silent.
     #[staticmethod]
-    #[pyo3(signature = (path, password = None))]
-    fn open(py: Python<'_>, path: PathBuf, password: Option<String>) -> PyResult<Self> {
+    #[pyo3(signature = (path, password = None, codepage = None, max_expanded = None))]
+    fn open(
+        py: Python<'_>,
+        path: PathBuf,
+        password: Option<String>,
+        codepage: Option<u16>,
+        max_expanded: Option<u64>,
+    ) -> PyResult<Self> {
         let bytes = py
             .detach(|| std::fs::read(&path))
             .map_err(|e| ExcelerateError::new_err(format!("{}: {e}", path.display())))?;
         let name = path.file_name().and_then(|n| n.to_str()).map(str::to_owned);
-        Self::from_bytes(py, &bytes, name, password)
+        Self::from_bytes(py, &bytes, name, password, codepage, max_expanded)
     }
 
     /// Reads a workbook from bytes in memory. `name` is needed only where
-    /// the bytes do not say the format, as with CSV.
+    /// the bytes do not say the format, as with CSV. `codepage` is the
+    /// Windows code page, 1251 for Cyrillic, of an Excel 5 or 95 workbook that
+    /// does not name its own; one that does is read in its own.
+    /// `max_expanded` raises the 512 MB a zipped package may expand to, the
+    /// guard against a zip bomb, for a large file you trust.
     #[staticmethod]
-    #[pyo3(signature = (data, name = None, password = None))]
+    #[pyo3(signature = (data, name = None, password = None, codepage = None, max_expanded = None))]
     fn from_bytes(
         py: Python<'_>,
         data: &[u8],
         name: Option<String>,
         password: Option<String>,
+        codepage: Option<u16>,
+        max_expanded: Option<u64>,
     ) -> PyResult<Self> {
         py.detach(|| {
             let mut options = excelerate::progress::Options::new();
             if let Some(password) = &password {
                 options = options.password(password);
             }
+            if let Some(page) = codepage {
+                options = options.codepage(page);
+            }
             excelerate::reader::read_bytes_limited_with(
                 data,
                 name.as_deref(),
-                excelerate::reader::xlsx::MAX_UNCOMPRESSED_SIZE,
+                max_expanded.unwrap_or(excelerate::reader::xlsx::MAX_UNCOMPRESSED_SIZE),
                 &options,
             )
         })

@@ -170,3 +170,25 @@ test("an Excel 95 workbook without its code page reads in the one given", () => 
   const args = [old, "old.xls", undefined, undefined, undefined, 1251];
   assert.strictEqual(Book.read(...args).get(0, "A1"), "А");
 });
+
+test("forEachRow takes the expansion cap and the code page", () => {
+  const old = readFileSync(`${__dirname}/../tests/fixtures/biff5_no_codepage.xls`);
+  const seen = [];
+  Book.forEachRow(old, "old.xls", 0, (row, data) => seen.push(data.values[0]), false, undefined, 1251);
+  assert.deepStrictEqual(seen, ["А"]);
+  // sample.xlsx with 20 MB of zeros beside it: a 1 MB cap stops it.
+  const packed = readFileSync(`${__dirname}/../tests/fixtures/highly_compressed.xlsx`);
+  assert.throws(() => Book.forEachRow(packed, "p.xlsx", 0, () => {}, false, 1 << 20), /limit/);
+  Book.forEachRow(packed, "p.xlsx", 0, () => {}, false, 64 << 20).free();
+});
+
+test("forEachRow with no sheet reads every sheet and keeps no grid", () => {
+  const sample = readFileSync(`${__dirname}/../tests/fixtures/sample.xlsx`);
+  const whole = Book.read(sample, "sample.xlsx");
+  const cells = [0, 0];
+  const book = Book.forEachRow(sample, "sample.xlsx", null, (row, data, sheet) => {
+    cells[sheet] += data.values.filter((v) => v !== null).length;
+  }, false);
+  assert.deepStrictEqual(cells, [whole.cellCount(0), whole.cellCount(1)]);
+  assert.strictEqual(book.cellCount(), 0);
+});
