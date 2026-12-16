@@ -389,6 +389,13 @@ missing sheet, a truncated package.
   to it eventually, but in a loop over many files, release it deliberately:
   `book.free()`, or `using book = Book.read(...)` with explicit resource
   management.
+- **Many small files.** `Book.read` takes well under a millisecond on a file
+  under 50 KB, while a Node process that reads one file and exits takes about
+  50 ms. Read the whole batch in one process; for more, split it across a
+  few `worker_threads`, each with its own copy of the module. On the reader
+  package four workers read 2,920 small files 2.9 times as fast as one, eight
+  3.7 times; the [excelerate-reader README](https://www.npmjs.com/package/@rosperitus/excelerate-reader)
+  has the table and a worker to copy.
 - **Numbers or addresses, your call.** Every cell method has an `...At` twin
   taking 1-based `row` and `column` - the numbers `ROW()` and `COLUMN()`
   return. Looping over a grid, they save building an address string only to

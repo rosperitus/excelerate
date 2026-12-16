@@ -187,6 +187,11 @@ gives the memory back and builds the graph per edit.
   year-less dates working instead of panicking.
 - **Free your books.** The workbook lives in wasm memory. `book.free()`, or
   `using book = Book.read(...)`, keeps a loop over many files from ballooning.
+- **Many small files.** A Node process that reads one small file and exits
+  takes about 50 ms; `Book.read` itself takes well under a millisecond. Keep
+  one process for the batch, and for more throughput split the files across a
+  few `worker_threads`: four gave 2.9 times one, eight 3.7 times, more gave
+  nothing on 16 cores. Each worker loads its own module, about 10 MB.
 - **Addresses are optional.** Every cell method has an `...At` twin taking
   1-based `row` and `column`; in a loop that is one less string to build and
   parse per cell.

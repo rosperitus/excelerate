@@ -85,6 +85,13 @@
 
 ### Fixed
 
+- npm packages: a Node process that read one small file took 0.60 s and
+  235 MB (the reader package; the full one 0.44 s and 190 MB), though
+  `Book.read` itself took a millisecond. wasm-opt folded every reader into
+  one 359 KB function, V8 sent it to its optimizing compiler on the first
+  read, and Node waited for that on exit. With the inlining capped, such a
+  process takes 0.05 s and 68 MB; the wasm keeps its size and its speed.
+
 - A link to another workbook spelled by its file without quotes,
   `[prices.xlsx]Sheet1!A1`, parses as a link instead of a table column
   (`#NAME?`). Without a link of that path it is `#REF!`, what Excel shows

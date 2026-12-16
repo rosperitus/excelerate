@@ -64,6 +64,14 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+# wasm-pack's own "-O", plus a cap on inlining a function into its one caller.
+# Uncapped, wasm-opt folds every reader into `read_bytes_limited_with`: one
+# 359 KB function that V8 tiers up on the first `Book.read`, and TurboFan
+# spends 0.5 s and 170 MB on it. A Node process reading one small file took
+# 0.60 s and 235 MB; capped, 0.05 s and 68 MB, same wasm size, same speed.
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ["-O", "--one-caller-inline-max-function-size=1000"]
+
 [lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"

@@ -76,6 +76,65 @@ throws is not called again, and its error comes out of `forEachRow`. Only
 xlsx streams; any other format is read whole first and then handed over the
 same way, so the callback sees the same rows but nothing is saved.
 
+## Reading many small files
+
+Reading a file under 50 KB takes `Book.read` well under a millisecond. Most
+of what such a job costs is starting Node, loading the module and compiling
+its machine code on the first read, so keep one process for the whole batch:
+
+```js
+const { readFileSync } = require("node:fs");
+const { Book } = require("excelerate-reader");
+
+for (const path of paths) {
+  using book = Book.read(readFileSync(path), path);   // or book.free() after
+  // ...
+}
+```
+
+A Node process that reads one small file and exits takes about 50 ms
+(16.12.2026, Node 24). Starting one per file spends those 50 ms on every
+file; in a single process the 2,920 reads below took 0.97 s together, a
+third of a millisecond each.
+
+Free each book before the next. Its cells live in wasm memory behind a small
+JS handle; the garbage collector sees only the handle, so it gets round to the
+book late, and wasm memory, once grown, is never given back.
+
+`Book.read` is synchronous and keeps the thread busy. For more throughput,
+split the files across `worker_threads`: each worker loads its own copy of
+the module, and the copies share nothing. 2,920 reads of 146 files under
+50 KB, worker start-up included:
+
+| Workers | Time |
+|---|---|
+| 1 | 0.97 s |
+| 2 | 0.54 s |
+| 4 | 0.33 s |
+| 8 | 0.26 s |
+| 16 | 0.26 s |
+
+Past eight workers on a 16-core machine nothing more came out of it. Every
+worker holds its own compiled module, about 10 MB, and pays its own start-up,
+so start a handful and hand them files rather than a worker per file.
+
+```js
+const { Worker, isMainThread, parentPort } = require("node:worker_threads");
+
+if (isMainThread) {
+  const worker = new Worker(__filename);
+  worker.on("message", (result) => console.log(result));
+  worker.postMessage("report.xlsx");
+} else {
+  const { readFileSync } = require("node:fs");
+  const { Book } = require("excelerate-reader");
+  parentPort.on("message", (path) => {
+    using book = Book.read(readFileSync(path), path);
+    parentPort.postMessage({ path, sheets: book.sheetNames() });
+  });
+}
+```
+
 ## Layout
 
 Reading a sheet usually means asking the same few things of every row, so each
