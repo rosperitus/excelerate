@@ -106,6 +106,8 @@ pub struct Options<'a> {
     rows: Option<(usize, RowSink<'a>)>,
     /// The password to open an encrypted workbook with.
     password: Option<&'a str>,
+    /// The code page of BIFF5 text when the workbook does not name one.
+    codepage: Option<u16>,
     /// The caller's own functions, if any. Only a build with the formula
     /// engine has anywhere to put them.
     #[cfg(feature = "formulas")]
@@ -167,6 +169,27 @@ impl<'a> Options<'a> {
     #[must_use]
     pub const fn given_password(&self) -> Option<&'a str> {
         self.password
+    }
+
+    /// Reads the text of a BIFF5 workbook (Excel 5 and 95) in `page` when the
+    /// workbook has no `CODEPAGE` record of its own. Excel reads such a file
+    /// in the code page of the system it runs on, which the bytes do not
+    /// record; without this the reader assumes 1252, and Cyrillic comes back
+    /// as `Ðàñ÷åò`. A record in the file still wins: a workbook that says
+    /// Mac Roman is read in Mac Roman. To override the record too, see
+    /// [`crate::reader::xls::read_xls_from_in`]. Other formats ignore it.
+    #[must_use]
+    pub fn codepage(self, page: u16) -> Self {
+        Self {
+            codepage: Some(page),
+            ..self
+        }
+    }
+
+    /// The code page given for BIFF5 text, if any.
+    #[must_use]
+    pub const fn given_codepage(&self) -> Option<u16> {
+        self.codepage
     }
 
     /// The sheet being streamed and its sink, if any.

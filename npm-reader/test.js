@@ -162,3 +162,11 @@ test("a password opens an encrypted workbook", () => {
   const book = Book.read(encrypted, "encrypted.xlsx", undefined, undefined, "пароль");
   assert.deepStrictEqual(book.sheetNames(), ["Data", "Second"]);
 });
+
+test("an Excel 95 workbook without its code page reads in the one given", () => {
+  // One cell, the byte 0xC0, and no CODEPAGE record: À in 1252, А in 1251.
+  const old = readFileSync(`${__dirname}/../tests/fixtures/biff5_no_codepage.xls`);
+  assert.strictEqual(Book.read(old, "old.xls").get(0, "A1"), "À");
+  const args = [old, "old.xls", undefined, undefined, undefined, 1251];
+  assert.strictEqual(Book.read(...args).get(0, "A1"), "А");
+});

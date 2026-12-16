@@ -191,6 +191,25 @@ let book = read_xls_in("export.xls", WINDOWS_1251)?;
 # Ok::<(), excelerate::Error>(())
 ```
 
+Excel itself reads a workbook without the record in the code page of the
+system it runs on, which the file does not record. To do the same for files
+of any format, give the reader that page in its options. It only stands in
+for a missing record: a workbook that names Mac Roman is still read in Mac
+Roman, and an xlsx or ods ignores it.
+
+```rust,no_run
+use excelerate::progress::Options;
+use excelerate::reader::read_bytes_limited_with;
+use excelerate::reader::xlsx::MAX_UNCOMPRESSED_SIZE;
+use excelerate::shared::codepage::WINDOWS_1251;
+
+let bytes = std::fs::read("export.xls")?;
+let options = Options::new().codepage(WINDOWS_1251);
+let book = read_bytes_limited_with(&bytes, Some("export.xls"), MAX_UNCOMPRESSED_SIZE, &options)?;
+# let _ = book;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 Writing is BIFF8 only. BIFF4 and older, and encrypted workbooks, are rejected
 rather than read halfway.
 

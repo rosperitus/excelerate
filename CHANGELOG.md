@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `progress::Options::codepage(page)`, and the same as the sixth argument of
+  `Book.read` and `Workbook.read` in JS: the code page in which to read the
+  text of an Excel 5 or 95 workbook that has no `CODEPAGE` record. Excel
+  reads such a file in the code page of its system; without the option the
+  reader assumes 1252, and Russian comes back as `Ðàñ÷åò`. A workbook that
+  names its page is still read in it, unlike `read_xls_from_in`, which
+  overrides the record.
+
 ## 0.21.0
 
 ### Added

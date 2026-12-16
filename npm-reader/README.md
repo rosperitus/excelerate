@@ -54,6 +54,21 @@ const book = Book.read(new Uint8Array(await file.arrayBuffer()), file.name);
 The server should send the `.wasm` as `application/wasm`. Without a bundler,
 an import map pointing at `@rosperitus/excelerate-reader/web/excelerate.js` does the same.
 
+## Excel 95 files in Cyrillic
+
+An xls from Excel 5 or 95 stores its text as bytes in a Windows code page and
+usually names the page in the file. Some exports leave it out, and Excel then
+reads them in the code page of the system it runs on. The bytes do not say
+which that was, so the reader assumes 1252 and Russian text comes back as
+`Ðàñ÷åò`. Name the page as the sixth argument:
+
+```js
+const book = Book.read(bytes, "export.xls", undefined, undefined, undefined, 1251);
+```
+
+A file that names its own page is still read in that page, and every other
+format ignores the argument, so it is safe to pass on every read.
+
 ## Reading a big sheet without holding it
 
 `forEachRow` reads the file and hands one sheet over row by row instead of

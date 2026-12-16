@@ -167,10 +167,50 @@ pub fn read_xls_from(bytes: &[u8]) -> Result<Spreadsheet> {
 /// As [`read_xls`], and [`Error::WrongPassword`] when the password does not
 /// open the workbook.
 pub fn read_xls_from_with_password(bytes: &[u8], password: &str) -> Result<Spreadsheet> {
+    read_ole(bytes, password, None)
+}
+
+/// What [`crate::reader::read_bytes_limited_with`] calls: the password and
+/// the fallback code page from `options`.
+pub(crate) fn read_xls_from_with(
+    bytes: &[u8],
+    options: &crate::progress::Options<'_>,
+) -> Result<Spreadsheet> {
+    let password = options
+        .given_password()
+        .unwrap_or(super::encryption::DEFAULT_PASSWORD);
+    read_ole(
+        bytes,
+        password,
+        options.given_codepage().map(Page::Fallback),
+    )
+}
+
+/// A code page the caller names for BIFF5 text.
+#[derive(Clone, Copy)]
+enum Page {
+    /// Used when the workbook has no `CODEPAGE` record.
+    Fallback(u16),
+    /// Used whatever the record says.
+    Forced(u16),
+}
+
+/// Opens the compound file, decrypts the workbook stream if it needs it, and
+/// reads it in the code page asked for.
+fn read_ole(bytes: &[u8], password: &str, page: Option<Page>) -> Result<Spreadsheet> {
     let ole = super::ole::Ole::new(bytes).map_err(Error::Xls)?;
     let stream = workbook_stream(&ole)?;
     let stream = super::encryption::decrypt_biff(&stream, password)?.unwrap_or(stream);
-    let mut book = Reader::new(&stream).read()?;
+    let mut reader = Reader::new(&stream);
+    match page {
+        Some(Page::Fallback(page)) => reader.codepage = page,
+        Some(Page::Forced(page)) => {
+            reader.codepage = page;
+            reader.forced_codepage = Some(page);
+        }
+        None => {}
+    }
+    let mut book = reader.read()?;
     book.properties = properties(&ole);
     Ok(book)
 }
@@ -190,16 +230,11 @@ fn properties(ole: &super::ole::Ole<'_>) -> crate::model::DocumentProperties {
 /// # Errors
 /// As [`read_xls`].
 pub fn read_xls_from_in(bytes: &[u8], page: u16) -> Result<Spreadsheet> {
-    let ole = super::ole::Ole::new(bytes).map_err(Error::Xls)?;
-    let stream = workbook_stream(&ole)?;
-    let stream = super::encryption::decrypt_biff(&stream, super::encryption::DEFAULT_PASSWORD)?
-        .unwrap_or(stream);
-    let mut reader = Reader::new(&stream);
-    reader.codepage = page;
-    reader.forced_codepage = Some(page);
-    let mut book = reader.read()?;
-    book.properties = properties(&ole);
-    Ok(book)
+    read_ole(
+        bytes,
+        super::encryption::DEFAULT_PASSWORD,
+        Some(Page::Forced(page)),
+    )
 }
 
 /// The stream a workbook lives in, whatever this writer called it.
@@ -2556,5 +2591,24 @@ mod tests {
             ),
             "А"
         );
+    }
+
+    /// The page in the read options only stands in for a missing record: a
+    /// workbook that names its page is read in it.
+    #[cfg(feature = "write")]
+    #[test]
+    fn the_page_in_the_options_is_a_fallback() {
+        let at = CellRef::parse("A1").unwrap();
+        let text = |bytes: &[u8]| {
+            let options = crate::progress::Options::new().codepage(codepage::WINDOWS_1251);
+            let book =
+                crate::reader::read_bytes_limited_with(bytes, None, u64::MAX, &options).unwrap();
+            match &book.sheets()[0].get(at).unwrap().value {
+                CellValue::Text(text) => text.to_string(),
+                other => panic!("A1 is {other:?}"),
+            }
+        };
+        assert_eq!(text(&biff5_with(None, 0xC0)), "А");
+        assert_eq!(text(&biff5_with(Some(codepage::WINDOWS_1252), 0xC0)), "À");
     }
 }

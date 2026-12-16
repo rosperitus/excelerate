@@ -82,8 +82,10 @@ function build(Book) {
     }
 
     /** Reads xlsx, xls, xlsb, ods, csv and the rest, as `Book.read` does. */
-    static read(bytes, name, maxExpanded, onProgress, password) {
-      return new Workbook(Book.read(bytes, name, maxExpanded, onProgress, password));
+    static read(bytes, name, maxExpanded, onProgress, password, codepage) {
+      return new Workbook(
+        Book.read(bytes, name, maxExpanded, onProgress, password, codepage),
+      );
     }
 
     /** Reads CSV in a stated shape, as `Book.readCsv` does. */

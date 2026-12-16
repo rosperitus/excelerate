@@ -389,6 +389,11 @@ missing sheet, a truncated package.
   to it eventually, but in a loop over many files, release it deliberately:
   `book.free()`, or `using book = Book.read(...)` with explicit resource
   management.
+- **Excel 95 files in Cyrillic.** An xls from Excel 5 or 95 that does not
+  name its code page reads as 1252, and Russian comes back as `Ðàñ÷åò`.
+  `Book.read(bytes, name, undefined, undefined, undefined, 1251)` reads such
+  a file in 1251; a file that names its page keeps it, and other formats
+  ignore the argument.
 - **Many small files.** `Book.read` takes well under a millisecond on a file
   under 50 KB, while a Node process that reads one file and exits takes about
   50 ms. Read the whole batch in one process; for more, split it across a

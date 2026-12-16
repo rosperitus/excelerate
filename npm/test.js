@@ -1092,3 +1092,12 @@ test("a dynamic array spills, blocks and goes out as Excel reads it", () => {
   sheet.workbook.recalculate();
   assert.deepStrictEqual(sheet.arrayFormulas(), ["B2:B4"]);
 });
+
+test("Workbook.read passes the code page on", () => {
+  const { Workbook } = require("excelerate");
+  // An Excel 95 workbook with no CODEPAGE record: 0xC0 is À in 1252, А in 1251.
+  const old = fixture("biff5_no_codepage.xls");
+  const args = [old, "old.xls", undefined, undefined, undefined, 1251];
+  assert.strictEqual(Book.read(...args).get(0, "A1"), "А");
+  assert.strictEqual(Workbook.read(...args).sheet(0).get("A1"), "А");
+});

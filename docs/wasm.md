@@ -88,7 +88,7 @@ most of what they do writes.
 | Method | Does |
 |---|---|
 | `new Book()` | empty workbook with one sheet |
-| `Book.read(bytes, name?, maxExpanded?, onProgress?, password?)` | read any supported format; `password` opens an encrypted workbook |
+| `Book.read(bytes, name?, maxExpanded?, onProgress?, password?, codepage?)` | read any supported format; `password` opens an encrypted workbook; `codepage` (1251 for Cyrillic) reads an Excel 5 or 95 workbook that does not name its own |
 | `sheetNames()` / `sheetIndex(name)` | sheet titles; the index of one, case-insensitively |
 | `addSheet(title)` / `renameSheet(sheet, title)` | append a sheet; rename one |
 | `activeSheet()` / `setActiveSheet(sheet)` | the tab a reader opens on |

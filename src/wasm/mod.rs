@@ -111,7 +111,9 @@ impl Book {
     /// settles what the bytes cannot say (a `.csv` against a `.html`) and names
     /// the sheet of a SYLK file. `password` opens a workbook saved with a
     /// password to open; without it only one encrypted to be opened
-    /// read-only reads.
+    /// read-only reads. `codepage` is the Windows code page, 1251 for
+    /// Cyrillic, in which to read the text of an Excel 5 or 95 workbook that
+    /// does not name its own; a workbook that does is read in its own.
     #[expect(
         clippy::needless_pass_by_value,
         reason = "an optional string crosses the wasm boundary owned"
@@ -122,6 +124,7 @@ impl Book {
         max_expanded: Option<f64>,
         on_progress: Option<js_sys::Function>,
         password: Option<String>,
+        codepage: Option<u16>,
     ) -> Result<Self, JsError> {
         // The cap on how far a zipped package may expand, which stops a zip
         // bomb. A caller who knows where the file came from can raise it; the
@@ -141,6 +144,9 @@ impl Book {
         }
         if let Some(password) = &password {
             options = options.password(password);
+        }
+        if let Some(page) = codepage {
+            options = options.codepage(page);
         }
         crate::reader::read_bytes_limited_with(bytes, name.as_deref(), limit, &options)
             .map(Self::wrap)
