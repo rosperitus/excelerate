@@ -100,6 +100,10 @@ deps.note(&book, 0, b1);
 # Ok::<(), excelerate::Error>(())
 ```
 
+A kept index also keeps the graph every edit walks, built by the first edit:
+on a workbook of 650,000 formulas that is a second saved per edit and about
+250 MB held. `deps.keep_graph(false)` trades the second back for the memory.
+
 Numbers from a real book with 19,811 formulas: full recalc 635 ms, building the
 index 16 ms, 50 edits in one batch -> 184 formulas in 13 ms. The same 50 edits
 one at a time: 263 ms. Batch your edits; the pass is per call, not per cell.
@@ -248,6 +252,34 @@ workbook-scoped one of the same name - that is how two sheets can give one name
 two meanings - and a name that refers to itself yields `#REF!` instead of
 looping. `INDIRECT("Sales")` follows a name that stands for a reference; one
 that stands for a constant is `#REF!`, as in Excel.
+
+## Who reads what
+
+Excel's Trace Precedents and Trace Dependents, without the arrows.
+`precedents` lists what one formula reads, one rectangle per reference, a
+defined name followed to its ranges; `Dependencies::readers` lists the formulas
+reading a cell, directly or through a range or name that holds it:
+
+```rust
+use excelerate::{CellRef, Range};
+use excelerate::formula::eval::{Dependencies, precedents};
+use excelerate::model::{CellValue, Spreadsheet, Worksheet};
+
+let mut sheet = Worksheet::new("Sheet1")?;
+sheet.set(CellRef::parse("A1")?, 1.0);
+sheet.set(CellRef::parse("B1")?, CellValue::Formula { formula: "SUM(A1:A9)*2".into(), cached: None });
+let mut book = Spreadsheet::empty();
+book.add_sheet(sheet)?;
+
+let a1 = CellRef::parse("A1")?;
+assert_eq!(precedents(&book, 0, CellRef::parse("B1")?), [(0, Range::parse("A1:A9")?)]);
+assert_eq!(Dependencies::of(&book).readers(0, a1), [(0, CellRef::parse("B1")?)]);
+# Ok::<(), excelerate::Error>(())
+```
+
+Both see only what the formulas spell out, as Excel's arrows do: a reference
+`OFFSET` or `INDIRECT` builds while computing is not there. For every level,
+walk them: the precedents of each precedent, the readers of each reader.
 
 ## Errors
 
@@ -406,8 +438,9 @@ data table with the values its formula takes for each input; Excel's live
 
 `solver::solve` finds the values of variable cells that maximise, minimise
 or hit a value in an objective cell under constraints, with Simplex LP for
-linear models (integer and binary constraints included) or GRG Nonlinear
-for smooth ones. The answer is left in the cells.
+linear models (integer and binary constraints included), GRG Nonlinear
+for smooth ones, or Evolutionary for models with steps and kinks (`IF`,
+`ABS`, lookups). The answer is left in the cells.
 
 ```rust
 use excelerate::at;
@@ -436,8 +469,36 @@ for (cells, limit) in [("A1", 4.0), ("A2", 12.0), ("A3", 18.0)] {
 }
 let solved = solve(&mut book, 0, &model)?;
 assert!((solved.objective - 36.0).abs() < 1e-9);   // x = 2, y = 6
+
+// Excel's Sensitivity report: one more hour of plant 3 is worth 1.
+let report = solved.sensitivity.expect("an LP optimum");
+let plant3 = &report.constraints[1];             // A3; A1 <= 4 is a bound on x
+assert_eq!(plant3.cell, at!("A3"));
+assert!((plant3.shadow_price - 1.0).abs() < 1e-9);
+assert!((plant3.allowable_increase - 6.0).abs() < 1e-9);
 # Ok::<(), excelerate::Error>(())
 ```
+
+Evolutionary is a genetic search inside the variables' bounds, so, as in
+Excel, every variable cell needs both an upper and a lower bound, and the
+solve ends `Feasible` at best: it finds a good point and proves nothing.
+It uses Excel's population of 100 and mutation rate of 0.075, meets integer
+constraints by rounding, and is seeded the same every time, so a model
+gives the same answer on every run and every machine. It stops after 2000
+children in a row fail to improve on the best point, or when the trials run
+out.
+
+`solved.sensitivity` is Excel's Sensitivity report as data, for an optimum
+Simplex LP found on a model that maximises or minimises without integer
+constraints (Excel prints none for those either): per variable cell its
+reduced cost and how far its objective coefficient may move with the
+solution unchanged; per constraint its shadow price and how far its right
+side may move with that price holding. A limit that does not exist is
+infinite, where Excel prints `1E+30`. A constant bound on a variable cell
+(`A1 <= 4`) is not a constraint line: its price is the variable's reduced
+cost, as in Excel. When the model has ties (several optimal vertices), the
+ranges describe the vertex found, which is what Excel does too. Laying the
+report out on a sheet is left to the caller.
 
 `save_model` keeps a model in the hidden `solver_*` names Excel's Solver
 add-in uses, and `saved_model` reads one back, so a model set up in Excel

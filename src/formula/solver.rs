@@ -13,10 +13,18 @@
 //!   method whose inner problems are solved by projected gradient descent
 //!   with Barzilai-Borwein steps and an Armijo line search, on central
 //!   differences. It finds a local optimum of a smooth model.
+//! - **Evolutionary**: a genetic search inside the variables' bounds, for
+//!   models that are not smooth. It finds a good point, never a proven best.
 //!
 //! A model can be kept in the workbook as the hidden names Excel's Solver
 //! add-in uses (`solver_opt`, `solver_adj`, `solver_lhs1`...), so a model set
 //! up in Excel can be solved here and the other way round.
+
+mod evolutionary;
+mod sensitivity;
+
+pub use sensitivity::{ConstraintSensitivity, Sensitivity, VariableSensitivity};
+use sensitivity::{LpDuals, Tableau};
 
 use crate::coordinate::{CellRef, Range};
 use crate::error::{Error, Result};
@@ -57,6 +65,11 @@ pub enum SolverMethod {
     /// For linear models: the exact optimum. A model found not to be linear
     /// is reported as [`SolverStatus::NotLinear`].
     SimplexLp,
+    /// For models that are not smooth (`IF`, `ABS`, lookups): a genetic
+    /// search, which needs both bounds on every variable cell and ends
+    /// [`SolverStatus::Feasible`] at best. Integer constraints are met by
+    /// rounding. The search is seeded the same every time, so it repeats.
+    Evolutionary,
 }
 
 /// How a constraint binds.
@@ -139,7 +152,9 @@ pub enum SolverStatus {
     /// "Solver found a solution. All constraints and optimality conditions
     /// are satisfied."
     Optimal,
-    /// A solution meeting the constraints, found before the trials ran out.
+    /// A solution meeting the constraints, found before the trials ran out,
+    /// or the best one [`SolverMethod::Evolutionary`] found: it proves
+    /// nothing optimal.
     Feasible,
     /// No point meets every constraint.
     Infeasible,
@@ -167,6 +182,9 @@ pub struct Solved {
     pub values: Vec<(CellRef, f64)>,
     /// How many trials it took.
     pub trials: u64,
+    /// Excel's Sensitivity report: only for an optimum Simplex LP found for
+    /// a model that maximises or minimises and has no integer constraints.
+    pub sensitivity: Option<Sensitivity>,
 }
 
 // ------------------------------------------------------------------- model
@@ -542,6 +560,7 @@ fn solve_lp(
     lo: &[f64],
     hi: &[f64],
     budget: &mut u64,
+    duals: Option<&mut Option<LpDuals>>,
 ) -> Outcome {
     struct Map {
         var: usize,
@@ -585,6 +604,7 @@ fn solve_lp(
     }
     let m = yrows.len();
     let n_slack = yrows.iter().filter(|r| r.1 != Sense::Eq).count();
+    let negated: Vec<bool> = yrows.iter().map(|r| r.2 < 0.0).collect();
     // Every right side made non-negative.
     let normalized: Vec<(Vec<f64>, Sense, f64)> = yrows
         .into_iter()
@@ -631,6 +651,7 @@ fn solve_lp(
         row[width] = *b;
         t.push(row);
     }
+    let unit = basis.clone();
     let is_art = |j: usize| j >= ny + n_slack && j < width;
     // Phase 1: the sum of the artificials, to zero.
     let mut obj = vec![0.0; width + 1];
@@ -682,6 +703,19 @@ fn solve_lp(
         Step::Limit => return Outcome::Limit,
         Step::Unbounded => return Outcome::Unbounded,
         Step::Optimal => {}
+    }
+    if let Some(slot) = duals {
+        let mapped: Vec<(usize, f64)> = cols.iter().map(|m| (m.var, m.sign)).collect();
+        let tableau = Tableau {
+            t: &t,
+            basis: &basis,
+            obj: &obj,
+            cols: &mapped,
+            unit: &unit,
+            negated: &negated,
+            first_artificial: ny + n_slack,
+        };
+        *slot = Some(tableau.duals(rows.len(), n));
     }
     let mut y = vec![0.0; width];
     for (i, row) in t.iter().enumerate() {
@@ -1024,17 +1058,29 @@ fn nlp(ev: &mut Evaluator, x0: &[f64], lo: &[f64], hi: &[f64], goal: SolverGoal)
 
 // -------------------------------------------------------------------- solve
 
-/// Runs the model's method from `x0`: the outcome, and the status Simplex
-/// LP refused the model with, if it did.
+/// What a Simplex LP solve leaves for its Sensitivity report: the duals of
+/// the minimisation, and the linear model in the workbook's own terms.
+struct LpReport {
+    duals: LpDuals,
+    /// The objective's coefficients.
+    objective: Vec<f64>,
+    /// Each row's coefficients: `lhs - rhs` as a function of the variables.
+    rows: Vec<Vec<f64>>,
+    max: bool,
+}
+
+/// Runs the model's method from `x0`: the outcome, the status Simplex LP
+/// refused the model with, if it did, and what its Sensitivity report needs.
 fn optimise(
     ev: &mut Evaluator,
     model: &SolverModel,
     problem: &Problem,
     x0: &[f64],
-) -> (Outcome, Option<SolverStatus>) {
+) -> (Outcome, Option<SolverStatus>, Option<LpReport>) {
     let any_int = problem.integer.iter().any(|b| *b);
     let (lo, hi) = (&problem.lo, &problem.hi);
     let mut refused = None;
+    let mut report = None;
     let outcome = if lo.iter().zip(hi).any(|(l, h)| l > h) {
         Outcome::Infeasible
     } else {
@@ -1055,6 +1101,7 @@ fn optimise(
                         .zip(&ev.rows)
                         .map(|((a, k), r)| (a.clone(), r.sense, -k))
                         .collect();
+                    let objective = cf.clone();
                     let c: Vec<f64> = match model.goal {
                         SolverGoal::Max => cf.iter().map(|v| -v).collect(),
                         SolverGoal::Min => cf,
@@ -1065,14 +1112,30 @@ fn optimise(
                         }
                     };
                     let mut work = LP_WORK;
-                    let mut relax = |l: &[f64], h: &[f64]| solve_lp(&c, &rows, l, h, &mut work);
                     if any_int {
+                        let mut relax =
+                            |l: &[f64], h: &[f64]| solve_lp(&c, &rows, l, h, &mut work, None);
                         branch_and_bound(lo, hi, &problem.integer, MAX_NODES_LP, &mut relax)
                     } else {
-                        relax(lo, hi)
+                        let mut duals = None;
+                        let out = solve_lp(&c, &rows, lo, hi, &mut work, Some(&mut duals));
+                        if let (Some(duals), SolverGoal::Max | SolverGoal::Min) =
+                            (duals, model.goal)
+                        {
+                            report = Some(LpReport {
+                                duals,
+                                objective,
+                                rows: lin.into_iter().map(|(a, _)| a).collect(),
+                                max: model.goal == SolverGoal::Max,
+                            });
+                        }
+                        out
                     }
                 }
             },
+            SolverMethod::Evolutionary => {
+                evolutionary::evolve(ev, x0, (lo, hi), &problem.integer, model.goal)
+            }
             SolverMethod::GrgNonlinear => {
                 if any_int {
                     let mut relax = |l: &[f64], h: &[f64]| {
@@ -1087,7 +1150,7 @@ fn optimise(
             }
         }
     };
-    (outcome, refused)
+    (outcome, refused, report)
 }
 
 /// Leaves `values` in the variable cells, recomputes what reads them, and
@@ -1163,8 +1226,9 @@ fn restore(
 /// # Errors
 /// [`Error::SheetIndexOutOfRange`] for a missing sheet, and
 /// [`Error::Solver`] when the objective holds no formula, there are no
-/// variable cells or more than 200, a variable holds a formula, or an
-/// integer constraint is on a cell that is not a variable.
+/// variable cells or more than 200, a variable holds a formula, an integer
+/// constraint is on a cell that is not a variable, or Evolutionary is asked
+/// to search a variable without both bounds.
 pub fn solve(book: &mut Spreadsheet, sheet: usize, model: &SolverModel) -> Result<Solved> {
     let ws = book
         .sheet(sheet)
@@ -1206,6 +1270,15 @@ pub fn solve(book: &mut Spreadsheet, sheet: usize, model: &SolverModel) -> Resul
         })
         .collect::<Result<_>>()?;
     let problem = build_problem(model, &vars)?;
+    if model.method == SolverMethod::Evolutionary
+        && let Some(j) =
+            (0..vars.len()).find(|&j| !problem.lo[j].is_finite() || !problem.hi[j].is_finite())
+    {
+        return Err(Error::Solver(format!(
+            "Evolutionary needs an upper and a lower bound on every variable cell; {} has none",
+            vars[j]
+        )));
+    }
     let mut work = book.clone();
     crate::formula::eval::recalculate(&mut work, None, &crate::progress::Options::default());
     let deps = Dependencies::of(&work);
@@ -1221,7 +1294,7 @@ pub fn solve(book: &mut Spreadsheet, sheet: usize, model: &SolverModel) -> Resul
     };
     let mut x0 = start;
     project(&mut x0, &problem.lo, &problem.hi);
-    let (outcome, refused) = optimise(&mut ev, model, &problem, &x0);
+    let (outcome, refused, report) = optimise(&mut ev, model, &problem, &x0);
     let trials = ev.trials;
     let (status, keep) = match outcome {
         Outcome::Solved(x, _, converged) => (
@@ -1241,12 +1314,78 @@ pub fn solve(book: &mut Spreadsheet, sheet: usize, model: &SolverModel) -> Resul
     } else {
         restore(book, sheet, &vars, original, model.objective)?
     };
+    let sensitivity = report
+        .filter(|_| status == SolverStatus::Optimal)
+        .map(|report| sensitivity_report(book, sheet, &problem.rows, &values, &report));
     Ok(Solved {
         status,
         objective,
         values,
         trials,
+        sensitivity,
     })
+}
+
+/// The report in Excel's terms: the duals of the minimisation turned to the
+/// model's own direction, and the cells' values at the solution.
+fn sensitivity_report(
+    book: &Spreadsheet,
+    sheet: usize,
+    rows: &[Row],
+    values: &[(CellRef, f64)],
+    report: &LpReport,
+) -> Sensitivity {
+    let read = |at: CellRef| {
+        book.sheet(sheet)
+            .and_then(|ws| ws.get(at))
+            .and_then(|cell| cell.value.as_number())
+            .unwrap_or(0.0)
+    };
+    // A maximisation was solved as the minimum of its negative: its prices
+    // change sign, and a rise of its cost is a fall of the negated one.
+    let turn = if report.max { -1.0 } else { 1.0 };
+    let duals = &report.duals;
+    let shadow: Vec<f64> = duals.row_dual.iter().map(|d| turn * d).collect();
+    let variables = values
+        .iter()
+        .enumerate()
+        .map(|(j, &(cell, value))| {
+            let (up, down) = duals.cost_range[j];
+            let (allowable_increase, allowable_decrease) =
+                if report.max { (down, up) } else { (up, down) };
+            let priced: f64 = shadow.iter().zip(&report.rows).map(|(p, a)| p * a[j]).sum();
+            VariableSensitivity {
+                cell,
+                value,
+                reduced_cost: clean(report.objective[j] - priced),
+                coefficient: report.objective[j],
+                allowable_increase,
+                allowable_decrease,
+            }
+        })
+        .collect();
+    let constraints = rows
+        .iter()
+        .zip(&shadow)
+        .zip(&duals.rhs_range)
+        .map(|((row, &price), &(up, down))| ConstraintSensitivity {
+            cell: row.lhs,
+            value: read(row.lhs),
+            shadow_price: clean(price),
+            right_side: row.rhs.map_or(row.rhs_const, read),
+            allowable_increase: up,
+            allowable_decrease: down,
+        })
+        .collect();
+    Sensitivity {
+        variables,
+        constraints,
+    }
+}
+
+/// A price that is zero up to the arithmetic of the tableau, as zero.
+fn clean(v: f64) -> f64 {
+    if v.abs() < 1e-9 { 0.0 } else { v }
 }
 
 // ------------------------------------------------- the model in the workbook
@@ -1321,6 +1460,7 @@ pub fn save_model(book: &mut Spreadsheet, sheet: usize, model: &SolverModel) {
         match model.method {
             SolverMethod::GrgNonlinear => "1",
             SolverMethod::SimplexLp => "2",
+            SolverMethod::Evolutionary => "3",
         }
         .into(),
     ));
@@ -1371,8 +1511,7 @@ fn code_of(v: f64) -> i64 {
 /// [`save_model`] wrote it; `None` when there is none, or when a part of it
 /// cannot be read here (a range on another sheet, a right side that is a
 /// formula rather than a number or a range): a model with a part left out
-/// is not the one that was saved. The Evolutionary
-/// method, which this crate does not run, reads as GRG Nonlinear.
+/// is not the one that was saved.
 #[must_use]
 pub fn saved_model(book: &Spreadsheet, sheet: usize) -> Option<SolverModel> {
     let name = |n: &str| {
@@ -1400,6 +1539,7 @@ pub fn saved_model(book: &Spreadsheet, sheet: usize) -> Option<SolverModel> {
     model.non_negative = code("solver_neg").is_none_or(|v| v == 1);
     model.method = match code("solver_eng").unwrap_or(1) {
         2 => SolverMethod::SimplexLp,
+        3 => SolverMethod::Evolutionary,
         _ => SolverMethod::GrgNonlinear,
     };
     #[allow(
@@ -1456,6 +1596,7 @@ mod tests {
             &[0.0, 0.0],
             &[f64::INFINITY; 2],
             &mut work,
+            None,
         ) else {
             panic!("not solved");
         };
@@ -1466,17 +1607,90 @@ mod tests {
         assert!((value + 36.0).abs() < 1e-9);
     }
 
+    /// The duals of rows of every kind, a right side made non-negative, a
+    /// variable shifted by its lower bound and one capped above: each price
+    /// and each range checked by solving again with the right side or the
+    /// cost moved.
+    #[test]
+    fn duals_agree_with_solving_again() {
+        // min 2x + 4y + z: x + y >= 4, x - y <= -1, y + z = 6, 1 <= x <= 3.
+        // One optimum, x = 1.5 and y = 2.5: a model with ties has other bases
+        // past a range, and the price there need not change.
+        let rows = vec![
+            (vec![1.0, 1.0, 0.0], Sense::Ge, 4.0),
+            (vec![1.0, -1.0, 0.0], Sense::Le, -1.0),
+            (vec![0.0, 1.0, 1.0], Sense::Eq, 6.0),
+        ];
+        let (lo, hi) = ([1.0, 0.0, 0.0], [3.0, f64::INFINITY, f64::INFINITY]);
+        let minimum = |c: &[f64], rows: &[(Vec<f64>, Sense, f64)]| {
+            let mut work = LP_WORK;
+            match solve_lp(c, rows, &lo, &hi, &mut work, None) {
+                Outcome::Solved(_, value, true) => value,
+                _ => f64::NAN,
+            }
+        };
+        let c = [2.0, 4.0, 1.0];
+        let mut duals = None;
+        let mut work = LP_WORK;
+        solve_lp(&c, &rows, &lo, &hi, &mut work, Some(&mut duals));
+        let duals = duals.expect("an optimum has duals");
+        let base = minimum(&c, &rows);
+        let h = 1e-3;
+        for (i, &dual) in duals.row_dual.iter().enumerate() {
+            let moved = |delta: f64| {
+                let mut rows = rows.clone();
+                rows[i].2 += delta;
+                minimum(&c, &rows)
+            };
+            assert!(
+                ((moved(h) - base) / h - dual).abs() < 1e-6,
+                "row {i}: {dual}"
+            );
+            let (up, down) = duals.rhs_range[i];
+            // Inside the range the price holds; just past a finite end it does not.
+            for delta in [up.min(5.0) * 0.99, -down.min(5.0) * 0.99] {
+                assert!(
+                    (moved(delta) - base - dual * delta).abs() < 1e-6,
+                    "row {i} at {delta}"
+                );
+            }
+            if up.is_finite() {
+                let past = moved(up + 0.5) - moved(up);
+                assert!((past - dual * 0.5).abs() > 1e-6, "row {i} past {up}");
+            }
+        }
+        for (j, &(up, down)) in duals.cost_range.iter().enumerate() {
+            let x_at = |delta: f64| {
+                let mut c = c.to_vec();
+                c[j] += delta;
+                let mut work = LP_WORK;
+                match solve_lp(&c, &rows, &lo, &hi, &mut work, None) {
+                    Outcome::Solved(x, _, true) => x,
+                    _ => Vec::new(),
+                }
+            };
+            let x0 = x_at(0.0);
+            for delta in [up.min(5.0) * 0.99, -down.min(5.0) * 0.99] {
+                let x = x_at(delta);
+                assert!(
+                    x.iter().zip(&x0).all(|(a, b)| (a - b).abs() < 1e-7),
+                    "x{j} at {delta}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn infeasible_and_unbounded() {
         let mut work = LP_WORK;
         let rows = vec![(vec![1.0], Sense::Ge, 5.0), (vec![1.0], Sense::Le, 3.0)];
         assert!(matches!(
-            solve_lp(&[1.0], &rows, &[0.0], &[f64::INFINITY], &mut work),
+            solve_lp(&[1.0], &rows, &[0.0], &[f64::INFINITY], &mut work, None),
             Outcome::Infeasible
         ));
         let mut work = LP_WORK;
         assert!(matches!(
-            solve_lp(&[-1.0], &[], &[0.0], &[f64::INFINITY], &mut work),
+            solve_lp(&[-1.0], &[], &[0.0], &[f64::INFINITY], &mut work, None),
             Outcome::Unbounded
         ));
     }

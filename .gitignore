@@ -2,7 +2,9 @@ target/
 tmp/
 .claude/
 CLAUDE.md
-tools/
+tools/*
+!tools/excelize-oracle/
+!tools/docbuilder-oracle/
 tests/corpus/
 
 # Python package: its virtualenv and what maturin builds into it.

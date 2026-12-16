@@ -58,10 +58,22 @@ Rules of the road:
 | cell is in the cache | its value |
 | cell is not cached | blank - same as the app shows before a refresh |
 | no such sheet, or no such link | `#REF!` |
-| link written by name (`[prices.xlsx]Sheet1!A1`) | `#REF!` - see below |
+| link written by file (`[prices.xlsx]Sheet1!A1`) | the link with that path; `#REF!` without one - see below |
 
 The cached parts also ride through a write untouched, so saving a book does not
 break its links.
+
+## xls
+
+A BIFF8 workbook keeps the same three things in other clothes: a `SUPBOOK`
+record names the linked file and its sheets, and the `XCT` and `CRN` records
+after it hold the cached values. The reader puts them into the same
+`Spreadsheet::external`, with the path as xlsx would write it
+(`file:///C:\work\prices.xls` for a drive, `..\work\prices.xls` relative),
+and spells the formulas `[1]Prices!A1`, so they recalculate from the cache
+like those of an xlsx file. Written as xlsx, such a book gets an
+`externalLink` part per link, built from the model: the links survive the
+conversion.
 
 ## Plugging in a live file
 
@@ -125,12 +137,23 @@ Three things to keep in mind:
 
 ## Known limits
 
-- Only the `[N]` form resolves. A link spelled by filename -
-  `[prices.xlsx]Sheet1!A1` or `'C:\work\[prices.xlsx]Sheet1'!A1` - parses but
-  yields `#REF!`. Files written by Excel always use the number; the named form
-  shows up in hand-written formulas and files from other generators.
-- **xls does not do this at all.** In BIFF8 a formula is a token tree, and the
-  reader keeps only its cached result - there is no formula text to hold a
-  `[1]`. Linked-book support there waits on a formula decompiler.
-- Refreshing the cache back into the file on save is not implemented: the parts
-  are written exactly as they arrived.
+- A link spelled by its file - `[prices.xlsx]Sheet1!A1` or
+  `'C:\work\[prices.xlsx]Sheet1'!A1` - is `#REF!` until a link with that very
+  path is in `book.external`. Excel answers such a formula by reading the file
+  itself, asks for it when it is not there and shows `#REF!` when the user
+  cancels. `missing_files(&book)` (in JS `missingFiles()`) lists the files
+  those formulas ask for, spelled as the link's `path` must be (case aside):
+  read the file, push an `ExternalBook` with that path as in the recipe above,
+  recalculate. A cell calling `INDIRECT` is computed for the list, on the
+  results stored beside the cells it reads, so a reference built from text
+  (`INDIRECT("["&B1&"]Sheet1!A1")`) is listed too; on COIN's 651 614
+  formulas the whole call takes about a second. The name is not matched against other paths - `[prices.xlsx]`
+  does not find a link to `file:///C:/work/prices.xlsx` - and the formula
+  keeps its spelling when written.
+- xlsb links are not read: a formula reading another workbook keeps its
+  cached result and nothing more, and the link is gone once written again.
+  Writing xls keeps such a formula as its value.
+- Refreshing the cache back into the file on save is not implemented: parts
+  an xlsx file brought are written exactly as they arrived. Only a book with
+  no such parts (read from xls, or built by hand) has them written from the
+  model.

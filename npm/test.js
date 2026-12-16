@@ -168,6 +168,12 @@ test("an edit recalculates only the cells that depend on it", () => {
   assert.strictEqual(book.recalculateFrom(0, "Z99"), 0);
 
   assert.throws(() => book.recalculateFrom(9, "A1"), /no such sheet/);
+
+  // Without the kept graph an edit answers the same.
+  book.setKeepGraph(false);
+  book.set(0, "A2", 5);
+  assert.strictEqual(book.recalculateFrom(0, "A2"), 2);
+  assert.strictEqual(book.get(0, "A4"), 150);
 });
 
 test("on a large workbook an edit is cheaper than a full recalculation", () => {
@@ -989,6 +995,27 @@ test("circular references: listed, and iterated when asked", () => {
   const workbook = new Workbook();
   assert.strictEqual(workbook.setIteration({}), workbook);
   assert.deepStrictEqual(workbook.circularReferences(), []);
+});
+
+test("precedents and dependents, as Trace Precedents draws them", () => {
+  const { Workbook } = require("excelerate");
+  const book = new Book();
+  book.setRange(0, "A1", [[1, 2, "=A1+B1", "=SUM(A1:C1)"]]);
+  assert.deepStrictEqual(book.precedents(0, "D1"), [{ sheet: 0, range: "A1:C1" }]);
+  assert.deepStrictEqual(book.precedentsAt(0, 1, 3), [
+    { sheet: 0, range: "A1" },
+    { sheet: 0, range: "B1" },
+  ]);
+  assert.deepStrictEqual(book.dependents(0, "A1"), [
+    { sheet: 0, address: "C1" },
+    { sheet: 0, address: "D1" },
+  ]);
+  assert.deepStrictEqual(book.dependentsAt(0, 1, 3), [{ sheet: 0, address: "D1" }]);
+  assert.deepStrictEqual(book.precedents(0, "A1"), []);
+  assert.throws(() => book.precedents(3, "A1"));
+
+  const sheet = new Workbook().addSheet("S").set("A1", 1).set("B1", "=A1*2");
+  assert.deepStrictEqual(sheet.dependents("A1"), [{ sheet: 0, address: "B1" }]);
 });
 
 test("data validation rules, checked", () => {

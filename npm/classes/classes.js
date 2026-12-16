@@ -31,6 +31,7 @@ function build(Book) {
     "getRangeAt", "getRangeStyles", "getRangeStylesAt", "getRichText",
     "getRichTextAt", "getRowAt", "goalSeek", "hyperlinks", "imageData", "images",
     "invalidCells", "mergedRanges", "mergedRangesAt", "pivotTables",
+    "precedents", "precedentsAt", "dependents", "dependentsAt",
     "recalculateCell", "recalculateCellAt", "recalculateFrom", "recalculateFromAt",
     "recalculateFromMany", "removeComment", "removeDuplicates", "removeHyperlink",
     "removeTable", "rowHeight", "rowHidden", "rowLevel", "shapes",
@@ -40,12 +41,12 @@ function build(Book) {
   ];
   const BOOK_ACTIONS = [
     "moveSheet", "protectWorkbook", "registerFunction", "setDefinedName",
-    "setDocumentProperties", "setIteration", "setTableFilter", "sortTable",
+    "setDocumentProperties", "setIteration", "setKeepGraph", "setTableFilter", "sortTable",
     "unprotectWorkbook",
   ];
   const BOOK_QUERIES = [
     "activeSheet", "circularReferences", "definedNames", "documentProperties",
-    "externalBooks", "iteration", "registeredFunctions", "removeDefinedName", "sheetIndex", "sheetNames",
+    "externalBooks", "iteration", "missingFiles", "registeredFunctions", "removeDefinedName", "sheetIndex", "sheetNames",
     "toEncryptedXlsx", "toOds", "toXls", "unregisterFunction", "workbookProtection",
   ];
 

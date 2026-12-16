@@ -40,11 +40,14 @@ use crate::error::{Error, Result};
 use crate::model::DefinedName;
 use crate::model::chart::{Anchor, Marker};
 use crate::model::control::{CheckState, ControlKind, FormControl, ScrollValues};
+use crate::model::image::Image;
 use crate::model::{
-    CellValue, ColumnRun, Pane, PanePosition, PaneState, Selection, Spreadsheet, Worksheet,
+    CellValue, ColumnRun, ExternalBook, ExternalSheet, Pane, PanePosition, PaneState, Selection,
+    Spreadsheet, Worksheet,
 };
 use crate::shared::codepage;
 use crate::shared::date::Epoch;
+use crate::shared::escher;
 use crate::shared::palette;
 use crate::style::{
     Alignment, Border, BorderStyle, Borders, Color, DiagonalDirection, DiffFont, Fill, Font,
@@ -52,7 +55,7 @@ use crate::style::{
     StyleTable, Underline, VerticalAlign,
 };
 use crate::{CellRef, Col, Range, Row};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Record numbers, in the order the reader meets them.
 mod record {
@@ -93,6 +96,8 @@ mod record {
     pub const SUPBOOK: u16 = 0x01AE;
     pub const EXTERNNAME: u16 = 0x0023;
     pub const EXTERNSHEET: u16 = 0x0017;
+    pub const XCT: u16 = 0x0059;
+    pub const CRN: u16 = 0x005A;
     /// Display switches of the sheet window, among them whether it is frozen.
     pub const WINDOW2: u16 = 0x023E;
     /// Where the window is split and which pane is active.
@@ -113,6 +118,8 @@ mod record {
     pub const ITERATION: u16 = 0x0011;
     /// A piece of the sheet's drawing: shape properties and anchors.
     pub const MSODRAWING: u16 = 0x00EC;
+    /// The workbook's drawing settings and its store of pictures.
+    pub const MSODRAWINGGROUP: u16 = 0x00EB;
     /// What a drawn object is: a control, a note, a picture.
     pub const OBJ: u16 = 0x005D;
     /// The text of a drawn object; the characters follow in `CONTINUE`.
@@ -234,6 +241,11 @@ struct Record<'a> {
 struct Drawing {
     /// The anchor of the shape the next `OBJ` describes, in BIFF units.
     anchor: Option<[u16; 8]>,
+    /// The picture that shape shows, if it names one: its 1-based place in
+    /// the workbook's store, its name and its alternative text.
+    picture: Option<(u32, String, String)>,
+    /// Pictures with their anchors still in BIFF units.
+    images: Vec<([u16; 8], Image)>,
     /// Controls with their anchors still in BIFF units: they become EMU once
     /// the column widths and row heights are all known.
     controls: Vec<([u16; 8], FormControl)>,
@@ -242,15 +254,27 @@ struct Drawing {
 }
 
 impl Drawing {
-    /// The controls, anchored in EMU against the sheet's columns and rows.
-    fn finish(self, sheet: &Worksheet) -> Vec<FormControl> {
-        self.controls
+    /// The controls and pictures, anchored in EMU against the sheet's
+    /// columns and rows.
+    fn finish(self, sheet: &mut Worksheet) {
+        let controls = self
+            .controls
             .into_iter()
             .map(|(place, mut control)| {
                 control.anchor = biff_anchor(sheet, place);
                 control
             })
-            .collect()
+            .collect();
+        let images = self
+            .images
+            .into_iter()
+            .map(|(place, mut image)| {
+                image.anchor = biff_anchor(sheet, place);
+                image
+            })
+            .collect();
+        sheet.controls = controls;
+        sheet.images = images;
     }
 }
 
@@ -271,25 +295,59 @@ fn zoom(data: &[u8]) -> Option<u32> {
         .filter(|z| (10..=400).contains(z))
 }
 
-/// The last `OfficeArtClientAnchor` in a piece of drawing: left column,
-/// its offset, top row, its offset, then the bottom-right corner the same way.
-fn client_anchor(data: &[u8]) -> Option<[u16; 8]> {
-    let mut found = None;
-    let mut at = 0;
-    while at + 8 <= data.len() {
-        let container = u16_at(data, at) & 0x0F == 0x0F;
-        let kind = u16_at(data, at + 2);
-        let length = usize::try_from(u32_at(data, at + 4)).ok()?;
-        if kind == 0xF010 && data.len() >= at + 26 {
-            // Two bytes of flags, then the eight numbers.
-            found = Some(core::array::from_fn(|i| u16_at(data, at + 10 + 2 * i)));
+/// What a piece of drawing says about the shape the next `OBJ` describes:
+/// its last `OfficeArtClientAnchor` (left column, its offset, top row, its
+/// offset, then the bottom-right corner the same way) and the picture its
+/// properties name.
+fn shape_of(data: &[u8], drawing: &mut Drawing) {
+    escher::walk(data, |kind, instance, body| match kind {
+        // Two bytes of flags, then the eight numbers.
+        0xF010 if body.len() >= 18 => {
+            drawing.anchor = Some(core::array::from_fn(|i| u16_at(body, 2 + 2 * i)));
         }
-        // Step into a container, over an atom.
-        at = at
-            .checked_add(8)?
-            .checked_add(if container { 0 } else { length })?;
+        0xF00B => {
+            let mut picture = (0, String::new(), String::new());
+            for (id, value, complex) in escher::properties(instance, body) {
+                match (id, complex) {
+                    (0x0104, None) => picture.0 = value,
+                    (0x0380, Some(text)) => picture.1 = escher::wide_text(text),
+                    (0x0381, Some(text)) => picture.2 = escher::wide_text(text),
+                    _ => {}
+                }
+            }
+            drawing.picture = (picture.0 > 0).then_some(picture);
+        }
+        _ => {}
+    });
+}
+
+/// The pictures of the workbook's store, in the order shapes number them
+/// from 1, `None` for one kept outside the record or in a metafile; and
+/// where the records after the store start. The store goes on in `CONTINUE`
+/// records, and Excel also starts a second `MSODRAWINGGROUP` for the rest.
+fn picture_store(stream: &[u8], first: &[u8], mut at: usize) -> (Vec<Option<Vec<u8>>>, usize) {
+    let mut data = first.to_vec();
+    while let Some(next) = record_at(stream, at)
+        && matches!(next.id, record::CONTINUE | record::MSODRAWINGGROUP)
+    {
+        data.extend_from_slice(next.data);
+        at = next.next;
     }
-    found
+    let mut store = Vec::new();
+    escher::walk(&data, |kind, _, body| {
+        if kind != 0xF007 {
+            return;
+        }
+        // The `FBSE` fields take 36 bytes; the blip record follows.
+        let blip = body.get(36..).and_then(|blip| {
+            let word = u16_at(blip, 0);
+            let length = usize::try_from(u32_at(blip, 4)).ok()?;
+            let payload = blip.get(8..8usize.checked_add(length)?)?;
+            escher::blip_file(u16_at(blip, 2), word >> 4, payload)
+        });
+        store.push(blip);
+    });
+    (store, at)
 }
 
 /// A BIFF anchor in EMU. Column offsets count 1024ths of the column, row
@@ -399,6 +457,9 @@ struct Reader<'a> {
     style_ids: HashMap<u16, StyleId>,
     /// Name and stream position of each sheet, from `BOUNDSHEET`.
     sheets: Vec<(String, usize)>,
+    /// The sheet of the last linked book whose cached cells the `CRN`
+    /// records are giving, as the last `XCT` named it.
+    cached_sheet: Option<usize>,
     /// What formulas refer to: sheets, other books, names.
     context: Context,
     /// `NAME` records, kept whole until every name is known, since one name's
@@ -410,6 +471,8 @@ struct Reader<'a> {
     shared: HashMap<(u16, u16), Group>,
     /// The area of the last `ARRAY` record, until the sheet takes it.
     array: Option<Range>,
+    /// The workbook's pictures, from `MSODRAWINGGROUP`.
+    pictures: Vec<Option<Vec<u8>>>,
 }
 
 /// A shared or array formula: its tokens, their extra data, and whether the
@@ -424,6 +487,7 @@ impl<'a> Reader<'a> {
             codepage: codepage::WINDOWS_1252,
             forced_codepage: None,
             book: Spreadsheet::empty(),
+            cached_sheet: None,
             calc: Vec::new(),
             styles: StyleTable::default(),
             strings: Vec::new(),
@@ -437,6 +501,7 @@ impl<'a> Reader<'a> {
             name_records: Vec::new(),
             shared: HashMap::new(),
             array: None,
+            pictures: Vec::new(),
         }
     }
 
@@ -524,6 +589,9 @@ impl<'a> Reader<'a> {
                         self.book.epoch = Epoch::Mac1904;
                     }
                 }
+                record::MSODRAWINGGROUP => {
+                    (self.pictures, at) = picture_store(self.stream, record.data, at);
+                }
                 record::BOUNDSHEET => {
                     let position = u32_at(record.data, 0) as usize;
                     let name = short_string(record.data, 6, self.biff, self.codepage);
@@ -553,7 +621,9 @@ impl<'a> Reader<'a> {
                     }
                 }
                 record::NAME => self.name_records.push(record.data.to_vec()),
-                record::SUPBOOK => self.context.books.push(supbook(record.data)),
+                record::SUPBOOK | record::XCT | record::CRN => {
+                    self.link_record(record.id, record.data);
+                }
                 record::EXTERNNAME => {
                     if let Some(book) = self.context.books.last_mut() {
                         book.names
@@ -570,6 +640,35 @@ impl<'a> Reader<'a> {
             }
         }
         Ok(())
+    }
+
+    /// A record of the workbooks this one links to: a `SUPBOOK` naming one,
+    /// then, for another file, the values Excel last saw in it - an `XCT`
+    /// names the sheet and the `CRN` records after it hold its cells.
+    fn link_record(&mut self, id: u16, data: &[u8]) {
+        match id {
+            record::SUPBOOK => {
+                let (book, link) = supbook(data, self.book.external.len() + 1);
+                self.book.external.extend(link);
+                self.context.books.push(book);
+                self.cached_sheet = None;
+            }
+            record::XCT => {
+                let is_link = matches!(
+                    self.context.books.last().map(|b| &b.kind),
+                    Some(BookKind::External { .. })
+                );
+                self.cached_sheet = is_link.then(|| usize::from(u16_at(data, 2)));
+            }
+            _ => {
+                if let (Some(sheet), Some(link)) =
+                    (self.cached_sheet, self.book.external.last_mut())
+                    && let Some(sheet) = link.sheets.get_mut(sheet)
+                {
+                    cached_row(data, &mut sheet.cells);
+                }
+            }
+        }
     }
 
     /// One `EXTERNSHEET` record.
@@ -770,7 +869,7 @@ impl<'a> Reader<'a> {
                 _ => self.cell_record(&mut sheet, &record, &mut at),
             }
         }
-        sheet.controls = drawing.finish(&sheet);
+        drawing.finish(&mut sheet);
         Ok(sheet)
     }
 
@@ -797,18 +896,27 @@ impl<'a> Reader<'a> {
     /// One record of the sheet's drawing: an anchor, an object, its text.
     fn drawing_record(&self, drawing: &mut Drawing, record: &Record<'_>, at: &mut usize) {
         match record.id {
-            record::MSODRAWING => {
-                if let Some(found) = client_anchor(record.data) {
-                    drawing.anchor = Some(found);
-                }
-            }
+            record::MSODRAWING => shape_of(record.data, drawing),
             record::OBJ => {
                 drawing.caption = false;
-                if let Some(found) = drawing.anchor.take()
-                    && let Some(control) = self.control(record.data)
-                {
+                let picture = drawing.picture.take();
+                let Some(found) = drawing.anchor.take() else {
+                    return;
+                };
+                if let Some(control) = self.control(record.data) {
                     drawing.controls.push((found, control));
                     drawing.caption = true;
+                } else if u16_at(record.data, 0) == 0x15
+                    && u16_at(record.data, 4) == 0x08
+                    && let Some((pib, name, description)) = picture
+                    && let Some(Some(data)) = (pib as usize)
+                        .checked_sub(1)
+                        .and_then(|i| self.pictures.get(i))
+                    && let Some(mut image) = Image::new(data.clone(), Anchor::default())
+                {
+                    image.name = name;
+                    image.description = description;
+                    drawing.images.push((found, image));
                 }
             }
             // The `TXO` after a control's `OBJ` is its caption; the
@@ -848,7 +956,10 @@ impl<'a> Reader<'a> {
     /// (notes, pictures, charts).
     fn control(&self, data: &[u8]) -> Option<FormControl> {
         // `ftCmo` always comes first: its id, its length, then the kind.
-        if u16_at(data, 0) != 0x15 {
+        // fUIObj marks what Excel draws for itself: the arrows of an auto
+        // filter, of a validation list, of a pivot field, which are combo
+        // boxes in the file and no one's controls.
+        if u16_at(data, 0) != 0x15 || u16_at(data, 8) & 0x0100 != 0 {
             return None;
         }
         let kind = ControlKind::from_biff(u16_at(data, 4))?;
@@ -859,9 +970,10 @@ impl<'a> Reader<'a> {
             let body = data.get(at + 4..).unwrap_or(&[]);
             match ft {
                 0x00 => break,
-                // ftMacro, ftCblsFmla, ftSbsFmla: the record length serves as
-                // the formula's, which follows at once.
-                0x04 | 0x0D | 0x0E => {
+                // ftMacro, the link of a scroll bar or list (0x0E) and of a
+                // check box or option button (0x14): the record length
+                // serves as the formula's, which follows at once.
+                0x04 | 0x0E | 0x14 => {
                     let formula = self.object_formula(body);
                     match ft {
                         0x04 => control.macro_name = formula,
@@ -1641,40 +1753,123 @@ fn name_text(data: &[u8], biff: Biff, page: u16) -> String {
 }
 
 /// A `SUPBOOK` record: this workbook, an add-in, or another file with the
-/// names of its sheets.
-fn supbook(data: &[u8]) -> Book {
+/// names of its sheets. Another file is also a link of the workbook, the
+/// `ordinal`-th, whose cache the `CRN` records after it fill.
+fn supbook(data: &[u8], ordinal: usize) -> (Book, Option<ExternalBook>) {
     let sheets = usize::from(u16_at(data, 0));
-    let kind = match u16_at(data, 2) {
-        0x0401 => BookKind::Internal,
-        0x3A01 => BookKind::AddIn,
+    let (kind, link) = match u16_at(data, 2) {
+        0x0401 => (BookKind::Internal, None),
+        0x3A01 => (BookKind::AddIn, None),
         _ => {
             let (path, mut at) = unicode_string(data, 2, Biff::V8, codepage::UTF16);
             let mut names = Vec::with_capacity(sheets.min(1024));
             for _ in 0..sheets {
+                if at >= data.len() {
+                    break;
+                }
                 let (name, next) = unicode_string(data, at, Biff::V8, codepage::UTF16);
                 names.push(name);
                 at = next;
             }
-            BookKind::External {
-                path: decode_path(&path),
+            let link = ExternalBook {
+                path: Some(decode_path(&path)),
+                sheets: names
+                    .iter()
+                    .map(|name| ExternalSheet {
+                        name: name.clone(),
+                        cells: BTreeMap::new(),
+                    })
+                    .collect(),
+            };
+            let kind = BookKind::External {
+                ordinal,
                 sheets: names,
-            }
+            };
+            (kind, Some(link))
         }
     };
-    Book {
+    let book = Book {
         kind,
         names: Vec::new(),
+    };
+    (book, link)
+}
+
+/// One `CRN` record: a run of cached cells on one row of a linked sheet,
+/// each value tagged as in a constant array.
+fn cached_row(data: &[u8], cells: &mut BTreeMap<(Row, Col), CellValue>) {
+    let (last, first) = (data.first().copied(), data.get(1).copied());
+    let (Some(last), Some(first)) = (last, first) else {
+        return;
+    };
+    let Ok(row) = row(u16_at(data, 2)) else {
+        return;
+    };
+    let mut at = 4;
+    for index in first..=last {
+        let (Some(&tag), Ok(col)) = (data.get(at), column(u16::from(index))) else {
+            return;
+        };
+        let value = match tag {
+            0x01 => CellValue::Number(f64_at(data, at + 1)),
+            0x02 => {
+                let (text, next) = unicode_string(data, at + 1, Biff::V8, codepage::UTF16);
+                at = next;
+                cells.insert((row, col), CellValue::text(text));
+                continue;
+            }
+            0x04 => CellValue::Bool(data.get(at + 1).is_some_and(|b| *b != 0)),
+            0x10 => CellValue::Error(xls_formula::error(data.get(at + 1).copied().unwrap_or(0))),
+            _ => CellValue::Empty,
+        };
+        at += 9;
+        if value != CellValue::Empty {
+            cells.insert((row, col), value);
+        }
     }
 }
 
-/// The file name inside an encoded external path. The path starts with a
-/// control character saying how it is rooted and separates folders with
-/// more control characters; a formula shows only the file.
+/// The path of a linked file, from the way BIFF encodes it. A leading `\x01`
+/// says the path is encoded; after it, control characters say where it is
+/// rooted (`\x01` and a drive letter, or `@` for a share; `\x02` the root of
+/// this file's drive; `\x04` up a folder) and `\x03` separates the folders.
+/// What xlsx writes for the same link: `file:///` before a drive or a share,
+/// any other path as it stands.
 fn decode_path(path: &str) -> String {
-    path.rsplit(|c: char| c.is_control() || c == '\\' || c == '/')
-        .next()
-        .unwrap_or(path)
-        .to_owned()
+    let Some(encoded) = path.strip_prefix('\u{1}') else {
+        return path.to_owned();
+    };
+    let mut chars = encoded.chars();
+    let mut out = String::new();
+    let mut absolute = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1}' => match chars.next() {
+                Some('@') => out.push_str("\\\\"),
+                Some(drive) => {
+                    out.push(drive);
+                    out.push_str(":\\");
+                    absolute = true;
+                }
+                None => {}
+            },
+            '\u{2}' | '\u{3}' => out.push('\\'),
+            '\u{4}' => out.push_str("..\\"),
+            // A URL, after a character that counts it.
+            '\u{5}' => {
+                chars.next();
+            }
+            // Excel's own folders (startup, alternate startup, library):
+            // nothing outside Excel can say where they are.
+            '\u{6}'..='\u{8}' => {}
+            c => out.push(c),
+        }
+    }
+    if absolute || out.starts_with("\\\\") {
+        format!("file:///{out}")
+    } else {
+        out
+    }
 }
 
 /// An `RK` number: a float squeezed into four bytes, either as the top half of
@@ -1881,6 +2076,55 @@ fn take_byte(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The encoded path of a linked book: a drive, the root of this file's
+    /// drive, a folder up, a share, and a name that is not encoded at all.
+    #[test]
+    fn a_linked_book_s_path_is_decoded() {
+        assert_eq!(
+            decode_path("\u{1}\u{1}Cwork\u{3}prices.xls"),
+            "file:///C:\\work\\prices.xls"
+        );
+        assert_eq!(decode_path("\u{1}\u{2}TCM\u{3}a.xls"), "\\TCM\\a.xls");
+        assert_eq!(decode_path("\u{1}\u{4}b\u{3}a.xls"), "..\\b\\a.xls");
+        assert_eq!(
+            decode_path("\u{1}\u{1}@srv\u{3}share\u{3}a.xls"),
+            "file:///\\\\srv\\share\\a.xls"
+        );
+        assert_eq!(decode_path("a.xls"), "a.xls");
+    }
+
+    /// A `CRN` record holds a row of cached cells, each tagged by its type;
+    /// an empty one takes its slot and leaves no cell.
+    #[test]
+    fn a_crn_record_caches_a_row_of_values() {
+        let mut data = vec![4, 0, 2, 0]; // columns A..E, row 3
+        data.push(0x01);
+        data.extend(2.5f64.to_le_bytes());
+        data.push(0x02);
+        data.extend([2, 0, 0]);
+        data.extend(b"hi");
+        data.push(0x04);
+        data.extend([1, 0, 0, 0, 0, 0, 0, 0]);
+        data.push(0x10);
+        data.extend([0x17, 0, 0, 0, 0, 0, 0, 0]);
+        data.push(0x00);
+        data.extend([0; 8]);
+        let mut cells = BTreeMap::new();
+        cached_row(&data, &mut cells);
+        let at = |a: &str| {
+            let a = crate::CellRef::parse(a).unwrap();
+            (a.row, a.col)
+        };
+        assert_eq!(cells.len(), 4);
+        assert_eq!(cells[&at("A3")], CellValue::Number(2.5));
+        assert_eq!(cells[&at("B3")], CellValue::text("hi"));
+        assert_eq!(cells[&at("C3")], CellValue::Bool(true));
+        assert_eq!(
+            cells[&at("D3")],
+            CellValue::Error(crate::error::CellError::Ref)
+        );
+    }
 
     /// Found by fuzzing: a run of numbers starting at the last column
     /// overflowed the column counter.
@@ -2213,6 +2457,27 @@ mod tests {
             ("Arial", 1000, true)
         );
         assert_eq!(combo.font, None, "a combo box has no caption");
+    }
+
+    /// The arrow of an auto filter is a combo box marked as Excel's own
+    /// (fUIObj, as in the 1C exports of the corpus), not a control.
+    #[test]
+    fn an_auto_filter_arrow_is_not_a_form_control() {
+        let mut sheet = Vec::new();
+        push(&mut sheet, record::BOF, &[0x00, 0x06, 0x10, 0x00]);
+        push(
+            &mut sheet,
+            record::MSODRAWING,
+            &drawing([0, 0, 0, 0, 1, 0, 1, 0]),
+        );
+        push(
+            &mut sheet,
+            record::OBJ,
+            &hex("150012001400010001210000000000000000000000000000000000"),
+        );
+        push(&mut sheet, record::EOF, &[]);
+        let book = Reader::new(&one_sheet(&sheet)).read().unwrap();
+        assert_eq!(book.sheets()[0].controls, []);
     }
 
     #[test]

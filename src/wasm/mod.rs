@@ -46,6 +46,9 @@ pub struct Book {
     /// and kept across the edits that follow. `set` keeps it in step.
     #[cfg(feature = "formulas")]
     deps: Option<Dependencies>,
+    /// Whether `deps` keeps its graph between edits; `setKeepGraph`.
+    #[cfg(feature = "formulas")]
+    keep_graph: bool,
     /// Functions registered from JS, called when a formula names one that no
     /// built-in claims.
     #[cfg(feature = "formulas")]
@@ -233,6 +236,8 @@ impl Book {
             workbook: book,
             #[cfg(feature = "formulas")]
             deps: None,
+            #[cfg(feature = "formulas")]
+            keep_graph: true,
             #[cfg(feature = "formulas")]
             custom: CustomFunctions::new(),
         }

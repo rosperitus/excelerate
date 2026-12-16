@@ -1,50 +1,50 @@
-# Спецификация новых функций Excel 2026
+# Specification of new Excel 2026 functions
 
 Sep 30, 2026 · @George
 
-## Обзор
+## Overview
 
-Документ описывает списки, массивы в ячейках и вложенные массивы в Excel с четырьмя новыми функциями (`FLATTEN`, `HAS`, `HASANY`, `HASALL`) по анонсу Microsoft от 24 сентября 2026, а также шесть функций, которые я предлагаю дополнительно: заполнение пустых ячеек, скользящие окна, соединение таблиц, нечёткий поиск, разбор JSON и разбиение на интервалы.
+This document covers lists, arrays in cells and nested arrays in Excel, with the four new functions (`FLATTEN`, `HAS`, `HASANY`, `HASALL`) from Microsoft's announcement of September 24, 2026, plus six functions I propose on top: filling blank cells, rolling windows, joining tables, fuzzy lookup, parsing JSON and binning.
 
-Часть про списки, массивы и четыре функции основана на [анонсе Microsoft](https://techcommunity.microsoft.com/blog/Microsoft365InsiderBlog/put-multiple-values-in-one-cell-with-lists-and-arrays-in-excel/4559395); это предварительная версия в Beta Channel, поведение может измениться до общего выпуска. Функции `FILLDOWN`, `PARSEJSON`, `ROLLING`, `BINS`, `TABLEJOIN` и `FUZZYLOOKUP` — мои предложения, в анонсе их нет: их названия, синтаксис и сроки условны. Функции проектируются в стиле динамических массивов (`LET`, `LAMBDA`, `TEXTSPLIT`, `GROUPBY`).
+The part on lists, arrays and the four functions is based on [Microsoft's announcement](https://techcommunity.microsoft.com/blog/Microsoft365InsiderBlog/put-multiple-values-in-one-cell-with-lists-and-arrays-in-excel/4559395); it is a preview in the Beta Channel, and the behaviour may change before general availability. `FILLDOWN`, `PARSEJSON`, `ROLLING`, `BINS`, `TABLEJOIN` and `FUZZYLOOKUP` are my proposals and are not in the announcement: their names, syntax and timing are provisional. The functions are designed in the style of dynamic arrays (`LET`, `LAMBDA`, `TEXTSPLIT`, `GROUPBY`).
 
-**Аудитория:** аналитики, финансисты, авторы шаблонов, разработчики надстроек.
+**Audience:** analysts, finance staff, template authors, add-in developers.
 
-**Цели:**
+**Goals:**
 
-- заменить многошаговые формулы и Power Query для типовых задач одной функцией;
-- сохранить единый синтаксис: диапазоны и массивы на входе, разлив на выходе;
-- не потерять обратную совместимость: в старых версиях функции показываются как `_xlfn.ИМЯ` с ошибкой `#ИМЯ?`.
+- replace multi-step formulas and Power Query with one function for common tasks;
+- keep one syntax: ranges and arrays in, a spill out;
+- keep backward compatibility: older versions show the functions as `_xlfn.NAME` with a `#NAME?` error.
 
-## Сводка функций
+## Summary of functions
 
-Десять функций в четырёх категориях: подготовка данных, анализ, поиск и проверка вхождения.
+Ten functions in four categories: data preparation, analysis, lookup, and membership tests.
 
-| Функция | Категория | Назначение | Что заменяет |
+| Function | Category | Purpose | Replaces |
 | --- | --- | --- | --- |
-| `FILLDOWN` | Подготовка данных | Заполняет пустые ячейки предыдущим непустым значением | Выделение пустых + `=ячейка выше` + вставка значений |
-| `PARSEJSON` | Подготовка данных | Разбирает строку JSON в массив или значение по пути | Power Query и цепочки `MID`/`FIND` |
-| `ROLLING` | Анализ | Применяет функцию к скользящему окну заданной ширины | `OFFSET` + `AVERAGE` в цикле из копированных формул |
-| `BINS` | Анализ | Считает число значений в интервалах (гистограмма) | `FREQUENCY` с ручными границами |
-| `TABLEJOIN` | Поиск и соединение | Соединяет две таблицы по ключу (inner, left, right, full) | Пары `XLOOKUP` по каждому столбцу |
-| `FUZZYLOOKUP` | Поиск и соединение | Находит ближайшее по написанию значение в списке | Ручная чистка опечаток, надстройка Fuzzy Lookup |
-| FLATTEN | Подготовка данных | Раскрывает вложенные массивы в один столбец | TOCOL в цикле и ручной разбор результатов MAP |
-| HAS | Проверка вхождения | TRUE, если значение есть в списке | ISNUMBER(MATCH(...)) и COUNTIF(...)>0 |
-| HASANY | Проверка вхождения | TRUE, если есть хотя бы одно из значений | OR(COUNTIF(...)) |
-| HASALL | Проверка вхождения | TRUE, если есть все значения | AND(COUNTIF(...)) |
+| `FILLDOWN` | Data preparation | Fills blank cells with the previous non-blank value | Select blanks + `=cell above` + paste values |
+| `PARSEJSON` | Data preparation | Parses a JSON string into an array, or a value at a path | Power Query and chains of `MID`/`FIND` |
+| `ROLLING` | Analysis | Applies a function to a rolling window of a given width | `OFFSET` + `AVERAGE` copied down row by row |
+| `BINS` | Analysis | Counts the values in intervals (a histogram) | `FREQUENCY` with hand-made edges |
+| `TABLEJOIN` | Lookup and join | Joins two tables on a key (inner, left, right, full) | A pair of `XLOOKUP`s per column |
+| `FUZZYLOOKUP` | Lookup and join | Finds the closest spelling in a list | Cleaning typos by hand, the Fuzzy Lookup add-in |
+| `FLATTEN` | Data preparation | Unfolds nested arrays into one column | `TOCOL` in a loop and taking apart `MAP` results by hand |
+| `HAS` | Membership test | TRUE if the value is in the list | `ISNUMBER(MATCH(...))` and `COUNTIF(...)>0` |
+| `HASANY` | Membership test | TRUE if at least one of the values is there | `OR(COUNTIF(...))` |
+| `HASALL` | Membership test | TRUE if all the values are there | `AND(COUNTIF(...))` |
 
-## Детальные спецификации
+## Detailed specifications
 
-Каждая функция принимает диапазоны или массивы и возвращает разливающийся массив. Опциональные аргументы в квадратных скобках.
+Every function takes ranges or arrays and returns a spilling array. Optional arguments are in square brackets.
 
-### Списки и массивы в ячейках
+### Lists and arrays in cells
 
-По анонсу Microsoft, в ячейке теперь может быть не одно значение, а список или массив.
+According to Microsoft's announcement, a cell can now hold a list or an array rather than one value.
 
-- **Список.** Создаётся через Вставка > Список или Ctrl+J; элементы через запятую или точку с запятой (по региональным настройкам). Элементы меняются по двойному клику или F2. Фильтр работает по отдельным элементам. Ссылка `=B2` на ячейку со списком разливает все его значения по ячейкам.
-- **Массив в ячейке.** Результат любой разливающейся формулы можно оставить в одной ячейке, обёрнув тело формулы в фигурные скобки `{ }`: массив оборачивается в массив 1×1 и не разливается. Скобки могут быть в несколько слоёв.
-- **Вложенные массивы.** Например, `={{1,2,3};{4,5,6}}`. Раньше формула, возвращавшая массив массивов, давала усечённый результат или `#CALC!`; теперь возвращается полный вложенный результат. У `TEXTSPLIT` без вложенных массивов возвращается только первый элемент каждой строки, с ними — по одному массиву на строку.
-- **Совместимость.** Для большинства расчётов с вложенными массивами нужна Compatibility Version 3 (Формулы > Параметры вычислений). Часть существующих формул в ней даёт другой результат; версии 1 и 2 можно оставить.
+- **List.** Created with Insert > List or Ctrl+J; items are separated by commas or semicolons (by regional settings). Items are edited with a double click or F2. A filter works on individual items. A reference `=B2` to a cell with a list spills all its values into cells.
+- **Array in a cell.** The result of any spilling formula can be kept in one cell by wrapping the body of the formula in braces `{ }`: the array is wrapped in a 1×1 array and does not spill. Braces can be nested several layers deep.
+- **Nested arrays.** For example `={{1,2,3};{4,5,6}}`. A formula returning an array of arrays used to give a truncated result or `#CALC!`; now the full nested result is returned. Without nested arrays `TEXTSPLIT` returns only the first item of each row; with them, one array per row.
+- **Compatibility.** Most calculations with nested arrays need Compatibility Version 3 (Formulas > Calculation Options). Some existing formulas give a different result in it; versions 1 and 2 can be kept.
 
 ### FLATTEN
 
@@ -52,11 +52,11 @@ Sep 30, 2026 · @George
 FLATTEN(array, [pad_value], [levels])
 ```
 
-- `array` — массив, в том числе вложенный.
-- `pad_value` — чем дополнить строки с меньшим числом элементов. В анонсе взята пустая строка `""`, чтобы оставшиеся столбцы были пустыми.
-- `levels` — сколько уровней вложенности убрать (один или несколько).
-- Возвращает упрощённый массив, который разливается по ячейкам.
-- Пример из анонса: `FLATTEN` над вложенным результатом `TEXTSPLIT` с `pad_value` = `""`.
+- `array`: an array, nested ones included.
+- `pad_value`: what to pad rows with fewer items with. The announcement uses an empty string `""`, so that the remaining columns are blank.
+- `levels`: how many levels of nesting to remove (one or more).
+- Returns a simplified array that spills into cells.
+- Example from the announcement: `FLATTEN` over the nested result of `TEXTSPLIT` with `pad_value` = `""`.
 
 ### HAS
 
@@ -64,7 +64,7 @@ FLATTEN(array, [pad_value], [levels])
 HAS(array, value)
 ```
 
-Возвращает `TRUE`, если `value` встречается в `array` где угодно, и `FALSE` в противном случае.
+Returns `TRUE` if `value` occurs anywhere in `array`, and `FALSE` otherwise.
 
 ### HASANY
 
@@ -72,7 +72,7 @@ HAS(array, value)
 HASANY(array, values)
 ```
 
-Возвращает `TRUE`, если в `array` встречается хотя бы одно значение из `values`, и `FALSE` в противном случае.
+Returns `TRUE` if at least one value from `values` occurs in `array`, and `FALSE` otherwise.
 
 ### HASALL
 
@@ -80,13 +80,13 @@ HASANY(array, values)
 HASALL(array, values)
 ```
 
-Возвращает `TRUE`, если в `array` встречаются все значения из `values`, и `FALSE` в противном случае.
+Returns `TRUE` if every value from `values` occurs in `array`, and `FALSE` otherwise.
 
-В анонсе не указаны: значения по умолчанию у `pad_value` и `levels`, учёт регистра и подстановочные знаки в `HAS*`, поведение при пустом `values`, коды ошибок.
+The announcement does not state: the defaults of `pad_value` and `levels`, case sensitivity and wildcards in `HAS*`, the behaviour with an empty `values`, error codes.
 
-### Предложения автора
+### The author's proposals
 
-Функции ниже (`FILLDOWN` … `FUZZYLOOKUP`) не из анонса Microsoft, это проект автора документа.
+The functions below (`FILLDOWN` … `FUZZYLOOKUP`) are not from Microsoft's announcement; they are the document author's design.
 
 ### FILLDOWN
 
@@ -94,12 +94,12 @@ HASALL(array, values)
 FILLDOWN(array, [direction], [skip_values])
 ```
 
-- `array` — диапазон или массив с пустыми ячейками.
-- `direction` — `1` (вниз, по умолчанию), `2` (вверх), `3` (вправо), `4` (влево).
-- `skip_values` — массив значений, которые считаются пустыми (например, `""` и `"n/a"`).
-- Возвращает массив той же размерности. Пустые ячейки до первого значения остаются пустыми.
-- Ошибки: `#ЗНАЧ!`, если `direction` вне 1–4.
-- Пример: `=FILLDOWN(A2:A10)` для столбца «Регион» с объединёнными группами строк.
+- `array`: a range or array with blank cells.
+- `direction`: `1` (down, the default), `2` (up), `3` (right), `4` (left).
+- `skip_values`: an array of values that count as blank (for example `""` and `"n/a"`).
+- Returns an array of the same size. Blank cells before the first value stay blank.
+- Errors: `#VALUE!` if `direction` is outside 1–4.
+- Example: `=FILLDOWN(A2:A10)` for a "Region" column with merged groups of rows.
 
 ### PARSEJSON
 
@@ -107,12 +107,12 @@ FILLDOWN(array, [direction], [skip_values])
 PARSEJSON(text, [path], [flatten])
 ```
 
-- `text` — строка JSON.
-- `path` — путь вида `$.orders[0].total`; без пути возвращается весь объект.
-- `flatten` — `TRUE`: массив объектов разворачивается в таблицу с заголовками-ключами; по умолчанию `FALSE`.
-- Возвращает скаляр (число, строка, логическое) или массив. `null` превращается в пустую ячейку.
-- Ошибки: `#ЗНАЧ!` при невалидном JSON; `#Н/Д`, если путь не найден.
-- Пример: `=PARSEJSON(B2, "$.customer.name")`.
+- `text`: a JSON string.
+- `path`: a path like `$.orders[0].total`; without a path the whole object is returned.
+- `flatten`: `TRUE` unfolds an array of objects into a table with the keys as headers; `FALSE` by default.
+- Returns a scalar (number, string, logical) or an array. `null` becomes a blank cell.
+- Errors: `#VALUE!` for invalid JSON; `#N/A` if the path is not found.
+- Example: `=PARSEJSON(B2, "$.customer.name")`.
 
 ### ROLLING
 
@@ -120,13 +120,13 @@ PARSEJSON(text, [path], [flatten])
 ROLLING(array, window, function, [min_periods])
 ```
 
-- `array` — одномерный или двумерный массив (окно идёт по строкам).
-- `window` — целое ≥ 1, размер окна.
-- `function` — имя агрегата (`SUM`, `AVERAGE`, `MIN`, `MAX`, `MEDIAN`) или `LAMBDA` от одного аргумента.
-- `min_periods` — минимум значений в окне; меньше — результат `#Н/Д`. По умолчанию равен `window`.
-- Возвращает массив размера `array`.
-- Ошибки: `#ЗНАЧ!` при `window` ≤ 0 или больше длины массива.
-- Пример: `=ROLLING(C2:C31, 7, AVERAGE)` — 7-дневная скользящая средняя; первые шесть значений — `#Н/Д`.
+- `array`: a one- or two-dimensional array (the window runs down the rows).
+- `window`: an integer ≥ 1, the window size.
+- `function`: the name of an aggregate (`SUM`, `AVERAGE`, `MIN`, `MAX`, `MEDIAN`) or a `LAMBDA` of one argument.
+- `min_periods`: the minimum number of values in a window; with fewer the result is `#N/A`. Defaults to `window`.
+- Returns an array the size of `array`.
+- Errors: `#VALUE!` when `window` ≤ 0 or longer than the array.
+- Example: `=ROLLING(C2:C31, 7, AVERAGE)`, a 7-day moving average; the first six values are `#N/A`.
 
 ### BINS
 
@@ -134,12 +134,12 @@ ROLLING(array, window, function, [min_periods])
 BINS(values, edges, [right_closed], [include_outside])
 ```
 
-- `values` — числа для разбиения; `edges` — возрастающие границы интервалов, или одно целое число (количество равных интервалов).
-- `right_closed` — `TRUE`: интервалы вида (a, b\]; по умолчанию `FALSE` — \[a, b).
-- `include_outside` — `TRUE`: добавляет строки «меньше» и «больше».
-- Возвращает таблицу из трёх столбцов: нижняя граница, верхняя граница, количество. Нечисловые значения и пустые ячейки пропускаются.
-- Ошибки: `#ЗНАЧ!`, если `edges` не возрастают.
-- Пример: `=BINS(D2:D500, {0,18,35,65})` — возрастные группы.
+- `values`: the numbers to bin; `edges`: ascending interval edges, or a single integer (the number of equal intervals).
+- `right_closed`: `TRUE` gives intervals of the form (a, b\]; by default `FALSE`, \[a, b).
+- `include_outside`: `TRUE` adds "below" and "above" rows.
+- Returns a table of three columns: lower edge, upper edge, count. Non-numeric values and blank cells are skipped.
+- Errors: `#VALUE!` if `edges` are not ascending.
+- Example: `=BINS(D2:D500, {0,18,35,65})`, age groups.
 
 ### TABLEJOIN
 
@@ -147,13 +147,13 @@ BINS(values, edges, [right_closed], [include_outside])
 TABLEJOIN(left, right, left_key, right_key, [join_type], [suffix])
 ```
 
-- `left`, `right` — таблицы с заголовками в первой строке.
-- `left_key`, `right_key` — имя или номер столбца (или массив имён для составного ключа).
-- `join_type` — `"inner"` (по умолчанию), `"left"`, `"right"`, `"full"`.
-- `suffix` — суффикс для повторяющихся имён столбцов; по умолчанию `"_2"`.
-- Возвращает таблицу: все столбцы `left` + столбцы `right` без ключа. Пропущенные совпадения дают пустые ячейки; порядок строк сохраняет `left`.
-- Ошибки: `#Н/Д`, если ключ не найден в заголовке; `#ЗНАЧ!` при неизвестном `join_type`.
-- Пример: `=TABLEJOIN(Orders, Customers, "customer_id", "id", "left")`.
+- `left`, `right`: tables with headers in the first row.
+- `left_key`, `right_key`: a column name or number (or an array of names for a compound key).
+- `join_type`: `"inner"` (the default), `"left"`, `"right"`, `"full"`.
+- `suffix`: the suffix for repeated column names; `"_2"` by default.
+- Returns a table: all columns of `left` + the columns of `right` without the key. Missing matches give blank cells; the row order follows `left`.
+- Errors: `#N/A` if a key is not found in the header; `#VALUE!` for an unknown `join_type`.
+- Example: `=TABLEJOIN(Orders, Customers, "customer_id", "id", "left")`.
 
 ### FUZZYLOOKUP
 
@@ -161,70 +161,69 @@ TABLEJOIN(left, right, left_key, right_key, [join_type], [suffix])
 FUZZYLOOKUP(lookup_value, lookup_array, [return_array], [threshold], [if_not_found])
 ```
 
-- `lookup_value` — текст (или массив текстов) для поиска; `lookup_array` — список эталонов.
-- `return_array` — что вернуть; если опущен, возвращается найденный эталон.
-- `threshold` — от 0 до 1 (схожесть по расстоянию Дамерау–Левенштейна, без учёта регистра); по умолчанию `0.8`.
-- `if_not_found` — значение, если ничего не прошло порог.
-- При ничьей выбирается первое совпадение в порядке списка.
-- Ошибки: `#Н/Д` без `if_not_found`; `#ЗНАЧ!` при `threshold` вне \[0, 1\].
-- Пример: `=FUZZYLOOKUP("Microsfot", A2:A100, B2:B100, 0.8)` находит «Microsoft».
+- `lookup_value`: the text (or array of texts) to look for; `lookup_array`: the list of reference values.
+- `return_array`: what to return; if omitted, the matched reference value is returned.
+- `threshold`: from 0 to 1 (similarity by Damerau–Levenshtein distance, case-insensitive); `0.8` by default.
+- `if_not_found`: the value when nothing passes the threshold.
+- On a tie the first match in list order wins.
+- Errors: `#N/A` without `if_not_found`; `#VALUE!` when `threshold` is outside \[0, 1\].
+- Example: `=FUZZYLOOKUP("Microsfot", A2:A100, B2:B100, 0.8)` finds "Microsoft".
 
-## Нефункциональные требования
+## Non-functional requirements
 
-Целевые значения — предложения для обсуждения, не измеренные данные.
+The targets are proposals for discussion, not measured figures.
 
-| Область | Требование |
+| Area | Requirement |
 | --- | --- |
-| Производительность | `ROLLING`, `BINS`, `TABLEJOIN` на 1 млн строк считаются не дольше 2 с на стандартном ноутбуке; `TABLEJOIN` строит хэш-индекс, а не перебирает пары (O(n+m)). |
-| Совместимость | Функции записываются в `.xlsx` с префиксом `_xlfn.`; в старых версиях остаётся кэшированное значение ячейки. |
-| Локализация | Имена переводятся по языку интерфейса; разделитель аргументов берётся из региональных настроек. `PARSEJSON` всегда читает числа с точкой по стандарту JSON. |
-| Безопасность | Ни одна функция не обращается к сети и файлам; `PARSEJSON` ограничивает глубину вложенности (64) и размер входа (32 767 символов — лимит ячейки). |
-| Точность | Числа в формате IEEE 754 double, как в остальных функциях. |
-| Доступность | Функции появляются в автодополнении и подсказках аргументов, озвучиваются скринридерами. |
-| Compatibility Version 3 | Вложенные массивы в расчётах требуют Compatibility Version 3; часть существующих формул в ней даёт другой результат, поэтому версию 1 или 2 можно оставить. |
-| Ограничения предварительной версии | Условное форматирование не смотрит внутрь массива без формулы; проверка данных не берёт список или массив как элементы выпадающего списка; диаграммы не разворачивают массив в точки; сводные таблицы не читают значения массивов; Power Query не загружает и не выдаёт столбцы-массивы; «Найти и заменить» не заменяет элементы списка или массива. |
-| Доступность | Beta Channel: Windows версия 2610 (сборка 20520.20000) и новее, Mac версия 16.114 (сборка 26092111) и новее. Выпуск поэтапный, возможности могут быть приостановлены, изменены или убраны. |
+| Performance | `ROLLING`, `BINS` and `TABLEJOIN` over 1 million rows take no longer than 2 s on a standard laptop; `TABLEJOIN` builds a hash index instead of comparing pairs (O(n+m)). |
+| Compatibility | The functions are written to `.xlsx` with the `_xlfn.` prefix; older versions keep the cell's cached value. |
+| Localization | Names are translated by the interface language; the argument separator comes from regional settings. `PARSEJSON` always reads numbers with a dot, as the JSON standard says. |
+| Security | No function touches the network or files; `PARSEJSON` limits the nesting depth (64) and the input size (32,767 characters, the cell limit). |
+| Precision | Numbers are IEEE 754 doubles, as in every other function. |
+| Accessibility | The functions appear in autocomplete and argument tooltips and are read out by screen readers. |
+| Compatibility Version 3 | Nested arrays in calculations need Compatibility Version 3; some existing formulas give a different result in it, so version 1 or 2 can be kept. |
+| Preview limitations | Conditional formatting does not look inside an array without a formula; data validation does not take a list or array as the items of a drop-down; charts do not unfold an array into points; PivotTables do not read array values; Power Query neither loads nor emits array columns; Find and Replace does not replace list or array items. |
+| Availability | Beta Channel: Windows version 2610 (build 20520.20000) and later, Mac version 16.114 (build 26092111) and later. The rollout is gradual; features may be paused, changed or removed. |
 
-## Критерии приёмки и тест-кейсы
+## Acceptance criteria and test cases
 
-Функция принята, если проходят все кейсы ниже и её разлив не ломается при вложении в `LET`, `LAMBDA`, `MAP` и `BYROW`.
+A function is accepted when all the cases below pass and its spill does not break when nested in `LET`, `LAMBDA`, `MAP` and `BYROW`.
 
-| Функция | Вход | Ожидаемый результат |
+| Function | Input | Expected result |
 | --- | --- | --- |
 | `FILLDOWN` | `{"A";"";"";"B";""}` | `{"A";"A";"A";"B";"B"}` |
-| `FILLDOWN` | `{"";"A"}` | `{"";"A"}` (начальные пустые остаются) |
+| `FILLDOWN` | `{"";"A"}` | `{"";"A"}` (leading blanks stay) |
 | `PARSEJSON` | `'{"a":{"b":[1,2,3]}}'`, `"$.a.b[1]"` | `2` |
-| `PARSEJSON` | `'{"a":'` | `#ЗНАЧ!` |
-| `ROLLING` | `{1;2;3;4}`, `2`, `SUM` | `{#Н/Д;3;5;7}` |
-| `ROLLING` | `{1;2;3}`, `5`, `SUM` | `#ЗНАЧ!` |
-| `BINS` | `{1;5;9;10}`, `{0,5,10}` | `0 / 5 / 1` и `5 / 10 / 2 (10 вне полуоткрытого интервала)` |
-| `BINS` | `{1;5;9;10}`, `{0,5,10}`, `TRUE` | `0 / 5 / 2` и `5 / 10 / 2` |
-| `TABLEJOIN` | таблицы с дублирующимися ключами в `right` | по строке на каждое совпадение, порядок `left` сохранён |
-| `FUZZYLOOKUP` | `"Microsfot"` в списке с «Microsoft», порог 0,8 | `"Microsoft"` |
-| `FUZZYLOOKUP` | `"Apple"` в том же списке, без `if_not_found` | `#Н/Д` |
-| FLATTEN | {{1,2,3};{4,5}}, pad\_value "" | две строки: 1,2,3 и 4,5,пусто |
-| HAS | {"a";"b"}, "a" | TRUE |
-| HASANY | {"a";"b"}, {"x","b"} | TRUE |
-| HASALL | {"a";"b"}, {"a","x"} | FALSE |
+| `PARSEJSON` | `'{"a":'` | `#VALUE!` |
+| `ROLLING` | `{1;2;3;4}`, `2`, `SUM` | `{#N/A;3;5;7}` |
+| `ROLLING` | `{1;2;3}`, `5`, `SUM` | `#VALUE!` |
+| `BINS` | `{1;5;9;10}`, `{0,5,10}` | `0 / 5 / 1` and `5 / 10 / 2` (10 is outside the half-open interval) |
+| `BINS` | `{1;5;9;10}`, `{0,5,10}`, `TRUE` | `0 / 5 / 2` and `5 / 10 / 2` |
+| `TABLEJOIN` | tables with repeated keys in `right` | a row per match, the order of `left` kept |
+| `FUZZYLOOKUP` | `"Microsfot"` in a list with "Microsoft", threshold 0.8 | `"Microsoft"` |
+| `FUZZYLOOKUP` | `"Apple"` in the same list, without `if_not_found` | `#N/A` |
+| `FLATTEN` | `{{1,2,3};{4,5}}`, `pad_value` `""` | two rows: 1,2,3 and 4,5,blank |
+| `HAS` | `{"a";"b"}`, `"a"` | `TRUE` |
+| `HASANY` | `{"a";"b"}`, `{"x","b"}` | `TRUE` |
+| `HASALL` | `{"a";"b"}`, `{"a","x"}` | `FALSE` |
 
-## Открытые вопросы и выпуск
+## Open questions and release
 
-Релиз возможен только после решения вопросов ниже; сроки в этот черновик не входят, пока их не задаст владелец продукта.
+A release is possible only once the questions below are settled; dates are not part of this draft until the product owner sets them.
 
-- [ ] Алгоритм `FUZZYLOOKUP`: Дамерау–Левенштейн или Джаро–Винклер; что учитывать для кириллицы?
-- [ ] `ROLLING`: нужны ли центрированные окна и окна по датам («7 дней» вместо «7 строк»)?
-- [ ] Путь в `PARSEJSON`: полный JSONPath или подмножество (ключи и индексы)?
+- [ ] The `FUZZYLOOKUP` algorithm: Damerau–Levenshtein or Jaro–Winkler; what to take into account for Cyrillic?
+- [ ] `ROLLING`: are centred windows and windows by date ("7 days" rather than "7 rows") needed?
+- [ ] The path in `PARSEJSON`: full JSONPath or a subset (keys and indexes)?
+- [ ] `FLATTEN`: the defaults of `pad_value` and `levels`, which the announcement does not give.
+- [ ] `HAS`, `HASANY`, `HASALL`: case sensitivity, wildcards and the behaviour with an empty `values` are not described in the announcement.
 
-* [ ] `FLATTEN`: значения по умолчанию у `pad_value` и `levels`, в анонсе они не указаны.
-* [ ] `HAS`, `HASANY`, `HASALL`: учёт регистра, подстановочные знаки и поведение при пустом `values` в анонсе не описаны.
+**Proposed steps:**
 
-**Предлагаемые шаги:**
+1. Agree on the set of functions and their names.
+2. Implementation and automated tests from the table of cases.
+3. A closed beta for analysts and collecting feedback.
+4. Documentation and translations, then the release.
 
-1. Согласовать набор функций и имена.
-2. Реализация и автотесты по таблице кейсов.
-3. Закрытая бета для аналитиков и сбор отзывов.
-4. Документация и переводы, затем выпуск.
+## Sources
 
-## Источники
-
-- [Put multiple values in one cell with lists and arrays in Excel](https://techcommunity.microsoft.com/blog/Microsoft365InsiderBlog/put-multiple-values-in-one-cell-with-lists-and-arrays-in-excel/4559395), Microsoft Tech Community, 24 сентября 2026. Ссылку мне открыть не удалось, текст статьи прислал пользователь.
+- [Put multiple values in one cell with lists and arrays in Excel](https://techcommunity.microsoft.com/blog/Microsoft365InsiderBlog/put-multiple-values-in-one-cell-with-lists-and-arrays-in-excel/4559395), Microsoft Tech Community, September 24, 2026. I could not open the link; the user sent the text of the article.

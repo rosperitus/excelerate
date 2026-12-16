@@ -173,7 +173,10 @@ pub fn attr(e: &quick_xml::events::BytesStart<'_>, name: &str) -> Option<String>
     // Looked up in place: collecting every attribute into owned strings to
     // find one cost a fifth of reading a sheet of nine million cells, where
     // each `<c>` asks for three.
+    // Without the check for duplicates: the first match is the answer with it
+    // or without, and the check compares every attribute with every other.
     e.attributes()
+        .with_checks(false)
         .flatten()
         .find(|a| a.key.local_name().as_ref() == name)
         .map(|a| {

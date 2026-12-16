@@ -1,5 +1,125 @@
 # Changelog
 
+## 0.21.0
+
+### Added
+
+- `Dependencies::keep_graph`: a kept index now keeps, beside it, the graph
+  of what reads what that every edit walks, built by the first edit. On the
+  largest workbook in the corpus (651,614 formulas) a repeated edit went
+  from 8.1 s to 6.9 s, for 250 MB more while the index lives;
+  `keep_graph(false)` turns it off, in JS `setKeepGraph(false)`. The free
+  `recalculate_from` does not keep one.
+
+- `formula::eval::missing_files` (in JS `missingFiles`): the files formulas
+  name by file - `[prices.xlsx]Sheet1!A1` - that no link holds, what Excel
+  would ask for, `INDIRECT` included: a cell calling it is computed to see
+  the reference it builds. A link whose `path` is that file answers those
+  formulas.
+- Solver: the Evolutionary method (`SolverMethod::Evolutionary`) for models
+  that are not smooth, a seeded genetic search inside the variables' bounds.
+  A model saved by Excel with it (`solver_eng` 3) now reads as Evolutionary
+  instead of GRG Nonlinear.
+- Solver: `Solved::sensitivity`, Excel's Sensitivity report as data for an
+  optimum Simplex LP finds without integer constraints - reduced costs and
+  objective coefficient ranges of the variable cells, shadow prices and
+  right-side ranges of the constraints, read off the final tableau. Checked
+  against the textbook Wyndor Glass model and by solving again.
+- Trace Precedents and Trace Dependents: `formula::eval::precedents` lists
+  what a formula reads, one rectangle per reference, a defined name followed
+  to its ranges; in JS `precedents`/`precedentsAt` and
+  `dependents`/`dependentsAt` (the latter over `Dependencies::readers`).
+- HTML from Excel and LibreOffice reads as values, not as the text they
+  show: `x:num`, `x:str`, `x:bool`, `x:err` and `mso-number-format` (Excel's
+  clipboard and Save as Web Page, and the "xls" exports that are really
+  HTML), `sdval` and `sdnum` (LibreOffice). A number shown as
+  `1 234,50 ₽` or a date shown as `12.12.2026` used to arrive as text.
+- The HTML writer writes the same attributes next to its own `data-` ones,
+  and the number format as `mso-number-format`, so a table copied into Excel
+  or opened by it gets numbers and formats; text cells are marked `x:str`,
+  so `00123` stays text.
+
+- Pictures and form controls in xls, both ways. The xls reader now reads the
+  workbook's picture store (`MSODRAWINGGROUP`) and the pictures placed on
+  each sheet (PNG, JPEG, BMP, TIFF, with their names and alternative text);
+  the xls writer writes them back, one store entry per distinct picture, and
+  writes form controls with their captions, linked cells, source ranges,
+  check state and scroll values. A button's macro is not written; GIF, SVG
+  and metafile pictures are left out of the xls file.
+
+### Changed
+
+- `Expr::Structured` holds a `Box<Structured>`, so a match on it binds a box.
+  The structured reference was the largest variant and set the size of
+  every node: `Expr` went from 80 to 56 bytes, and the parsed trees of the
+  largest workbook in the corpus (651,614 formulas, 12 million nodes) from
+  1.30 GB to 0.92 GB.
+- A recalculation parses each formula just before computing it and lets
+  the tree go, instead of holding the trees of every formula for the whole
+  pass. With the change above, the heap peak of a full recalculation of the
+  largest workbook in the corpus fell from 2.26 GB to 0.94 GB. A full pass
+  is no slower (0.2 to 0.5 s faster) and an edit there is 0.7 to 0.9 s
+  faster: holding 12 million parsed nodes cost fresh pages and 0.4 s to
+  free them, more than parsing each formula a second time.
+- The maps a recalculation keys by cell, range or formula hash with a
+  multiply-and-add hash instead of SipHash. On the largest workbook in the
+  corpus a full pass went from about 8.0 s to 6.9 s and an edit from 6.2 s
+  to 5.7 s; in Node from 24.6 s to 22.8 s and 15.1 s to 13.8 s.
+- A formula reading a cell no longer copies the whole cell, formula text
+  included, to look at it: on the same workbook a full pass went from 6.65 s
+  to 6.2 s and an edit from 5.5 s to 5.2 s.
+- A formula reading one another thread has already computed takes the
+  answer without looking the cell up in the sheet first: 6.45 s to 6.2 s
+  for a full pass of the same workbook, 5.2 s to 5.0 s for an edit.
+- Reading xlsx is faster: a `<row>` is read in one walk over its attributes
+  instead of eight, the check for repeated attributes is off on cells, and
+  text no longer walks every character to enforce the length limit. A
+  39 MB sheet reads in 2.45 s instead of 3.14 s, in Node 4.8 s instead of
+  6.0 s; a 70 MB one 4.06 s instead of 4.76 s.
+- The `zip` dependency is built with Deflate only, the one method xlsx,
+  xlsb and ods packages use: 27 fewer crates, and the wasm of the npm
+  packages went from 1.61 MB to 1.36 MB (reader) and from 4.43 MB to
+  3.50 MB (full). A zip entry packed with bzip2, zstd, LZMA or AES is no
+  longer read; the Open Packaging Conventions allow only Deflate and
+  Stored.
+
+### Fixed
+
+- npm packages: a Node process that read one small file took 0.60 s and
+  235 MB (the reader package; the full one 0.44 s and 190 MB), though
+  `Book.read` itself took a millisecond. wasm-opt folded every reader into
+  one 359 KB function, V8 sent it to its optimizing compiler on the first
+  read, and Node waited for that on exit. With the inlining capped, such a
+  process takes 0.05 s and 68 MB; the wasm keeps its size and its speed.
+
+- A link to another workbook spelled by its file without quotes,
+  `[prices.xlsx]Sheet1!A1`, parses as a link instead of a table column
+  (`#NAME?`). Without a link of that path it is `#REF!`, what Excel shows
+  when the file it asks for is not given.
+- xls: links to other workbooks are read - the `SUPBOOK` path and sheets
+  and the values cached in `XCT`/`CRN` go into `Spreadsheet::external`, and
+  formulas name the link as `[1]Sheet!A1` instead of `[file.xls]Sheet!A1`.
+  They recalculate from the cache (they gave `#REF!`), and writing the book
+  as xlsx writes an `externalLink` part per link.
+- Number formats: `#` and `?` after the decimal point are optional digits,
+  so `0.##` shows 1.5 as `1.5` and `0.??` as `1.5 ` (both gave `1.50`), and
+  `?` before the point pads with spaces. The minus of a one-section format
+  leads the text (`"$"0.00` shows -1 as `-$1.00`, not `$-1.00`).
+- Scientific formats, checked against the 248 results Excel cached in Apache
+  POI's `NumberFormatApproxTests.xlsx`: a lowercase `e` stays lowercase, `E-`
+  shows no sign on a positive exponent, the exponent is a multiple of the
+  number of integer placeholders (not of three), `?` and `#` in the exponent
+  pad with spaces or not at all, literals between the mantissa, the `E` and
+  the exponent stay where they are, and `%` or a trailing comma does not
+  scale the mantissa.
+- xls: the arrows of an auto filter (and of validation lists and pivot
+  fields, drop-downs Excel draws for itself) were read as form controls and
+  would have been written into xlsx as real drop-downs.
+- xls: a text box (object type 6) was read as a label control; the label is
+  type 14.
+- xls: the cell link of a check box or an option button was looked for in
+  the notes subrecord (0x0D) instead of the one MS-XLS gives it (0x14).
+
 ## 0.20.0
 
 ### Added

@@ -2,7 +2,8 @@
 //!
 //! The report is built from its definition ([`PivotTable`]) and the source
 //! range its cache names, and written as plain values - labels and numbers,
-//! no formulas - in Excel's **tabular** form:
+//! no formulas - in the form each row field asks for ([`PivotForm`], compact
+//! by default, as Excel creates it). In the **tabular** form:
 //!
 //! - each row field has a label column of its own, its name over it; an
 //!   item's label stands on the first row of its group only;
@@ -22,9 +23,10 @@
 //! A **calculated field** works on any axis: in the values area its
 //! formula is applied to the sums of the fields it names, as Excel does, on
 //! the other axes it groups by its distinct computed
-//! values. The formula - arithmetic over the other fields of the same row;
-//! functions are not computed - is [`CacheField::formula`], and
-//! [`eval_pivot_formula`] evaluates one for the application.
+//! values. The formula over the other fields of the same row is
+//! [`CacheField::formula`], and [`eval_pivot_formula`] evaluates one for the
+//! application: arithmetic directly, functions and comparisons through the
+//! formula engine (feature `formulas`).
 //!
 //! A **grouped** field spreads over the axis: a date grouping ([`Grouping`])
 //! contributes one level per part, senior parts first, a number grouping
@@ -42,8 +44,7 @@
 //! a field's filter ([`PivotField::hidden_items`]) leave their records out,
 //! totals included, as a page filter's one item does. The **page filters**
 //! stand above the report, a row each and a blank row under them, and a
-//! report too near the top moves down to make room. A calculated field's
-//! **functions** go to the formula engine (feature `formulas`).
+//! report too near the top moves down to make room.
 //!
 //! ponytail: a calculated field summarised by anything but a sum is
 //! computed row by row; `show_all`, number formats on the values, sorting by value, grouping over

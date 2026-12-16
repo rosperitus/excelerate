@@ -2639,7 +2639,9 @@ impl SheetReader<'_> {
                 self.formula.clear();
                 self.shared_index = None;
                 self.runs.clear();
-                for attr in e.attributes().flatten() {
+                // A file naming an attribute twice is not well formed; checking
+                // every `<c>` for it compared each attribute with the others.
+                for attr in e.attributes().with_checks(false).flatten() {
                     let v = attr
                         .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                         .unwrap_or_default();
@@ -4171,19 +4173,50 @@ fn read_column_run(e: &quick_xml::events::BytesStart<'_>) -> Option<ColumnRun> {
 
 /// Reads the attributes of a `<row>` element.
 fn read_row_properties(e: &quick_xml::events::BytesStart<'_>) -> Option<(Row, RowProperties)> {
-    let row = Row::from_one_based(attr(e, "r")?.parse().ok()?).ok()?;
+    // One walk over the attributes rather than one per property: a sheet has
+    // a `<row>` per row, and eight lookups each walked all of them.
+    let [
+        mut r,
+        mut ht,
+        mut custom_height,
+        mut hidden,
+        mut s,
+        mut custom_format,
+        mut level,
+        mut collapsed,
+    ] = [const { None }; 8];
+    for a in e.attributes().with_checks(false).flatten() {
+        let slot = match a.key.local_name().as_ref() {
+            "r" => &mut r,
+            "ht" => &mut ht,
+            "customHeight" => &mut custom_height,
+            "hidden" => &mut hidden,
+            "s" => &mut s,
+            "customFormat" => &mut custom_format,
+            "outlineLevel" => &mut level,
+            "collapsed" => &mut collapsed,
+            _ => continue,
+        };
+        // The first of a repeated attribute counts, as `attr` has it.
+        if slot.is_none() {
+            *slot = Some(
+                a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                    .unwrap_or_default(),
+            );
+        }
+    }
+    let yes = |v: &Option<std::borrow::Cow<'_, str>>| v.as_deref().is_some_and(is_true);
+    let row = Row::from_one_based(r?.parse().ok()?).ok()?;
     let props = RowProperties {
-        height: attr(e, "ht").and_then(|v| v.parse().ok()),
-        custom_height: attr(e, "customHeight").is_some_and(|v| is_true(&v)),
-        hidden: attr(e, "hidden").is_some_and(|v| is_true(&v)),
-        style: attr(e, "s")
-            .filter(|_| attr(e, "customFormat").is_some_and(|v| is_true(&v)))
+        height: ht.and_then(|v| v.parse().ok()),
+        custom_height: yes(&custom_height),
+        hidden: yes(&hidden),
+        style: s
+            .filter(|_| yes(&custom_format))
             .and_then(|v| v.parse::<u32>().ok())
             .map(StyleId::from_index),
-        outline_level: attr(e, "outlineLevel")
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0),
-        collapsed: attr(e, "collapsed").is_some_and(|v| is_true(&v)),
+        outline_level: level.and_then(|v| v.parse().ok()).unwrap_or(0),
+        collapsed: yes(&collapsed),
     };
     props.is_meaningful().then_some((row, props))
 }

@@ -177,6 +177,21 @@ pub fn compile(expr: &Expr, place: Place, links: &mut Links) -> Option<Compiled>
         .then_some(compiler.out)
 }
 
+/// Compiles a reference as an object's link to cells: a check box's cell,
+/// a list's range. The tokens are of the reference class, as `OBJ` keeps
+/// them, not the value class of a cell formula.
+pub fn compile_reference(expr: &Expr, place: Place, links: &mut Links) -> Option<Compiled> {
+    let mut compiler = Compiler {
+        out: Compiled::default(),
+        place,
+        links,
+    };
+    compiler.expr(expr, Class::Reference)?;
+    u16::try_from(compiler.out.tokens.len())
+        .is_ok()
+        .then_some(compiler.out)
+}
+
 /// What an operand is wanted as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Class {

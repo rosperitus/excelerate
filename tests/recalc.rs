@@ -4,10 +4,13 @@
 
 use excelerate::coordinate::CellRef;
 use excelerate::formula::eval::{
-    Dependencies, iteration, recalculate, recalculate_cell, recalculate_from, set_iteration,
+    Dependencies, iteration, missing_files, precedents, recalculate, recalculate_cell,
+    recalculate_from, set_iteration,
 };
 use excelerate::formula::what_if::SeekLimits;
-use excelerate::model::{Attachment, CellValue, OpaquePart, Spreadsheet, Worksheet};
+use excelerate::model::{
+    Attachment, CellValue, ExternalBook, ExternalSheet, OpaquePart, Spreadsheet, Worksheet,
+};
 use excelerate::progress::Options;
 use excelerate::reader::xlsx::read_xlsx_from;
 use excelerate::writer::xlsx::write_xlsx_to;
@@ -158,6 +161,12 @@ fn one_index_serves_a_run_of_edits() {
     book.sheet_mut(0).unwrap().set(at("B1"), 0.0);
     deps.note(&book, 0, at("B1"));
     assert_eq!(deps.len(), 3);
+
+    // Without the kept graph an edit answers the same, only builds it anew.
+    deps.keep_graph(false);
+    book.sheet_mut(0).unwrap().set(at("A1"), 2.0);
+    assert_eq!(deps.recalculate_from(&mut book, &[(0, at("A1"))]), 3);
+    assert_eq!(cached(&book, 0, "A3"), Some(22.0));
 }
 
 /// A workbook that links to a closed one recalculates from the cached values
@@ -189,6 +198,12 @@ fn a_link_to_another_workbook_recalculates_from_its_cache() {
     sheet.set(at("A3"), formula("[1]Prices!B1"));
     sheet.set(at("A4"), formula("[1]Prices!Z9"));
     sheet.set(at("A5"), formula("[2]Prices!A1"));
+    // A link spelled by its file is answered by reading that file, which
+    // Excel asks for; without it, as after Cancel, it is a broken reference,
+    // even when a link to a file of that name is cached.
+    sheet.set(at("A6"), formula("[prices.xlsx]Prices!A1+1"));
+    sheet.set(at("A7"), formula(r"'C:\work\[PRICES.XLSX]Prices'!A2"));
+    sheet.set(at("A8"), formula("[other.xlsx]Prices!A1"));
     book.add_sheet(sheet).unwrap();
     book.attachments.push(Attachment {
         kind: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLink"
@@ -228,6 +243,70 @@ fn a_link_to_another_workbook_recalculates_from_its_cache() {
     assert_eq!(cached(&book, 0, "A4"), Some(0.0));
     // A link that is not there at all is a broken reference, not a blank.
     assert!(text("A5").contains("Ref"));
+    for address in ["A6", "A7", "A8"] {
+        assert!(text(address).contains("Ref"), "{address}");
+    }
+
+    // The book says which files those are, and a link with that path answers
+    // them - what picking the file in Excel's dialog does.
+    assert_eq!(
+        missing_files(&book),
+        ["prices.xlsx", r"C:\work\PRICES.XLSX", "other.xlsx"]
+    );
+    let mut prices = book.external[0].clone();
+    prices.path = Some(r"c:\work\prices.xlsx".into());
+    book.external.push(prices);
+    recalculate(&mut book, None, &Options::default());
+    assert_eq!(cached(&book, 0, "A7"), Some(1.0));
+    assert!(format!("{:?}", book.sheet(0).unwrap().get(at("A6")).unwrap().value).contains("Ref"));
+    assert_eq!(missing_files(&book), ["prices.xlsx", "other.xlsx"]);
+}
+
+/// A link the model holds with no part behind it - a workbook read from xls,
+/// or built by hand - is written as the part Excel writes, so the cache is
+/// still there for `[1]` when the file is read again.
+#[test]
+fn a_link_held_only_by_the_model_is_written_as_its_part() {
+    let mut book = Spreadsheet::empty();
+    let mut sheet = Worksheet::new("Report").unwrap();
+    sheet.set(at("A1"), formula("'[1]Price list'!B2*2"));
+    sheet.set(at("A2"), formula("[1]Notes!A1"));
+    book.add_sheet(sheet).unwrap();
+    let cells = |pairs: &[(&str, CellValue)]| {
+        pairs
+            .iter()
+            .map(|(a, v)| {
+                let a = at(a);
+                ((a.row, a.col), v.clone())
+            })
+            .collect()
+    };
+    book.external.push(ExternalBook {
+        path: Some("file:///C:/work/prices.xls".into()),
+        sheets: vec![
+            ExternalSheet {
+                name: "Price list".into(),
+                cells: cells(&[("B2", CellValue::Number(21.0))]),
+            },
+            ExternalSheet {
+                name: "Notes".into(),
+                cells: cells(&[("A1", CellValue::text("a & b"))]),
+            },
+        ],
+    });
+
+    let mut bytes = Vec::new();
+    write_xlsx_to(&book, Cursor::new(&mut bytes)).unwrap();
+    let mut again = read_xlsx_from(Cursor::new(&bytes)).unwrap();
+    assert_eq!(again.external, book.external);
+    recalculate(&mut again, None, &Options::default());
+    assert_eq!(cached(&again, 0, "A1"), Some(42.0));
+    match &again.sheet(0).unwrap().get(at("A2")).unwrap().value {
+        CellValue::Formula { cached, .. } => {
+            assert_eq!(cached.as_deref(), Some(&CellValue::text("a & b")));
+        }
+        other => panic!("A2 is {other:?}"),
+    }
 }
 
 /// A volatile function is not described by what it reads: `RAND` has no
@@ -985,4 +1064,77 @@ fn computed_references_narrow_and_keep_their_size() {
     })
     .collect::<Vec<_>>();
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Trace Precedents: every reference a formula spells, a name followed to
+/// its range, `INDIRECT` of literal text to its target, each rectangle once,
+/// in sheet and address order; and Trace Dependents is its mirror.
+#[test]
+fn precedents_are_what_a_formula_spells_out() {
+    use excelerate::coordinate::Range;
+    use excelerate::model::DefinedName;
+    let mut book = book();
+    book.defined_names.push(DefinedName {
+        name: "Rate".to_owned(),
+        sheet: None,
+        formula: "Second!$B$2".to_owned(),
+        hidden: false,
+        comment: None,
+    });
+    book.sheet_mut(0).unwrap().set(
+        at("C1"),
+        formula("SUM(A1:A2)+A1:A2+Rate+INDIRECT(\"B9\")+OFFSET(A1,1,0)+Second!A1"),
+    );
+    let range = |text: &str| Range::parse(text).unwrap();
+    assert_eq!(
+        precedents(&book, 0, at("C1")),
+        vec![
+            (0, range("A1")),
+            (0, range("A1:A2")),
+            (0, range("B9")),
+            (1, range("A1")),
+            (1, range("B2")),
+        ],
+    );
+    assert!(
+        precedents(&book, 0, at("A1")).is_empty(),
+        "a value reads nothing"
+    );
+    assert!(precedents(&book, 5, at("A1")).is_empty(), "no such sheet");
+
+    let deps = Dependencies::of(&book);
+    for (sheet, range) in precedents(&book, 0, at("C1")) {
+        assert!(
+            deps.readers(sheet, range.start).contains(&(0, at("C1"))),
+            "{range}"
+        );
+    }
+}
+
+/// A reference `INDIRECT` builds is known only once it is computed, so the
+/// files it asks for are found by computing it, the text from another cell
+/// included; a link with that path then answers it.
+#[test]
+fn files_an_indirect_reference_asks_for_are_listed_too() {
+    let mut book = Spreadsheet::empty();
+    let mut sheet = Worksheet::new("Report").unwrap();
+    sheet.set(at("B1"), CellValue::Text("rates.xlsx".into()));
+    sheet.set(at("A1"), formula(r#"INDIRECT("[prices.xlsx]P!A1")"#));
+    sheet.set(at("A2"), formula(r#"INDIRECT("["&B1&"]P!A1")"#));
+    book.add_sheet(sheet).unwrap();
+    assert_eq!(missing_files(&book), ["prices.xlsx", "rates.xlsx"]);
+
+    let cells = [((at("A1").row, at("A1").col), CellValue::Number(7.0))]
+        .into_iter()
+        .collect();
+    book.external.push(ExternalBook {
+        path: Some("RATES.xlsx".into()),
+        sheets: vec![ExternalSheet {
+            name: "P".into(),
+            cells,
+        }],
+    });
+    assert_eq!(missing_files(&book), ["prices.xlsx"]);
+    recalculate(&mut book, None, &Options::default());
+    assert_eq!(cached(&book, 0, "A2"), Some(7.0));
 }

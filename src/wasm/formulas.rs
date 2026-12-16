@@ -263,6 +263,25 @@ impl Book {
             .collect::<Result<Vec<_>, _>>()?;
         self.recalculate_changed(sheet, &cells)
     }
+
+    /// Whether the dependency index keeps the graph of what reads what
+    /// between edits; on by default.
+    ///
+    /// Kept, the graph is built by the first `recalculateFrom` only: on a
+    /// workbook of 650,000 formulas that saves about a second per edit and
+    /// holds about 250 MB for as long as the book lives. Off, every edit
+    /// builds it and lets it go. Turning it off drops a graph already built.
+    ///
+    /// ```js
+    /// book.setKeepGraph(false); // a big book on a phone: memory over speed
+    /// ```
+    #[wasm_bindgen(js_name = setKeepGraph)]
+    pub fn set_keep_graph(&mut self, keep: bool) {
+        self.keep_graph = keep;
+        if let Some(deps) = self.deps.as_mut() {
+            deps.keep_graph(keep);
+        }
+    }
 }
 
 #[wasm_bindgen]
@@ -280,13 +299,68 @@ impl Book {
         use super::convert::{count, list, object};
         let deps = self
             .deps
-            .get_or_insert_with(|| Dependencies::of(&self.workbook));
+            .get_or_insert_with(|| index(&self.workbook, self.keep_graph));
         list(deps.circular(), |(sheet, at)| {
             object(&[
                 ("sheet", count(sheet)),
                 ("address", JsValue::from_str(&at.to_string())),
             ])
         })
+    }
+
+    /// The files formulas name by file (`[prices.xlsx]Sheet1!A1`) and no link
+    /// holds - what Excel would ask for. Those formulas are `#REF!`.
+    ///
+    /// ```js
+    /// book.missingFiles(); // ["prices.xlsx"]
+    /// ```
+    #[wasm_bindgen(js_name = missingFiles)]
+    #[must_use]
+    pub fn missing_files(&self) -> Vec<String> {
+        crate::formula::eval::missing_files(&self.workbook)
+    }
+
+    /// The cells a formula reads, as Excel's Trace Precedents draws them: one
+    /// `{ sheet, range }` per reference, a defined name followed to its
+    /// ranges. A reference `OFFSET` or `INDIRECT` builds while computing is
+    /// not seen. Empty for a cell without a formula.
+    ///
+    /// ```js
+    /// book.precedents(0, "C1"); // [{ sheet: 0, range: "A1:B1" }]
+    /// ```
+    #[wasm_bindgen(unchecked_return_type = "Precedent[]")]
+    pub fn precedents(&self, sheet: usize, address: &str) -> Result<JsValue, JsError> {
+        self.precedents_of(sheet, CellRef::parse(address).map_err(js)?)
+    }
+
+    /// The same by 1-based row and column.
+    #[wasm_bindgen(js_name = precedentsAt, unchecked_return_type = "Precedent[]")]
+    pub fn precedents_at(&self, sheet: usize, row: u32, column: u32) -> Result<JsValue, JsError> {
+        self.precedents_of(sheet, at_index(row, column)?)
+    }
+
+    /// The formulas that read a cell directly, by its address or through a
+    /// range or name holding it, as Excel's Trace Dependents draws them:
+    /// `{ sheet, address }` each. A formula reading it through `OFFSET` or
+    /// `INDIRECT` is not seen.
+    ///
+    /// ```js
+    /// book.dependents(0, "A1"); // [{ sheet: 0, address: "C1" }]
+    /// ```
+    #[wasm_bindgen(unchecked_return_type = "FormulaCell[]")]
+    pub fn dependents(&mut self, sheet: usize, address: &str) -> Result<JsValue, JsError> {
+        self.dependents_of(sheet, CellRef::parse(address).map_err(js)?)
+    }
+
+    /// The same by 1-based row and column.
+    #[wasm_bindgen(js_name = dependentsAt, unchecked_return_type = "FormulaCell[]")]
+    pub fn dependents_at(
+        &mut self,
+        sheet: usize,
+        row: u32,
+        column: u32,
+    ) -> Result<JsValue, JsError> {
+        self.dependents_of(sheet, at_index(row, column)?)
     }
 
     /// Whether circular references are iterated, Excel's Enable iterative
@@ -364,6 +438,13 @@ fn limits_from(
     Ok(base)
 }
 
+/// The dependency index a `Book` keeps, with its graph kept or not.
+fn index(book: &crate::model::Spreadsheet, keep_graph: bool) -> Dependencies {
+    let mut deps = Dependencies::of(book);
+    deps.keep_graph(keep_graph);
+    deps
+}
+
 impl Book {
     fn recalculate_one(&mut self, sheet: usize, at: CellRef) -> bool {
         let options = crate::progress::Options::new().with_functions(&self.custom);
@@ -375,8 +456,41 @@ impl Book {
         let changed: Vec<_> = cells.iter().map(|&at| (sheet, at)).collect();
         let deps = self
             .deps
-            .get_or_insert_with(|| Dependencies::of(&self.workbook));
+            .get_or_insert_with(|| index(&self.workbook, self.keep_graph));
         Ok(deps.recalculate_from(&mut self.workbook, &changed))
+    }
+
+    fn precedents_of(&self, sheet: usize, at: CellRef) -> Result<JsValue, JsError> {
+        use super::convert::{count, list, object};
+        self.sheet_of(sheet)?;
+        let reads = crate::formula::eval::precedents(&self.workbook, sheet, at);
+        Ok(list(reads, |(sheet, range)| {
+            object(&[
+                ("sheet", count(sheet)),
+                (
+                    "range",
+                    JsValue::from_str(&if range.start == range.end {
+                        range.start.to_string()
+                    } else {
+                        range.to_string()
+                    }),
+                ),
+            ])
+        }))
+    }
+
+    fn dependents_of(&mut self, sheet: usize, at: CellRef) -> Result<JsValue, JsError> {
+        use super::convert::{count, list, object};
+        self.sheet_of(sheet)?;
+        let deps = self
+            .deps
+            .get_or_insert_with(|| index(&self.workbook, self.keep_graph));
+        Ok(list(deps.readers(sheet, at), |(sheet, at)| {
+            object(&[
+                ("sheet", count(sheet)),
+                ("address", JsValue::from_str(&at.to_string())),
+            ])
+        }))
     }
 }
 
