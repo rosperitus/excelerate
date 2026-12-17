@@ -36,6 +36,8 @@ book.getRange(0, "A1:D20");
 book.getRowAt(0, 3);          // { values, formatted, bold, indent, hidden }
 book.getRowAt(0, 3, false);   // the same without the displayed text, which is
                               // a string per cell nobody asked for
+book.getRowAt(0, 3, "numbers"); // displayed text for numbers and dates only,
+                                // "" for every other cell
 ```
 
 ## In the browser
@@ -98,6 +100,43 @@ After `formatted` come the two read options `Book.read` takes,
 Book.forEachRow(bytes, "big.xlsx", 0, onRow, false, 4 * 1024 ** 3);
 Book.forEachRow(bytes, "export.xls", 0, onRow, false, undefined, 1251);
 ```
+
+## Rows in packed blocks
+
+A row from `forEachRow` or `getRowAt` is a JS array built one cell at a time
+across the wasm boundary. On 12 million cells that building is most of the
+time. `readRows` hands rows over in blocks of about 64 thousand cells
+instead, each kind of field in one typed array and all text in one string:
+
+```js
+Book.readRows(bytes, { name: "report.xlsx", sheet: 0, formatted: "numbers" }, (block) => {
+  let cell = 0;
+  block.rows.forEach((row, r) => {
+    for (; cell < block.rowEnds[r]; cell++) {
+      const from = cell ? block.textEnds[cell - 1] : 0;
+      switch (block.kinds[cell]) {
+        case 1: block.numbers[cell]; break;                          // number
+        case 2: block.text.slice(from, block.textEnds[cell]); break; // text
+        case 3: block.numbers[cell] === 1; break;                    // boolean
+        case 4: block.text.slice(from, block.textEnds[cell]); break; // error, "#N/A"
+        // 0: empty
+      }
+    }
+  });
+});
+```
+
+The displayed text is cut from `block.formatted` by `block.formattedEnds` the
+same way; `bold`, `indent` are per cell and `hidden` per row. The options are
+`forEachRow`'s arguments by name, and a block holds one sheet, named by
+`block.sheet`; leave `sheet` out to stream every sheet. For a workbook
+already read, `book.getRowsAt(sheet, first, count, formatted)` packs the
+same block.
+
+On the million-row file of 70 MB, with every cell decoded in JS as above,
+`readRows` takes 8.7 s against 15.4 s for `forEachRow` with the displayed
+text; `Book.read` and then `getRowsAt` in blocks of 4,096 rows take 9.2 s
+against 17.2 s for `getRowAt` row by row (17.12.2026, Node 24).
 
 ## A workbook too big to hold
 

@@ -20,10 +20,25 @@
   be read at all; an export of 1.29 GB and 43 sheets now reads in Node at a
   2.7 GB peak. `RowBatch::index` says which sheet a row is from, and the JS
   callback gets it as its third argument.
+- `Book.readRows(bytes, options, callback)` and `Workbook.readRows`: the
+  stream of `forEachRow` handed over as `RowBlock`s of about 64K cells,
+  values in typed arrays and all text in one string, instead of a JS array
+  per row. `getRowsAt(sheet, first, count, formatted?)` packs rows of a read
+  workbook the same way. A full pass over a 70 MB xlsx with numbers shown:
+  8.7 s against 15.4 s for `forEachRow`.
+- `formatted: "numbers"` in `getRowAt`, `forEachRow` and the row blocks:
+  displayed text for number cells only, `""` for the rest.
 - Python: `open`, `load`, `Book.open` and `Book.from_bytes` take `codepage`
   and `max_expanded` by name.
 - `reader::ods::read_ods_from_limited`, the ods reader with the expansion cap
   given, as xlsx and xlsb have it.
+
+### Changed
+
+- `Book.read`, `forEachRow` and `readRows` grow wasm memory once before
+  reading a file of 1 MB or more, by eight times its size up to 1 GiB.
+  V8 ran a full garbage collection on every 64 KB step of growth, about
+  3,700 of them on a 70 MB xlsx; `Book.read` of it takes 6.8 s, not 8.9 s.
 
 ### Fixed
 

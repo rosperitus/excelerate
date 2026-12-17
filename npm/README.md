@@ -193,6 +193,7 @@ class Book {
   constructor();
   static read(bytes: Uint8Array, name?: string | null, maxExpanded?: number | null, onProgress?: (p: Progress) => void): Book;
   static readCsv(bytes: Uint8Array, options: CsvOptions): Book;   // shape stated, not guessed
+  static readRows(bytes: Uint8Array, options: ReadRowsOptions, callback: (block: RowBlock) => void): Book; // rows in packed blocks
 
   // Sheets
   sheetNames(): string[];
@@ -250,7 +251,8 @@ class Book {
   setColumnHidden(sheet: number, column: number, hidden: boolean): void;
   setRowHidden(sheet: number, row: number, hidden: boolean): void;
   setSheetVisibility(sheet: number, state: "visible" | "hidden" | "veryHidden"): void;
-  getRowAt(sheet: number, row: number, formatted?: boolean): SheetRow;
+  getRowAt(sheet: number, row: number, formatted?: Formatted): SheetRow;  // true, false or "numbers"
+  getRowsAt(sheet: number, first: number, count: number, formatted?: Formatted): RowBlock; // packed
 
   // The grid itself: formulas everywhere in the workbook follow the cells they
   // read, and so do merges, links, validations, tables and drawings

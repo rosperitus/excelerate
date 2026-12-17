@@ -108,7 +108,9 @@ most of what they do writes.
 | `rowLevel(sheet, row)` / `columnLevel(sheet, "C")` | outline depth of a row or column, 0 when ungrouped |
 | `cellBold(sheet, address)` / `cellBoldAt(sheet, row, col)` | whether the cell is bold, without building the rest of its style |
 | `Book.forEachRow(bytes, name, sheet, callback, formatted?, maxExpanded?, codepage?)` | reads a workbook and hands one sheet over row by row, `callback(row, data)` with `data` as `getRowAt` gives it, without keeping that sheet's cells; only xlsx saves memory, other formats are read whole and then handed over the same way. `maxExpanded` and `codepage` are as for `Book.read`. With `sheet` `null` every sheet goes to the callback, `callback(row, data, sheet)`, and no grid is kept: the read for a workbook that does not fit in memory |
-| `getRowAt(sheet, row, formatted?)` | a whole row in one crossing: `{ values, formatted, bold, indent, hidden }`; `formatted: false` skips the displayed text and its string per cell |
+| `getRowAt(sheet, row, formatted?)` | a whole row in one crossing: `{ values, formatted, bold, indent, hidden }`; `formatted: false` skips the displayed text and its string per cell, `"numbers"` builds it for number cells only (dates are numbers) and leaves `""` for the rest |
+| `Book.readRows(bytes, options, callback)` | `forEachRow` with the rows packed: `callback(block)` gets a `RowBlock` of about 64K cells, all from one sheet. `options` is `{ name, sheet, formatted, maxExpanded, codepage }`; `sheet` left out streams every sheet |
+| `getRowsAt(sheet, first, count, formatted?)` | rows `first` to `first + count - 1` of a read workbook as one `RowBlock`, empty rows included |
 | `rowHidden(sheet, row)` | whether the row is hidden |
 | `sheetVisibility(sheet)` | `"visible"`, `"hidden"` or `"veryHidden"` |
 | `mergedRanges(sheet)` | the sheet's merged areas as `"A1:C1"` strings |
