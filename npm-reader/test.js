@@ -192,3 +192,96 @@ test("forEachRow with no sheet reads every sheet and keeps no grid", () => {
   assert.deepStrictEqual(cells, [whole.cellCount(0), whole.cellCount(1)]);
   assert.strictEqual(book.cellCount(), 0);
 });
+
+test("formatted: \"numbers\" shows number cells and leaves the rest empty", () => {
+  // sample.xlsx has text, plain numbers and a number under a format.
+  const sample = readFileSync(`${__dirname}/../tests/fixtures/sample.xlsx`);
+  const book = Book.read(sample, "sample.xlsx");
+  let numbers = 0;
+  for (let r = 1; r <= 20; r += 1) {
+    const all = book.getRowAt(0, r);
+    const some = book.getRowAt(0, r, "numbers");
+    all.values.forEach((v, i) => {
+      if (typeof v === "number" && all.formatted[i] !== String(v)) numbers += 1;
+      assert.strictEqual(some.formatted[i], typeof v === "number" ? all.formatted[i] : "");
+    });
+  }
+  assert.ok(numbers > 0);
+  assert.throws(() => book.getRowAt(0, 1, "text"), /formatted/);
+});
+
+/** A `RowBlock` taken apart into what `getRowAt` answers, row by row. */
+function unpack(block) {
+  const rows = [];
+  let cell = 0;
+  block.rows.forEach((row, r) => {
+    const values = [], formatted = [];
+    for (; cell < block.rowEnds[r]; cell += 1) {
+      const from = cell ? block.textEnds[cell - 1] : 0;
+      const kind = block.kinds[cell];
+      values.push(
+        kind === 1 ? block.numbers[cell]
+          : kind === 3 ? block.numbers[cell] === 1
+          : kind === 0 ? null
+          : block.text.slice(from, block.textEnds[cell]),
+      );
+      if (block.formatted !== null) {
+        const start = cell ? block.formattedEnds[cell - 1] : 0;
+        formatted.push(block.formatted.slice(start, block.formattedEnds[cell]));
+      }
+    }
+    const from = r ? block.rowEnds[r - 1] : 0;
+    rows.push([row, {
+      values,
+      formatted: block.formatted === null ? null : formatted,
+      bold: block.bold.slice(from, block.rowEnds[r]),
+      indent: block.indent.slice(from, block.rowEnds[r]),
+      hidden: block.hidden[r] === 1,
+    }]);
+  });
+  return rows;
+}
+
+test("readRows and getRowsAt pack what getRowAt answers", () => {
+  const sample = readFileSync(`${__dirname}/../tests/fixtures/sample.xlsx`);
+  const whole = Book.read(sample, "sample.xlsx");
+  for (const formatted of [true, false, "numbers"]) {
+    const seen = [0, 0];
+    const book = Book.readRows(sample, { name: "sample.xlsx", formatted }, (block) => {
+      for (const [row, data] of unpack(block)) {
+        seen[block.sheet] += 1;
+        assert.deepStrictEqual(data, whole.getRowAt(block.sheet, row, formatted));
+      }
+    });
+    assert.ok(seen[0] > 0 && seen[1] > 0);
+    assert.strictEqual(book.cellCount(), 0);
+    const block = whole.getRowsAt(0, 1, 5, formatted);
+    assert.deepStrictEqual(Array.from(block.rows), [1, 2, 3, 4, 5]);
+    for (const [row, data] of unpack(block)) {
+      assert.deepStrictEqual(data, whole.getRowAt(0, row, formatted));
+    }
+  }
+});
+
+test("readRows hands a long sheet over in several blocks, every row once", () => {
+  const lines = Array.from({ length: 40000 }, (_, i) => `${i},x${i}`);
+  const csv = new TextEncoder().encode(lines.join("\n"));
+  let blocks = 0, last = 0;
+  Book.readRows(csv, { name: "long.csv", sheet: 0, formatted: false }, (block) => {
+    blocks += 1;
+    for (const [row, data] of unpack(block)) {
+      assert.strictEqual(row, last + 1);
+      assert.deepStrictEqual(data.values, [row - 1, `x${row - 1}`]);
+      last = row;
+    }
+  }).free();
+  assert.ok(blocks > 1);
+  assert.strictEqual(last, 40000);
+});
+
+test("a callback that throws stops readRows with its error", () => {
+  const csv = new TextEncoder().encode("a\nb\n");
+  assert.throws(() => Book.readRows(csv, { name: "a.csv" }, () => {
+    throw new Error("enough");
+  }), /enough/);
+});

@@ -21,7 +21,9 @@ export declare class Workbook {
   static read(bytes: Uint8Array, name?: string, maxExpanded?: number, onProgress?: Function, password?: string, codepage?: number): Workbook;
   static readCsv(bytes: Uint8Array, options: CsvOptions): Workbook;
   /** Hands one sheet, or every sheet with `sheet` null, over row by row without keeping its grid; the rest of the workbook comes back. */
-  static forEachRow(bytes: Uint8Array, name: string | null | undefined, sheet: number | null | undefined, callback: Function, formatted?: boolean | null, maxExpanded?: number | null, codepage?: number | null): Workbook;
+  static forEachRow(bytes: Uint8Array, name: string | null | undefined, sheet: number | null | undefined, callback: Function, formatted?: Formatted | null, maxExpanded?: number | null, codepage?: number | null): Workbook;
+  /** Hands rows over in packed blocks without keeping the grid; the rest of the workbook comes back. */
+  static readRows(bytes: Uint8Array, options: ReadRowsOptions, callback: (block: RowBlock) => void): Workbook;
   /** A sheet by position (from 0) or by name. */
   sheet(which: number | string): Sheet;
   sheets(): Sheet[];
@@ -125,7 +127,7 @@ type SheetQueryName =
   | "conditionalFormats" | "dataValidations" | "evaluate" | "get" | "getAt"
   | "getFormatted" | "getFormattedAt" | "getFormula" | "getFormulaAt"
   | "getRange" | "getRangeAt" | "getRangeStyles" | "getRangeStylesAt"
-  | "getRichText" | "getRichTextAt" | "getRowAt" | "goalSeek" | "hyperlinks"
+  | "getRichText" | "getRichTextAt" | "getRowAt" | "getRowsAt" | "goalSeek" | "hyperlinks"
   | "imageData" | "images" | "invalidCells" | "mergedRanges" | "mergedRangesAt"
   | "pivotTables" | "recalculateCell" | "recalculateCellAt" | "recalculateFrom"
   | "recalculateFromAt" | "recalculateFromMany" | "removeComment"

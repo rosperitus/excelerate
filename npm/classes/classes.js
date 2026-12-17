@@ -29,7 +29,7 @@ function build(Book) {
     "getAt",
     "getFormatted", "getFormattedAt", "getFormula", "getFormulaAt", "getRange",
     "getRangeAt", "getRangeStyles", "getRangeStylesAt", "getRichText",
-    "getRichTextAt", "getRowAt", "goalSeek", "hyperlinks", "imageData", "images",
+    "getRichTextAt", "getRowAt", "getRowsAt", "goalSeek", "hyperlinks", "imageData", "images",
     "invalidCells", "mergedRanges", "mergedRangesAt", "pivotTables",
     "precedents", "precedentsAt", "dependents", "dependentsAt",
     "recalculateCell", "recalculateCellAt", "recalculateFrom", "recalculateFromAt",
@@ -98,6 +98,11 @@ function build(Book) {
       return new Workbook(
         Book.forEachRow(bytes, name, sheet, callback, formatted, maxExpanded, codepage),
       );
+    }
+
+    /** Hands rows over in packed blocks, as `Book.readRows` does. */
+    static readRows(bytes, options, callback) {
+      return new Workbook(Book.readRows(bytes, options, callback));
     }
 
     /** A sheet by position or by name. */

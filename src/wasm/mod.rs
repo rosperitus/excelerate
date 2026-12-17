@@ -72,6 +72,28 @@ pub(crate) fn expansion_limit(max_expanded: Option<f64>) -> u64 {
     max_expanded.map_or(crate::reader::xlsx::MAX_UNCOMPRESSED_SIZE, |n| n as u64)
 }
 
+/// Grows wasm memory once, up front, before reading `len` bytes of a file.
+///
+/// dlmalloc grows the memory a 64 KB page run at a time, and V8 answers every
+/// `memory.grow` with a full garbage collection: about 3,700 of them while a
+/// 70 MB xlsx reads, 14 % of the time. Taking the room in one allocation and
+/// giving it straight back leaves it free inside dlmalloc, so the read grows
+/// nothing. Small files skip it: they grow a few times at most, and a caller
+/// reading thousands of them should not pay for a big heap. A reservation
+/// that does not fit is simply not made.
+///
+/// ponytail: the size is a guess from the file (eight times it, at most
+/// 1 GiB); a read that needs more grows page by page past it again.
+fn reserve(len: usize) {
+    if len < 1 << 20 {
+        return;
+    }
+    let mut room = Vec::<u8>::new();
+    let _ = room.try_reserve_exact(len.saturating_mul(8).min(1 << 30));
+    // Without the black box the allocation and its free are optimised away.
+    drop(std::hint::black_box(room));
+}
+
 fn reporter(callback: &js_sys::Function) -> impl Fn(crate::progress::Progress<'_>) + '_ {
     move |progress| {
         let stage = match progress.stage {
@@ -152,6 +174,7 @@ impl Book {
         if let Some(page) = codepage {
             options = options.codepage(page);
         }
+        reserve(bytes.len());
         crate::reader::read_bytes_limited_with(bytes, name.as_deref(), limit, &options)
             .map(Self::wrap)
             .map_err(js)
