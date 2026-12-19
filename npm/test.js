@@ -826,6 +826,30 @@ test("copying, moving and reordering", () => {
   assert.strictEqual(book.getFormula(1, "B1"), "SUM(F10:F12)");
 });
 
+test("copying a sheet and pasting special", () => {
+  const book = new Book();
+  book.setRange(0, "A1", [[2], [3]]);
+  book.set(0, "B1", "=SUM(A1:A2)");
+  const name = book.sheetNames()[0];
+  book.set(0, "C1", `='${name}'!A1`);
+
+  const copy = book.copySheet(0, "Copy");
+  assert.strictEqual(book.sheetNames()[copy], "Copy");
+  assert.strictEqual(book.getFormula(copy, "C1"), "Copy!A1");
+  assert.strictEqual(book.getFormula(0, "C1"), `'${name}'!A1`);
+  assert.throws(() => book.copySheet(0, "Copy"));
+
+  // Values over the block itself turn its formulas into their results.
+  book.pasteSpecial(copy, "B1", "B1", { paste: "values" });
+  assert.strictEqual(book.get(copy, "B1"), 5);
+  book.pasteSpecial(0, "A1:A2", "D1", { transpose: true, operation: "add" });
+  assert.deepStrictEqual(book.getRange(0, "D1:E1"), [[2, 3]]);
+  book.set(0, "G1", 10);
+  book.pasteSpecial(0, "G1", "D1:E1", { paste: "values", operation: "multiply" });
+  assert.deepStrictEqual(book.getRange(0, "D1:E1"), [[20, 30]]);
+  assert.throws(() => book.pasteSpecial(0, "A1", "D1", { paste: "всё" }), /unknown paste/);
+});
+
 test("sorting, filling a series and styles by the block", () => {
   const book = new Book();
   book.setRange(0, "A1", [
@@ -1091,4 +1115,36 @@ test("a dynamic array spills, blocks and goes out as Excel reads it", () => {
   const sheet = new Workbook().sheet(0).setDynamicArray("B2", "UNIQUE({1;2;2;3})");
   sheet.workbook.recalculate();
   assert.deepStrictEqual(sheet.arrayFormulas(), ["B2:B4"]);
+});
+
+test("Workbook.read passes the code page on", () => {
+  const { Workbook } = require("excelerate");
+  // An Excel 95 workbook with no CODEPAGE record: 0xC0 is À in 1252, А in 1251.
+  const old = fixture("biff5_no_codepage.xls");
+  const args = [old, "old.xls", undefined, undefined, undefined, 1251];
+  assert.strictEqual(Book.read(...args).get(0, "A1"), "А");
+  assert.strictEqual(Workbook.read(...args).sheet(0).get("A1"), "А");
+});
+
+test("Workbook.forEachRow passes the expansion cap and the code page on", () => {
+  const { Workbook } = require("excelerate");
+  const old = fixture("biff5_no_codepage.xls");
+  const seen = [];
+  Workbook.forEachRow(old, "old.xls", 0, (row, data) => seen.push(data.values[0]), false, undefined, 1251);
+  assert.deepStrictEqual(seen, ["А"]);
+  const packed = fixture("highly_compressed.xlsx");
+  assert.throws(() => Workbook.forEachRow(packed, "p.xlsx", 0, () => {}, false, 1 << 20), /limit/);
+  assert.ok(Workbook.forEachRow(packed, "p.xlsx", 0, () => {}, false, 64 << 20));
+});
+
+test("Workbook.forEachRow with no sheet reads every sheet", () => {
+  const { Workbook } = require("excelerate");
+  const book = new Book();
+  book.set(0, "A1", "first");
+  book.set(book.addSheet("Second"), "B2", "second");
+  const seen = [];
+  Workbook.forEachRow(book.toXlsx(), "two.xlsx", null, (row, data, sheet) => {
+    seen.push([sheet, row, data.values.filter((v) => v !== null)]);
+  }, false);
+  assert.deepStrictEqual(seen, [[0, 1, ["first"]], [1, 2, ["second"]]]);
 });

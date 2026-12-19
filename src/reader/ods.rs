@@ -21,7 +21,9 @@
 //! * A merge is stated on the top-left cell (`table:number-columns-spanned`),
 //!   not listed separately as xlsx does.
 
-use super::zipxml::{MAX_UNCOMPRESSED_SIZE, attr, read_part, uncompressed_size};
+use super::zipxml::{
+    MAX_UNCOMPRESSED_SIZE, attr, compressed_size, expansion_allowed, read_part, uncompressed_size,
+};
 use crate::error::{Error, Result};
 use crate::model::{CellValue, ColumnRun, Hyperlink, LinkTarget, Spreadsheet, TextRun, Worksheet};
 use crate::shared::date::{DateTime, Epoch, to_serial};
@@ -53,12 +55,22 @@ pub fn read_ods(path: impl AsRef<std::path::Path>) -> Result<Spreadsheet> {
 /// # Errors
 /// Same as [`read_ods`].
 pub fn read_ods_from<R: Read + Seek>(source: R) -> Result<Spreadsheet> {
+    read_ods_from_limited(source, MAX_UNCOMPRESSED_SIZE)
+}
+
+/// The same, with the cap on how far the package may expand given
+/// explicitly, as [`crate::reader::xlsx::read_xlsx_from_limited`] takes it.
+///
+/// # Errors
+/// Same as [`read_ods`].
+pub fn read_ods_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> Result<Spreadsheet> {
     let mut zip = zip::ZipArchive::new(source).map_err(|e| Error::Ods(e.to_string()))?;
 
     let total = uncompressed_size(&mut zip);
-    if total > MAX_UNCOMPRESSED_SIZE {
+    let compressed = compressed_size(&mut zip);
+    if !expansion_allowed(total, compressed, max_expanded) {
         return Err(Error::Ods(format!(
-            "package expands to {total} bytes, over the {MAX_UNCOMPRESSED_SIZE} limit"
+            "package expands to {total} bytes from {compressed}, over the {max_expanded} limit"
         )));
     }
 

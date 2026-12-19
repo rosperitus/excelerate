@@ -12,7 +12,7 @@ function build(Book) {
     "addDataValidation", "clear", "clearAt", "copyRange", "fillDown", "fillRight",
     "fillSeries", "freezePanes", "insertCells", "insertColumns",
     "insertColumnsMany", "insertRows", "insertRowsMany", "merge", "moveRange",
-    "protectSheet", "removeCells", "removeColumns", "removeColumnsMany",
+    "pasteSpecial", "protectSheet", "removeCells", "removeColumns", "removeColumnsMany",
     "removeRows", "removeRowsMany", "set", "setAt", "setCellStyle",
     "setCellStyleAt", "setChartFormat", "setColumnHidden", "setColumnWidth",
     "setComment", "setHyperlink", "setRange", "setRangeAt", "setRangeStyle",
@@ -24,12 +24,12 @@ function build(Book) {
   const SHEET_QUERIES = [
     "arrayFormulas", "autoFilter", "cellBold", "cellBoldAt", "cellCount",
     "cellIndent", "cellIndentAt", "cellStyle", "cellStyleAt", "charts",
-    "checkValidation", "columnLevel", "columnWidth", "comments",
+    "checkValidation", "columnLevel", "columnWidth", "comments", "copySheet",
     "conditionalFormats", "dataValidations", "dynamicArrays", "evaluate", "get",
     "getAt",
     "getFormatted", "getFormattedAt", "getFormula", "getFormulaAt", "getRange",
     "getRangeAt", "getRangeStyles", "getRangeStylesAt", "getRichText",
-    "getRichTextAt", "getRowAt", "goalSeek", "hyperlinks", "imageData", "images",
+    "getRichTextAt", "getRowAt", "getRowsAt", "goalSeek", "hyperlinks", "imageData", "images",
     "invalidCells", "mergedRanges", "mergedRangesAt", "pivotTables",
     "precedents", "precedentsAt", "dependents", "dependentsAt",
     "recalculateCell", "recalculateCellAt", "recalculateFrom", "recalculateFromAt",
@@ -82,8 +82,10 @@ function build(Book) {
     }
 
     /** Reads xlsx, xls, xlsb, ods, csv and the rest, as `Book.read` does. */
-    static read(bytes, name, maxExpanded, onProgress, password) {
-      return new Workbook(Book.read(bytes, name, maxExpanded, onProgress, password));
+    static read(bytes, name, maxExpanded, onProgress, password, codepage) {
+      return new Workbook(
+        Book.read(bytes, name, maxExpanded, onProgress, password, codepage),
+      );
     }
 
     /** Reads CSV in a stated shape, as `Book.readCsv` does. */
@@ -91,9 +93,16 @@ function build(Book) {
       return new Workbook(Book.readCsv(bytes, options));
     }
 
-    /** Hands one sheet over row by row without keeping its grid, as `Book.forEachRow` does. */
-    static forEachRow(bytes, name, sheet, callback, formatted) {
-      return new Workbook(Book.forEachRow(bytes, name, sheet, callback, formatted));
+    /** Hands one sheet, or every sheet with `sheet` null, over row by row, as `Book.forEachRow` does. */
+    static forEachRow(bytes, name, sheet, callback, formatted, maxExpanded, codepage) {
+      return new Workbook(
+        Book.forEachRow(bytes, name, sheet, callback, formatted, maxExpanded, codepage),
+      );
+    }
+
+    /** Hands rows over in packed blocks, as `Book.readRows` does. */
+    static readRows(bytes, options, callback) {
+      return new Workbook(Book.readRows(bytes, options, callback));
     }
 
     /** A sheet by position or by name. */

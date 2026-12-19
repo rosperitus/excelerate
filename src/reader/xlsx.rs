@@ -156,6 +156,7 @@ pub fn read_xlsx_from_with<R: Read + Seek>(
         let links = read_relationships(&mut zip, &rels_path_for(&path)).unwrap_or_default();
         let stream = options.row_sink(done).map(|sink| RowStream {
             sink,
+            index: done,
             styles: &book.styles,
             epoch: book.epoch,
         });
@@ -2439,6 +2440,8 @@ impl<R: Read> Read for Recorder<R> {
 #[derive(Clone, Copy)]
 struct RowStream<'a> {
     sink: crate::progress::RowSink<'a>,
+    /// The sheet's position in the workbook.
+    index: usize,
     styles: &'a crate::style::StyleTable,
     epoch: Epoch,
 }
@@ -2587,6 +2590,7 @@ impl SheetReader<'_> {
         if let Some(row) = row {
             (stream.sink)(&RowBatch {
                 row,
+                index: stream.index,
                 sheet: &self.sheet,
                 styles: stream.styles,
                 epoch: stream.epoch,

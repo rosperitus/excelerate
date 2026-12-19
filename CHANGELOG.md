@@ -1,5 +1,70 @@
 # Changelog
 
+## 0.22.0
+
+### Added
+
+- `edit::copy_sheet(book, sheet, title)`, and `copySheet` in JS: Excel's Move
+  or Copy with "Create a copy". The copy gets its own drawing, chart, picture,
+  comment and pivot parts; its formulas, chart series, validations,
+  conditional formats and names that named the original read the copy; its
+  tables take the next free name. Slicers, timelines and threaded comments
+  stay behind.
+- `edit::paste_special` with `PasteSpecial`, `Paste` and `PasteOperation`,
+  and `pasteSpecial` in JS: paste values, formulas, formats, or either with
+  number formats; add, subtract, multiply or divide into the cells under;
+  skip blanks; transpose. Values pasted over their own block turn formulas
+  into results.
+- `progress::Options::codepage(page)`, and the same as the sixth argument of
+  `Book.read` and `Workbook.read` in JS: the code page in which to read the
+  text of an Excel 5 or 95 workbook that has no `CODEPAGE` record. Excel
+  reads such a file in the code page of its system; without the option the
+  reader assumes 1252, and Russian comes back as `Ðàñ÷åò`. A workbook that
+  names its page is still read in it, unlike `read_xls_from_in`, which
+  overrides the record.
+- `Book.forEachRow` and `Workbook.forEachRow` take `maxExpanded` and
+  `codepage` after `formatted`, as `Book.read` does.
+- `progress::Options::streaming_every_sheet(sink)`, and `null` for the sheet
+  of `forEachRow`: every sheet goes to the sink one after another and no
+  grid is kept. `streaming(sheet, sink)` still reads every other sheet
+  whole, so a workbook whose sheets do not fit in memory together could not
+  be read at all; an export of 1.29 GB and 43 sheets now reads in Node at a
+  2.7 GB peak. `RowBatch::index` says which sheet a row is from, and the JS
+  callback gets it as its third argument.
+- `Book.readRows(bytes, options, callback)` and `Workbook.readRows`: the
+  stream of `forEachRow` handed over as `RowBlock`s of about 64K cells,
+  values in typed arrays and all text in one string, instead of a JS array
+  per row. `getRowsAt(sheet, first, count, formatted?)` packs rows of a read
+  workbook the same way. A full pass over a 70 MB xlsx with numbers shown:
+  8.7 s against 15.4 s for `forEachRow`.
+- `formatted: "numbers"` in `getRowAt`, `forEachRow` and the row blocks:
+  displayed text for number cells only, `""` for the rest.
+- Python: `open`, `load`, `Book.open` and `Book.from_bytes` take `codepage`
+  and `max_expanded` by name.
+- `reader::ods::read_ods_from_limited`, the ods reader with the expansion cap
+  given, as xlsx and xlsb have it.
+
+### Changed
+
+- `Book.read`, `forEachRow` and `readRows` grow wasm memory once before
+  reading a file of 1 MB or more, by eight times its size up to 1 GiB.
+  V8 ran a full garbage collection on every 64 KB step of growth, about
+  3,700 of them on a 70 MB xlsx; `Book.read` of it takes 6.8 s, not 8.9 s.
+
+### Fixed
+
+- Renaming or removing a sheet rewrites the formulas of data validation
+  lists, conditional formats, form control links and table column formulas,
+  as it does cell formulas: a drop-down reading `Lists!$A$1:$A$5` used to
+  keep the old name after `Lists` was renamed. Inserting and removing rows
+  and columns moves the references in those formulas too; before, only the
+  cells the rules cover moved.
+- An ods read through `read_bytes_limited` and `Book.read` kept the default
+  512 MB expansion cap whatever cap was given, and refused a package past it
+  however it compressed. It now takes the cap given and the same rule as
+  xlsx: past the cap, only a package that expands more than a hundred times
+  its size is refused.
+
 ## 0.21.0
 
 ### Added

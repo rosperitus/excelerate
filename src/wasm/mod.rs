@@ -60,6 +60,40 @@ pub struct Book {
 /// The callback is handed `{ stage, done, total, what, fraction }`; anything
 /// it throws is dropped, because a progress report failing is not a reason to
 /// fail the read or the write it was watching.
+/// The cap on how far a zipped package may expand, which stops a zip bomb. A
+/// caller who knows where the file came from can raise it; the number crosses
+/// as an `f64` because JS has no `u64`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a byte count from JS is a whole positive number"
+)]
+pub(crate) fn expansion_limit(max_expanded: Option<f64>) -> u64 {
+    max_expanded.map_or(crate::reader::xlsx::MAX_UNCOMPRESSED_SIZE, |n| n as u64)
+}
+
+/// Grows wasm memory once, up front, before reading `len` bytes of a file.
+///
+/// dlmalloc grows the memory a 64 KB page run at a time, and V8 answers every
+/// `memory.grow` with a full garbage collection: about 3,700 of them while a
+/// 70 MB xlsx reads, 14 % of the time. Taking the room in one allocation and
+/// giving it straight back leaves it free inside dlmalloc, so the read grows
+/// nothing. Small files skip it: they grow a few times at most, and a caller
+/// reading thousands of them should not pay for a big heap. A reservation
+/// that does not fit is simply not made.
+///
+/// ponytail: the size is a guess from the file (eight times it, at most
+/// 1 GiB); a read that needs more grows page by page past it again.
+fn reserve(len: usize) {
+    if len < 1 << 20 {
+        return;
+    }
+    let mut room = Vec::<u8>::new();
+    let _ = room.try_reserve_exact(len.saturating_mul(8).min(1 << 30));
+    // Without the black box the allocation and its free are optimised away.
+    drop(std::hint::black_box(room));
+}
+
 fn reporter(callback: &js_sys::Function) -> impl Fn(crate::progress::Progress<'_>) + '_ {
     move |progress| {
         let stage = match progress.stage {
@@ -111,7 +145,9 @@ impl Book {
     /// settles what the bytes cannot say (a `.csv` against a `.html`) and names
     /// the sheet of a SYLK file. `password` opens a workbook saved with a
     /// password to open; without it only one encrypted to be opened
-    /// read-only reads.
+    /// read-only reads. `codepage` is the Windows code page, 1251 for
+    /// Cyrillic, in which to read the text of an Excel 5 or 95 workbook that
+    /// does not name its own; a workbook that does is read in its own.
     #[expect(
         clippy::needless_pass_by_value,
         reason = "an optional string crosses the wasm boundary owned"
@@ -122,16 +158,9 @@ impl Book {
         max_expanded: Option<f64>,
         on_progress: Option<js_sys::Function>,
         password: Option<String>,
+        codepage: Option<u16>,
     ) -> Result<Self, JsError> {
-        // The cap on how far a zipped package may expand, which stops a zip
-        // bomb. A caller who knows where the file came from can raise it; the
-        // number crosses as an `f64` because JS has no `u64`.
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "a byte count from JS is a whole positive number"
-        )]
-        let limit = max_expanded.map_or(crate::reader::xlsx::MAX_UNCOMPRESSED_SIZE, |n| n as u64);
+        let limit = expansion_limit(max_expanded);
         // Only xlsx reports its progress: the other readers take a slice and
         // are done.
         let report = on_progress.as_ref().map(reporter);
@@ -142,6 +171,10 @@ impl Book {
         if let Some(password) = &password {
             options = options.password(password);
         }
+        if let Some(page) = codepage {
+            options = options.codepage(page);
+        }
+        reserve(bytes.len());
         crate::reader::read_bytes_limited_with(bytes, name.as_deref(), limit, &options)
             .map(Self::wrap)
             .map_err(js)

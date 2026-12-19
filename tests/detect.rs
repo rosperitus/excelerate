@@ -167,6 +167,19 @@ fn a_package_that_expands_like_a_bomb_is_refused() {
     );
 }
 
+/// An ods takes the cap the caller gives, as xlsx and xlsb do: the reader
+/// used to check it against the default whatever was asked.
+#[test]
+fn an_ods_takes_the_expansion_cap_given() {
+    use excelerate::reader::{read_bytes, read_bytes_limited};
+
+    // rich.ods with 20 MB of zeros beside it: past 1 MB, and over 800 to one.
+    let bytes = std::fs::read("tests/fixtures/highly_compressed.ods").unwrap();
+    assert!(read_bytes_limited(&bytes, None, 1 << 20).is_err());
+    assert!(read_bytes_limited(&bytes, None, 64 << 20).is_ok());
+    assert!(read_bytes(&bytes, None).is_ok());
+}
+
 /// Part names in a package are separated by a forward slash, but writers on
 /// Windows have shipped packages spelled `xl\workbook.xml`. Excel opens those,
 /// and so does this reader.
@@ -262,4 +275,49 @@ fn a_format_that_cannot_stream_hands_over_the_same_rows() {
     .unwrap();
     assert_eq!(seen.into_inner(), vec![(1, 2), (3, 3)]);
     assert_eq!(book.sheet(0).unwrap().len(), 0, "the grid is not kept");
+}
+
+/// Every sheet goes to one sink, each row tagged with its sheet, and no grid
+/// is kept: the read for a workbook whose sheets do not fit in memory at once.
+/// xlsx streams; ods is read whole and its rows handed over the same way.
+#[test]
+fn every_sheet_can_be_streamed_to_one_sink() {
+    use excelerate::CellRef;
+    use excelerate::model::{Spreadsheet, Worksheet};
+    use excelerate::progress::{Options, RowBatch};
+    use std::cell::RefCell;
+
+    let mut book = Spreadsheet::new();
+    let at = |a1: &str| CellRef::parse(a1).unwrap();
+    book.sheet_mut(0).unwrap().set(at("A1"), "first");
+    book.sheet_mut(0).unwrap().set(at("A3"), 3.0);
+    let second = book.add_sheet(Worksheet::new("Second").unwrap()).unwrap();
+    book.sheet_mut(second).unwrap().set(at("B2"), "second");
+
+    let mut xlsx = Vec::new();
+    excelerate::writer::write_xlsx_to(&book, std::io::Cursor::new(&mut xlsx)).unwrap();
+    let mut ods = Vec::new();
+    excelerate::writer::write_ods_to(&book, std::io::Cursor::new(&mut ods)).unwrap();
+
+    for (bytes, name) in [(xlsx, "book.xlsx"), (ods, "book.ods")] {
+        let seen: RefCell<Vec<(usize, u32)>> = RefCell::new(Vec::new());
+        let sink = |batch: &RowBatch<'_>| {
+            if batch.sheet.row_cells(batch.row).count() > 0 {
+                seen.borrow_mut().push((batch.index, batch.row.index() + 1));
+            }
+        };
+        let read = excelerate::reader::read_bytes_limited_with(
+            &bytes,
+            Some(name),
+            u64::MAX,
+            &Options::new().streaming_every_sheet(&sink),
+        )
+        .unwrap();
+        assert_eq!(seen.into_inner(), vec![(0, 1), (0, 3), (1, 2)], "{name}");
+        assert_eq!(read.sheets().len(), 2, "{name}");
+        assert!(
+            read.sheets().iter().all(Worksheet::is_empty),
+            "{name} keeps no cells"
+        );
+    }
 }

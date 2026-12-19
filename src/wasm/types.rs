@@ -13,7 +13,8 @@ export type CellValue = number | string | boolean | null;
 export type CellGrid = CellValue[][];
 /**
  * One row with its styling, as `getRowAt` returns it. `formatted` is `null`
- * when the call asked for values alone. `bold` is one byte per cell, 0 or 1.
+ * when the call asked for values alone, and `""` for every cell but numbers
+ * when it asked for `"numbers"`. `bold` is one byte per cell, 0 or 1.
  */
 export interface SheetRow {
   values: CellValue[];
@@ -21,6 +22,43 @@ export interface SheetRow {
   bold: Uint8Array;
   indent: Uint32Array;
   hidden: boolean;
+}
+/**
+ * Which cells get their displayed text: all (`true`, the default), none
+ * (`false`), or number cells only (`"numbers"`), dates among them.
+ */
+export type Formatted = boolean | "numbers";
+/**
+ * Many rows of one sheet packed into typed arrays, as `readRows` and
+ * `getRowsAt` hand them over. Row `r` is row number `rows[r]` and holds the
+ * cells from `rowEnds[r - 1]` (0 for the first) to `rowEnds[r]`, column 1
+ * first. Cell `i` has kind `kinds[i]`: 0 empty, 1 number, 2 text, 3 boolean,
+ * 4 error. A number or boolean (1 or 0) is `numbers[i]`; a text or error code
+ * is `text.slice(textEnds[i - 1], textEnds[i])`, and the displayed text is
+ * cut from `formatted` by `formattedEnds` the same way. `formatted` and
+ * `formattedEnds` are `null` when the call asked for values alone.
+ */
+export interface RowBlock {
+  sheet: number;
+  rows: Uint32Array;
+  rowEnds: Uint32Array;
+  hidden: Uint8Array;
+  kinds: Uint8Array;
+  numbers: Float64Array;
+  text: string;
+  textEnds: Uint32Array;
+  formatted: string | null;
+  formattedEnds: Uint32Array | null;
+  bold: Uint8Array;
+  indent: Uint32Array;
+}
+/** What `readRows` takes besides the bytes; the names `forEachRow` uses. */
+export interface ReadRowsOptions {
+  name?: string;
+  sheet?: number;
+  formatted?: Formatted;
+  maxExpanded?: number;
+  codepage?: number;
 }
 /** Where a drawing object sits, in the 1-based numbers a user sees. */
 export interface ObjectAnchor {
@@ -362,6 +400,17 @@ export interface SortRangeOptions {
   header?: boolean;
   /** Reorder columns left to right instead of rows. */
   byColumns?: boolean;
+}
+/** What `pasteSpecial` pastes, and how. */
+export interface PasteSpecialOptions {
+  /** What of the copied cells is pasted; `"all"` when left out. */
+  paste?: "all" | "formulas" | "values" | "formats" | "formulasAndNumberFormats" | "valuesAndNumberFormats";
+  /** How a pasted number meets the one under it; replaces it when left out. */
+  operation?: "none" | "add" | "subtract" | "multiply" | "divide";
+  /** An empty copied cell leaves the cell under it alone. */
+  skipBlanks?: boolean;
+  /** Rows become columns. */
+  transpose?: boolean;
 }
 /**
  * Styles to write over a rectangle, as `setRangeStyles` takes them: `grid`

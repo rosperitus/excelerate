@@ -64,6 +64,10 @@ impl Progress<'_> {
 pub struct RowBatch<'a> {
     /// Which row this is.
     pub row: crate::coordinate::Row,
+    /// The position of the sheet in the workbook, from 0. With
+    /// [`Options::streaming_every_sheet`] this is how rows of different
+    /// sheets are told apart.
+    pub index: usize,
     /// The sheet being read. Its cells are this row's and no others; the rest
     /// of it - merges, column runs, row properties - is whatever the part has
     /// said so far.
@@ -102,10 +106,13 @@ pub type RowSink<'a> = &'a dyn Fn(&RowBatch<'_>);
 pub struct Options<'a> {
     /// Where to report progress, if anywhere.
     progress: Option<&'a dyn Fn(Progress<'_>)>,
-    /// Which sheet to stream row by row, and where its rows go.
-    rows: Option<(usize, RowSink<'a>)>,
+    /// Which sheet to stream row by row, `None` for every sheet, and where
+    /// the rows go.
+    rows: Option<(Option<usize>, RowSink<'a>)>,
     /// The password to open an encrypted workbook with.
     password: Option<&'a str>,
+    /// The code page of BIFF5 text when the workbook does not name one.
+    codepage: Option<u16>,
     /// The caller's own functions, if any. Only a build with the formula
     /// engine has anywhere to put them.
     #[cfg(feature = "formulas")]
@@ -147,7 +154,20 @@ impl<'a> Options<'a> {
     #[must_use]
     pub fn streaming(self, sheet: usize, sink: RowSink<'a>) -> Self {
         Self {
-            rows: Some((sheet, sink)),
+            rows: Some((Some(sheet), sink)),
+            ..self
+        }
+    }
+
+    /// Streams every sheet to `sink`, one after another, and builds no grid
+    /// at all: [`RowBatch::index`] says which sheet a row is from. This is
+    /// the read for a workbook whose sheets together do not fit in memory,
+    /// where [`Options::streaming`] still holds every sheet but one. The
+    /// workbook comes back with its sheets and their settings, and no cells.
+    #[must_use]
+    pub fn streaming_every_sheet(self, sink: RowSink<'a>) -> Self {
+        Self {
+            rows: Some((None, sink)),
             ..self
         }
     }
@@ -169,17 +189,47 @@ impl<'a> Options<'a> {
         self.password
     }
 
-    /// The sheet being streamed and its sink, if any.
+    /// Reads the text of a BIFF5 workbook (Excel 5 and 95) in `page` when the
+    /// workbook has no `CODEPAGE` record of its own. Excel reads such a file
+    /// in the code page of the system it runs on, which the bytes do not
+    /// record; without this the reader assumes 1252, and Cyrillic comes back
+    /// as `Ðàñ÷åò`. A record in the file still wins: a workbook that says
+    /// Mac Roman is read in Mac Roman. To override the record too, see
+    /// [`crate::reader::xls::read_xls_from_in`]. Other formats ignore it.
+    #[must_use]
+    pub fn codepage(self, page: u16) -> Self {
+        Self {
+            codepage: Some(page),
+            ..self
+        }
+    }
+
+    /// The code page given for BIFF5 text, if any.
+    #[must_use]
+    pub const fn given_codepage(&self) -> Option<u16> {
+        self.codepage
+    }
+
+    /// The sheet being streamed and its sink, if one sheet is. `None` when
+    /// every sheet is: see [`Options::streams_every_sheet`].
     #[must_use]
     pub fn streamed(&self) -> Option<(usize, RowSink<'a>)> {
         self.rows
+            .and_then(|(sheet, sink)| sheet.map(|sheet| (sheet, sink)))
     }
 
-    /// The sink for `sheet`, when that is the sheet being streamed.
+    /// The sink, if every sheet is being streamed to it.
+    #[must_use]
+    pub fn streams_every_sheet(&self) -> Option<RowSink<'a>> {
+        self.rows
+            .and_then(|(sheet, sink)| sheet.is_none().then_some(sink))
+    }
+
+    /// The sink for `sheet`, when that sheet is being streamed.
     #[must_use]
     pub fn row_sink(&self, sheet: usize) -> Option<RowSink<'a>> {
         self.rows
-            .and_then(|(wanted, sink)| (wanted == sheet).then_some(sink))
+            .and_then(|(wanted, sink)| wanted.is_none_or(|wanted| wanted == sheet).then_some(sink))
     }
 
     /// Lends the operation these functions.

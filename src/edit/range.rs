@@ -487,7 +487,7 @@ fn moved_merges(
 
 /// Puts merges on the target sheet, clearing whatever crossed the area they
 /// land on: two overlapping merges are a file Excel repairs.
-fn place_merges(book: &mut Spreadsheet, sheet: usize, area: Range, merges: Vec<Range>) {
+pub(super) fn place_merges(book: &mut Spreadsheet, sheet: usize, area: Range, merges: Vec<Range>) {
     let Some(ws) = book.sheet_mut(sheet) else {
         return;
     };

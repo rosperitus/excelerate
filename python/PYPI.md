@@ -43,6 +43,22 @@ date format.
 Reading, writing and recalculating release the interpreter lock, so other
 threads run while a large workbook loads.
 
+`open` and `load` take three options by name:
+
+```python
+wb = excelerate.open("locked.xlsx", password="secret")
+wb = excelerate.open("export.xls", codepage=1251)
+wb = excelerate.open("huge.xlsx", max_expanded=4 << 30)
+```
+
+`codepage` is for an xls from Excel 5 or 95 that does not name its code page:
+Excel reads one in the code page of its system, and without the option it
+reads as 1252, so Russian comes back as `Ðàñ÷åò`. A file that names its page
+keeps it, and other formats ignore the option. `max_expanded` raises the
+512 MB a zipped package (xlsx, xlsb, ods) may expand to. That cap only stops
+a package that also compresses more than a hundred to one, so an ordinary
+large workbook reads without it.
+
 ## Building
 
 ```text

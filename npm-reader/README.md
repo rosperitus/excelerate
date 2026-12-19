@@ -36,6 +36,8 @@ book.getRange(0, "A1:D20");
 book.getRowAt(0, 3);          // { values, formatted, bold, indent, hidden }
 book.getRowAt(0, 3, false);   // the same without the displayed text, which is
                               // a string per cell nobody asked for
+book.getRowAt(0, 3, "numbers"); // displayed text for numbers and dates only,
+                                // "" for every other cell
 ```
 
 ## In the browser
@@ -53,6 +55,21 @@ const book = Book.read(new Uint8Array(await file.arrayBuffer()), file.name);
 
 The server should send the `.wasm` as `application/wasm`. Without a bundler,
 an import map pointing at `@rosperitus/excelerate-reader/web/excelerate.js` does the same.
+
+## Excel 95 files in Cyrillic
+
+An xls from Excel 5 or 95 stores its text as bytes in a Windows code page and
+usually names the page in the file. Some exports leave it out, and Excel then
+reads them in the code page of the system it runs on. The bytes do not say
+which that was, so the reader assumes 1252 and Russian text comes back as
+`Ðàñ÷åò`. Name the page as the sixth argument:
+
+```js
+const book = Book.read(bytes, "export.xls", undefined, undefined, undefined, 1251);
+```
+
+A file that names its own page is still read in that page, and every other
+format ignores the argument, so it is safe to pass on every read.
 
 ## Reading a big sheet without holding it
 
@@ -75,6 +92,72 @@ rows of 39 MB, 344 MB and 7.1 s against 547 MB and 8.4 s. A callback that
 throws is not called again, and its error comes out of `forEachRow`. Only
 xlsx streams; any other format is read whole first and then handed over the
 same way, so the callback sees the same rows but nothing is saved.
+
+After `formatted` come the two read options `Book.read` takes,
+`maxExpanded` and `codepage`, in that order:
+
+```js
+Book.forEachRow(bytes, "big.xlsx", 0, onRow, false, 4 * 1024 ** 3);
+Book.forEachRow(bytes, "export.xls", 0, onRow, false, undefined, 1251);
+```
+
+## Rows in packed blocks
+
+A row from `forEachRow` or `getRowAt` is a JS array built one cell at a time
+across the wasm boundary. On 12 million cells that building is most of the
+time. `readRows` hands rows over in blocks of about 64 thousand cells
+instead, each kind of field in one typed array and all text in one string:
+
+```js
+Book.readRows(bytes, { name: "report.xlsx", sheet: 0, formatted: "numbers" }, (block) => {
+  let cell = 0;
+  block.rows.forEach((row, r) => {
+    for (; cell < block.rowEnds[r]; cell++) {
+      const from = cell ? block.textEnds[cell - 1] : 0;
+      switch (block.kinds[cell]) {
+        case 1: block.numbers[cell]; break;                          // number
+        case 2: block.text.slice(from, block.textEnds[cell]); break; // text
+        case 3: block.numbers[cell] === 1; break;                    // boolean
+        case 4: block.text.slice(from, block.textEnds[cell]); break; // error, "#N/A"
+        // 0: empty
+      }
+    }
+  });
+});
+```
+
+The displayed text is cut from `block.formatted` by `block.formattedEnds` the
+same way; `bold`, `indent` are per cell and `hidden` per row. The options are
+`forEachRow`'s arguments by name, and a block holds one sheet, named by
+`block.sheet`; leave `sheet` out to stream every sheet. For a workbook
+already read, `book.getRowsAt(sheet, first, count, formatted)` packs the
+same block.
+
+On the million-row file of 70 MB, with every cell decoded in JS as above,
+`readRows` takes 8.7 s against 15.4 s for `forEachRow` with the displayed
+text; `Book.read` and then `getRowsAt` in blocks of 4,096 rows take 9.2 s
+against 17.2 s for `getRowAt` row by row (17.12.2026, Node 24).
+
+## A workbook too big to hold
+
+`forEachRow` with one sheet still reads every other sheet into memory, and
+wasm has 4 GB of it. A workbook whose sheets do not fit together needs
+`null` for the sheet: every sheet then goes to the callback one after
+another, with its position as the third argument, and no grid is kept.
+
+```js
+Book.forEachRow(bytes, "export.xlsx", null, (row, data, sheet) => {
+  // sheet is the sheet's position, from 0
+}, false);
+```
+
+An export of 1.29 GB with 43 sheets, 8.1 GB of XML and 7.9 million rows,
+failed both `read` and one-sheet `forEachRow` once memory ran out
+(`RuntimeError: unreachable`). With `null` it read in 120 s, the Node
+process peaking at 2.7 GB: the file twice, once in JS and once copied into
+wasm, and little else (16.12.2026, Node 24). The copy is also the ceiling:
+the whole file has to sit in wasm's 4 GB, so a file near that size does not
+read at all.
 
 ## Reading many small files
 

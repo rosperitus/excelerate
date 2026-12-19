@@ -193,6 +193,7 @@ class Book {
   constructor();
   static read(bytes: Uint8Array, name?: string | null, maxExpanded?: number | null, onProgress?: (p: Progress) => void): Book;
   static readCsv(bytes: Uint8Array, options: CsvOptions): Book;   // shape stated, not guessed
+  static readRows(bytes: Uint8Array, options: ReadRowsOptions, callback: (block: RowBlock) => void): Book; // rows in packed blocks
 
   // Sheets
   sheetNames(): string[];
@@ -250,7 +251,8 @@ class Book {
   setColumnHidden(sheet: number, column: number, hidden: boolean): void;
   setRowHidden(sheet: number, row: number, hidden: boolean): void;
   setSheetVisibility(sheet: number, state: "visible" | "hidden" | "veryHidden"): void;
-  getRowAt(sheet: number, row: number, formatted?: boolean): SheetRow;
+  getRowAt(sheet: number, row: number, formatted?: Formatted): SheetRow;  // true, false or "numbers"
+  getRowsAt(sheet: number, first: number, count: number, formatted?: Formatted): RowBlock; // packed
 
   // The grid itself: formulas everywhere in the workbook follow the cells they
   // read, and so do merges, links, validations, tables and drawings
@@ -265,9 +267,15 @@ class Book {
   removeColumnsMany(sheet: number, places: [number, number][]): void;
   copyRange(sheet: number, range: string, to: string, toSheet?: number): void;   // formulas rewritten
   moveRange(sheet: number, range: string, to: string, toSheet?: number): void;   // formulas kept, references follow
+  pasteSpecial(sheet: number, range: string, to: string, options: PasteSpecialOptions, toSheet?: number): void;
+  // options: { paste?: "all" | "formulas" | "values" | "formats" | "formulasAndNumberFormats"
+  //   | "valuesAndNumberFormats", operation?: "add" | "subtract" | "multiply" | "divide",
+  //   skipBlanks?: boolean, transpose?: boolean }; `to` is a cell or an area the block repeats over;
+  //   values over the range itself = formulas to values
   insertCells(sheet: number, range: string, shift: "down" | "right", copyOrigin?: CopyOrigin): void;
   removeCells(sheet: number, range: string, shift: "up" | "left"): void;
   moveSheet(from: number, to: number): void;
+  copySheet(sheet: number, title: string): number;  // appended; the copy's formulas read the copy, tables renamed
 
   // Sorting and filling, as Excel's Data - Sort, Ctrl+D and the fill handle
   sortRange(sheet: number, range: string, keys: SortKeys, options?: SortRangeOptions): void;
@@ -389,6 +397,11 @@ missing sheet, a truncated package.
   to it eventually, but in a loop over many files, release it deliberately:
   `book.free()`, or `using book = Book.read(...)` with explicit resource
   management.
+- **Excel 95 files in Cyrillic.** An xls from Excel 5 or 95 that does not
+  name its code page reads as 1252, and Russian comes back as `Ðàñ÷åò`.
+  `Book.read(bytes, name, undefined, undefined, undefined, 1251)` reads such
+  a file in 1251; a file that names its page keeps it, and other formats
+  ignore the argument.
 - **Many small files.** `Book.read` takes well under a millisecond on a file
   under 50 KB, while a Node process that reads one file and exits takes about
   50 ms. Read the whole batch in one process; for more, split it across a

@@ -98,3 +98,23 @@ def test_a_frame_for_pandas():
     assert isinstance(frame, pd.DataFrame)
     assert list(frame.columns) == ["name", "qty"]
     assert frame["qty"].sum() == 3
+
+
+def test_an_excel_95_workbook_reads_in_the_code_page_given():
+    # One cell, the byte 0xC0, and no CODEPAGE record: À in 1252, А in 1251.
+    path = FIXTURES / "biff5_no_codepage.xls"
+    assert excelerate.open(path)["S"]["A1"].value == "À"
+    assert excelerate.open(path, codepage=1251)["S"]["A1"].value == "А"
+    data = path.read_bytes()
+    assert excelerate.load(data, "old.xls", codepage=1251)["S"]["A1"].value == "А"
+
+
+def test_max_expanded_caps_how_far_a_package_may_unpack():
+    # sample.xlsx with 20 MB of zeros beside it, over 800 to one. A package
+    # that compresses like an ordinary one is read past the cap; this one is
+    # stopped by it.
+    path = FIXTURES / "highly_compressed.xlsx"
+    with pytest.raises(excelerate.ExcelerateError):
+        excelerate.open(path, max_expanded=1 << 20)
+    assert excelerate.open(path).sheetnames
+    assert excelerate.load(path.read_bytes(), max_expanded=64 << 20).sheetnames

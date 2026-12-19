@@ -14,9 +14,11 @@ mod extension;
 mod filter;
 mod flash;
 mod outline;
+mod paste;
 mod pivot;
 mod range;
 mod series;
+mod sheet;
 
 pub use data::{
     ConsolidateSource, Deduplicated, FilterOutput, SplitBy, advanced_filter, consolidate,
@@ -29,12 +31,14 @@ pub use outline::{
     column_groups, expand_columns, expand_rows, group_columns, group_rows, row_groups,
     show_outline_level, subtotal, ungroup_columns, ungroup_rows,
 };
+pub use paste::{Paste, PasteOperation, PasteSpecial, paste_special};
 pub use pivot::{PivotCaptions, eval_pivot_formula, refresh_all_pivots, refresh_pivot};
 pub use range::{
     SortBy, SortKey, SortOptions, copy_range, fill, insert_cells, insert_cells_with, move_range,
     move_sheet, remove_cells, sort_range, sort_range_with, sort_table,
 };
 pub use series::{fill_series, fill_series_back};
+pub use sheet::copy_sheet;
 
 use crate::coordinate::{
     CellRef, Col, MAX_COL, MAX_ROW, Range, Row, parse_ref_at, scan_formula, scan_references,
@@ -565,6 +569,9 @@ fn apply(book: &mut Spreadsheet, sheet: usize, shift: &Shift) -> Result<()> {
                 cached: None,
             };
         }
+        for formula in rule_formulas(target) {
+            *formula = adjust(formula, shift, &title, own == &title);
+        }
     }
     for name in &mut book.defined_names {
         let own = name.sheet.and_then(|i| names.get(i)) == Some(&title);
@@ -1032,6 +1039,9 @@ fn rewrite_qualifiers(book: &mut Spreadsheet, rename: impl Fn(&[String]) -> Opti
                 cached: None,
             };
         }
+        for formula in rule_formulas(target) {
+            *formula = scan_formula(formula, |_, _| None, &rename);
+        }
     }
     for name in &mut book.defined_names {
         name.formula = scan_formula(&name.formula, |_, _| None, &rename);
@@ -1053,6 +1063,32 @@ fn rewrite_qualifiers(book: &mut Spreadsheet, rename: impl Fn(&[String]) -> Opti
             ));
         }
     }
+}
+
+/// The formulas a sheet keeps outside its cells: validation and conditional
+/// format rules, the cells form controls link to, table column formulas.
+/// Every edit that rewrites the formulas of the cells owes these the same.
+fn rule_formulas(sheet: &mut Worksheet) -> impl Iterator<Item = &mut String> {
+    let validations = sheet
+        .data_validations
+        .iter_mut()
+        .flat_map(|v| [&mut v.formula1, &mut v.formula2]);
+    let formats = sheet
+        .conditional_formats
+        .iter_mut()
+        .flat_map(|f| &mut f.rules)
+        .flat_map(|r| &mut r.formulas);
+    let controls = sheet
+        .controls
+        .iter_mut()
+        .flat_map(|c| [&mut c.linked_cell, &mut c.input_range])
+        .flatten();
+    let columns = sheet
+        .tables
+        .iter_mut()
+        .flat_map(|t| &mut t.columns)
+        .filter_map(|c| c.calculated_formula.as_mut());
+    validations.chain(formats).chain(controls).chain(columns)
 }
 
 /// Runs `rewrite` over what every sparkline of the workbook reads, with the
