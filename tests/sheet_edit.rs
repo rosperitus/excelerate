@@ -155,3 +155,47 @@ fn the_active_tab_stays_in_range() {
     remove_sheet(&mut wb, 3).unwrap();
     assert_eq!(wb.active_sheet().unwrap().title(), "Отчёт 2024");
 }
+
+/// A drop-down reading a list on another sheet, and a rule painting by it.
+fn with_rules() -> Spreadsheet {
+    use excelerate::model::{CfRule, ConditionalFormat, DataValidation};
+    let mut wb = book(&[]);
+    let main = wb.sheet_mut(0).unwrap();
+    main.data_validations.push(DataValidation {
+        sqref: vec![excelerate::Range::parse("A1:A9").unwrap()],
+        formula1: "Data!$A$1:$A$5".into(),
+        ..DataValidation::default()
+    });
+    main.conditional_formats.push(ConditionalFormat {
+        sqref: vec![excelerate::Range::parse("B1:B9").unwrap()],
+        rules: vec![CfRule {
+            formulas: vec!["B1>Data!$C$1".into()],
+            ..CfRule::default()
+        }],
+    });
+    wb
+}
+
+#[test]
+fn renaming_follows_validation_lists_and_rule_formulas() {
+    let mut wb = with_rules();
+    rename_sheet(&mut wb, 1, "Lists").unwrap();
+    let main = wb.sheet(0).unwrap();
+    assert_eq!(main.data_validations[0].formula1, "Lists!$A$1:$A$5");
+    assert_eq!(
+        main.conditional_formats[0].rules[0].formulas[0],
+        "B1>Lists!$C$1"
+    );
+}
+
+#[test]
+fn removing_breaks_validation_lists_like_any_reference() {
+    let mut wb = with_rules();
+    remove_sheet(&mut wb, 1).unwrap();
+    let main = wb.sheet(0).unwrap();
+    assert_eq!(main.data_validations[0].formula1, "#REF!$A$1:$A$5");
+    assert_eq!(
+        main.conditional_formats[0].rules[0].formulas[0],
+        "B1>#REF!$C$1"
+    );
+}

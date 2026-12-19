@@ -401,6 +401,17 @@ export interface SortRangeOptions {
   /** Reorder columns left to right instead of rows. */
   byColumns?: boolean;
 }
+/** What `pasteSpecial` pastes, and how. */
+export interface PasteSpecialOptions {
+  /** What of the copied cells is pasted; `"all"` when left out. */
+  paste?: "all" | "formulas" | "values" | "formats" | "formulasAndNumberFormats" | "valuesAndNumberFormats";
+  /** How a pasted number meets the one under it; replaces it when left out. */
+  operation?: "none" | "add" | "subtract" | "multiply" | "divide";
+  /** An empty copied cell leaves the cell under it alone. */
+  skipBlanks?: boolean;
+  /** Rows become columns. */
+  transpose?: boolean;
+}
 /**
  * Styles to write over a rectangle, as `setRangeStyles` takes them: `grid`
  * points into `styles`, and `null` or `-1` leaves its cell as it is. What

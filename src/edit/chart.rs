@@ -14,7 +14,7 @@
 //! and a chart on one sheet is free to read another, so the rewrite is by the
 //! name in the reference rather than by the part it sits in.
 
-use crate::model::Spreadsheet;
+use crate::model::{Spreadsheet, Worksheet};
 
 /// Rewrites every series reference in every chart of the workbook.
 #[expect(
@@ -47,39 +47,43 @@ pub(super) fn rewrite_series(book: &mut Spreadsheet, rewrite: impl Fn(&str) -> S
 /// say the same thing, and the bytes are still what gets written.
 pub(super) fn rewrite_model(book: &mut Spreadsheet, rewrite: impl Fn(&str) -> String) {
     for index in 0..book.sheets().len() {
-        let Some(sheet) = book.sheet_mut(index) else {
-            continue;
-        };
-        for chart in &mut sheet.charts {
-            let untouched = chart.is_unchanged();
-            for formula in chart.formulas_mut() {
+        if let Some(sheet) = book.sheet_mut(index) {
+            rewrite_sheet_model(sheet, &rewrite);
+        }
+    }
+}
+
+/// [`rewrite_model`] for the charts of one sheet.
+pub(super) fn rewrite_sheet_model(sheet: &mut Worksheet, rewrite: &impl Fn(&str) -> String) {
+    for chart in &mut sheet.charts {
+        let untouched = chart.is_unchanged();
+        for formula in chart.formulas_mut() {
+            *formula = rewrite(formula);
+        }
+        for markup in chart.markups_mut() {
+            *markup = map_series(markup, rewrite);
+        }
+        if untouched {
+            chart.settle();
+        }
+    }
+    for chart in &mut sheet.extended_charts {
+        let untouched = chart.is_unchanged();
+        let texts = chart
+            .title
+            .iter_mut()
+            .chain(chart.series.iter_mut().flat_map(|s| &mut s.name));
+        for text in texts {
+            if let crate::model::chart::ChartText::Reference { formula, .. } = text {
                 *formula = rewrite(formula);
-            }
-            for markup in chart.markups_mut() {
-                *markup = map_series(markup, &rewrite);
-            }
-            if untouched {
-                chart.settle();
             }
         }
-        for chart in &mut sheet.extended_charts {
-            let untouched = chart.is_unchanged();
-            let texts = chart
-                .title
-                .iter_mut()
-                .chain(chart.series.iter_mut().flat_map(|s| &mut s.name));
-            for text in texts {
-                if let crate::model::chart::ChartText::Reference { formula, .. } = text {
-                    *formula = rewrite(formula);
-                }
-            }
-            let dimensions = chart.series.iter_mut().flat_map(|s| &mut s.dimensions);
-            for formula in dimensions.filter_map(|d| d.formula.as_mut()) {
-                *formula = rewrite(formula);
-            }
-            if untouched {
-                chart.settle();
-            }
+        let dimensions = chart.series.iter_mut().flat_map(|s| &mut s.dimensions);
+        for formula in dimensions.filter_map(|d| d.formula.as_mut()) {
+            *formula = rewrite(formula);
+        }
+        if untouched {
+            chart.settle();
         }
     }
 }
@@ -89,7 +93,7 @@ pub(super) fn rewrite_model(book: &mut Spreadsheet, rewrite: impl Fn(&str) -> St
 /// Excel writes `<c:f>`; excelize writes `<f>` with the chart namespace as the
 /// default. Both mean the same element, so the prefix is ignored and the local
 /// name is what counts.
-fn map_series(xml: &str, rewrite: &impl Fn(&str) -> String) -> String {
+pub(super) fn map_series(xml: &str, rewrite: &impl Fn(&str) -> String) -> String {
     let mut out = String::with_capacity(xml.len());
     let mut rest = xml;
     while let Some(open) = rest.find('<') {

@@ -4,6 +4,17 @@
 
 ### Added
 
+- `edit::copy_sheet(book, sheet, title)`, and `copySheet` in JS: Excel's Move
+  or Copy with "Create a copy". The copy gets its own drawing, chart, picture,
+  comment and pivot parts; its formulas, chart series, validations,
+  conditional formats and names that named the original read the copy; its
+  tables take the next free name. Slicers, timelines and threaded comments
+  stay behind.
+- `edit::paste_special` with `PasteSpecial`, `Paste` and `PasteOperation`,
+  and `pasteSpecial` in JS: paste values, formulas, formats, or either with
+  number formats; add, subtract, multiply or divide into the cells under;
+  skip blanks; transpose. Values pasted over their own block turn formulas
+  into results.
 - `progress::Options::codepage(page)`, and the same as the sixth argument of
   `Book.read` and `Workbook.read` in JS: the code page in which to read the
   text of an Excel 5 or 95 workbook that has no `CODEPAGE` record. Excel
@@ -42,6 +53,12 @@
 
 ### Fixed
 
+- Renaming or removing a sheet rewrites the formulas of data validation
+  lists, conditional formats, form control links and table column formulas,
+  as it does cell formulas: a drop-down reading `Lists!$A$1:$A$5` used to
+  keep the old name after `Lists` was renamed. Inserting and removing rows
+  and columns moves the references in those formulas too; before, only the
+  cells the rules cover moved.
 - An ods read through `read_bytes_limited` and `Book.read` kept the default
   512 MB expansion cap whatever cap was given, and refused a package past it
   however it compressed. It now takes the cap given and the same rule as

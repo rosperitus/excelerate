@@ -267,9 +267,15 @@ class Book {
   removeColumnsMany(sheet: number, places: [number, number][]): void;
   copyRange(sheet: number, range: string, to: string, toSheet?: number): void;   // formulas rewritten
   moveRange(sheet: number, range: string, to: string, toSheet?: number): void;   // formulas kept, references follow
+  pasteSpecial(sheet: number, range: string, to: string, options: PasteSpecialOptions, toSheet?: number): void;
+  // options: { paste?: "all" | "formulas" | "values" | "formats" | "formulasAndNumberFormats"
+  //   | "valuesAndNumberFormats", operation?: "add" | "subtract" | "multiply" | "divide",
+  //   skipBlanks?: boolean, transpose?: boolean }; `to` is a cell or an area the block repeats over;
+  //   values over the range itself = formulas to values
   insertCells(sheet: number, range: string, shift: "down" | "right", copyOrigin?: CopyOrigin): void;
   removeCells(sheet: number, range: string, shift: "up" | "left"): void;
   moveSheet(from: number, to: number): void;
+  copySheet(sheet: number, title: string): number;  // appended; the copy's formulas read the copy, tables renamed
 
   // Sorting and filling, as Excel's Data - Sort, Ctrl+D and the fill handle
   sortRange(sheet: number, range: string, keys: SortKeys, options?: SortRangeOptions): void;

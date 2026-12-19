@@ -737,3 +737,33 @@ fn inserted_cells_that_would_push_content_off_the_sheet_are_refused() {
     // Column C has nothing at the edge.
     insert_cells(&mut book, 0, range("C2:C3"), Axis::Rows).unwrap();
 }
+
+#[test]
+fn rule_formulas_follow_the_rows_they_read() {
+    use excelerate::model::DataValidation;
+    let mut book = Spreadsheet::empty();
+    let mut sheet = Worksheet::new("S").unwrap();
+    sheet.data_validations.push(DataValidation {
+        sqref: vec![range("A1:A1")],
+        formula1: "$Z$5:$Z$9".into(),
+        ..DataValidation::default()
+    });
+    book.add_sheet(sheet).unwrap();
+    let mut other = Worksheet::new("T").unwrap();
+    other.data_validations.push(DataValidation {
+        sqref: vec![range("A1:A1")],
+        formula1: "S!$Z$5:$Z$9".into(),
+        ..DataValidation::default()
+    });
+    book.add_sheet(other).unwrap();
+
+    insert_rows(&mut book, 0, row(1), 2).unwrap();
+    assert_eq!(
+        book.sheet(0).unwrap().data_validations[0].formula1,
+        "$Z$7:$Z$11"
+    );
+    assert_eq!(
+        book.sheet(1).unwrap().data_validations[0].formula1,
+        "S!$Z$7:$Z$11"
+    );
+}

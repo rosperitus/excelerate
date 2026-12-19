@@ -1,12 +1,14 @@
 //! Editing the grid: rows, columns and cells inserted and removed, blocks
-//! copied, moved, sorted and filled, sheets moved and removed. Every one of
+//! copied, pasted, moved, sorted and filled, sheets copied, moved and removed. Every one of
 //! these rewrites formulas across the workbook, so each drops the dependency
 //! index when it succeeds.
 
 use super::convert::{array, col_at, row_at};
 use super::{Book, js};
 use crate::coordinate::{CellRef, Col, Range, Row};
-use crate::edit::{Axis, CopyOrigin, SortBy, SortKey, SortOptions, SplitBy};
+use crate::edit::{
+    Axis, CopyOrigin, Paste, PasteOperation, PasteSpecial, SortBy, SortKey, SortOptions, SplitBy,
+};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -346,6 +348,78 @@ impl Book {
     pub fn fill_right(&mut self, sheet: usize, range: &str) -> Result<(), JsError> {
         let area = Range::parse(range).map_err(js)?;
         let done = crate::edit::fill(&mut self.workbook, sheet, area, Axis::Columns);
+        self.edited(done)
+    }
+
+    /// Copies a sheet to the end of the tab bar under `title` and returns its
+    /// index, as Move or Copy with "Create a copy" does. Formulas on the copy
+    /// that name the original read the copy; the rest of the workbook keeps
+    /// reading the original. Its tables take the next free name (`Sales2`);
+    /// slicers, timelines and threaded comments stay behind.
+    #[wasm_bindgen(js_name = copySheet)]
+    pub fn copy_sheet(&mut self, sheet: usize, title: &str) -> Result<usize, JsError> {
+        let index = crate::edit::copy_sheet(&mut self.workbook, sheet, title).map_err(js)?;
+        self.forget_dependencies();
+        Ok(index)
+    }
+
+    /// Pastes a rectangle of cells as Paste Special does: `paste` is `"all"`
+    /// (the default), `"formulas"`, `"values"`, `"formats"`,
+    /// `"formulasAndNumberFormats"` or `"valuesAndNumberFormats"`;
+    /// `operation` is `"add"`, `"subtract"`, `"multiply"` or `"divide"`;
+    /// `skipBlanks` and `transpose` are the dialog's two boxes. `to` is a cell
+    /// or an area the block is repeated over. `toSheet` defaults to the sheet
+    /// copied from.
+    ///
+    /// ```js
+    /// book.pasteSpecial(0, "B2:B100", "B2", { paste: "values" }); // formulas to values
+    /// book.pasteSpecial(0, "E1", "C2:C100", { paste: "values", operation: "multiply" });
+    /// ```
+    #[wasm_bindgen(js_name = pasteSpecial)]
+    pub fn paste_special(
+        &mut self,
+        sheet: usize,
+        range: &str,
+        to: &str,
+        #[wasm_bindgen(unchecked_param_type = "PasteSpecialOptions")] options: &JsValue,
+        to_sheet: Option<usize>,
+    ) -> Result<(), JsError> {
+        use super::convert::field;
+        let area = Range::parse(range).map_err(js)?;
+        let at = Range::parse(to).map_err(js)?;
+        let text = |name: &str| field(options, name).and_then(|v| v.as_string());
+        let flag = |name: &str| field(options, name).is_some_and(|v| v.is_truthy());
+        let paste = match text("paste").as_deref() {
+            None | Some("all") => Paste::All,
+            Some("formulas") => Paste::Formulas,
+            Some("values") => Paste::Values,
+            Some("formats") => Paste::Formats,
+            Some("formulasAndNumberFormats") => Paste::FormulasAndNumberFormats,
+            Some("valuesAndNumberFormats") => Paste::ValuesAndNumberFormats,
+            Some(other) => return Err(JsError::new(&format!("unknown paste {other:?}"))),
+        };
+        let operation = match text("operation").as_deref() {
+            None | Some("none") => PasteOperation::None,
+            Some("add") => PasteOperation::Add,
+            Some("subtract") => PasteOperation::Subtract,
+            Some("multiply") => PasteOperation::Multiply,
+            Some("divide") => PasteOperation::Divide,
+            Some(other) => return Err(JsError::new(&format!("unknown operation {other:?}"))),
+        };
+        let how = PasteSpecial {
+            paste,
+            operation,
+            skip_blanks: flag("skipBlanks"),
+            transpose: flag("transpose"),
+        };
+        let done = crate::edit::paste_special(
+            &mut self.workbook,
+            sheet,
+            area,
+            to_sheet.unwrap_or(sheet),
+            at,
+            &how,
+        );
         self.edited(done)
     }
 

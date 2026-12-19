@@ -102,6 +102,46 @@ moved cell now names the sheet the cell went to, `=A1` becoming
 other sheet, since a range cannot span two; within one sheet each corner
 inside the block moves on its own.
 
+## Paste Special
+
+`paste_special` is the Paste Special dialog: paste only the values, only the
+formatting, or the formulas without the formatting, combine each pasted
+number with the one under it, skip empty cells, transpose.
+
+```rust
+use excelerate::edit::{Paste, PasteOperation, PasteSpecial, paste_special};
+use excelerate::Range;
+# use excelerate::model::{Spreadsheet, Worksheet};
+# let mut book = Spreadsheet::empty();
+# book.add_sheet(Worksheet::new("Data")?)?;
+// Values pasted over the block itself: its formulas become their results.
+let values = PasteSpecial { paste: Paste::Values, ..PasteSpecial::default() };
+paste_special(&mut book, 0, Range::parse("B2:B100")?, 0, Range::parse("B2")?, &values)?;
+
+// Raise a column by the rate in E1: one cell pasted over an area reaches
+// every cell of it, as in Excel.
+let times = PasteSpecial {
+    paste: Paste::Values,
+    operation: PasteOperation::Multiply,
+    ..PasteSpecial::default()
+};
+paste_special(&mut book, 0, Range::parse("E1")?, 0, Range::parse("C2:C100")?, &times)?;
+
+// Rows become columns.
+let transposed = PasteSpecial { transpose: true, ..PasteSpecial::default() };
+paste_special(&mut book, 0, Range::parse("A1:D1")?, 0, Range::parse("G1")?, &transposed)?;
+# Ok::<(), excelerate::Error>(())
+```
+
+The target is a cell, where the block's corner lands, or an area a whole
+number of blocks wide and high, which the block is repeated over. A pasted
+formula is rewritten for the cell it lands on, as `copy_range` does,
+transposed or not. Pasted values are the results the formulas carry; with the
+`formulas` feature a formula with no result yet is computed first. An
+operation works on numbers, an empty cell counting as 0, and a formula on
+either side makes a formula: `=A1` with 5 added reads `=(A1)+5`. Copied text
+is pasted as it is, and text under the paste stays.
+
 ## Inserting cells, not rows
 
 `insert_cells` moves part of a row, which is what Excel's "Insert Cells" does:
@@ -279,6 +319,37 @@ move_sheet(&mut book, 1, 0)?;   // the report opens first now
 Formulas do not change: a sheet is named, not numbered. What does change is
 every index kept beside them - the active tab, the sheet a defined name
 belongs to - and those are renumbered.
+
+## Copying a sheet
+
+`copy_sheet` is Move or Copy with "Create a copy" ticked. The copy goes to the
+end of the tab bar; `move_sheet` puts it elsewhere.
+
+```rust
+use excelerate::edit::{copy_sheet, move_sheet};
+# use excelerate::model::{Spreadsheet, Worksheet};
+# let mut book = Spreadsheet::empty();
+# book.add_sheet(Worksheet::new("Data")?)?;
+let copy = copy_sheet(&mut book, 0, "Data (2)")?;
+move_sheet(&mut book, copy, 1)?;
+# Ok::<(), excelerate::Error>(())
+```
+
+The copy has everything on the sheet: cells, formatting, merges, validations,
+charts, pictures, shapes, comments, pivot tables. Each object gets parts of its
+own in the file, so changing one sheet's chart leaves the other's alone. What
+the sheet shares with the workbook stays shared: a pivot table on the copy
+reads the same cache.
+
+A formula on the copy that names the original sheet reads the copy, and so do
+the chart series, validation lists and conditional formats on it:
+`=Data!A1` written on `Data` reads `='Data (2)'!A1` on the copy. Formulas
+elsewhere keep reading the original. A name that belonged to the sheet gets a
+twin belonging to the copy, as does a workbook name pointing into it - this
+is the duplicate in Excel's Name Manager after a copy. A table takes the next
+free name, `Sales` becoming `Sales2`, and the copy's formulas use the new one.
+A slicer, a timeline and a threaded comment do not come along; the note under
+a threaded comment does.
 
 ## Renaming and removing sheets
 

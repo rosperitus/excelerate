@@ -826,6 +826,30 @@ test("copying, moving and reordering", () => {
   assert.strictEqual(book.getFormula(1, "B1"), "SUM(F10:F12)");
 });
 
+test("copying a sheet and pasting special", () => {
+  const book = new Book();
+  book.setRange(0, "A1", [[2], [3]]);
+  book.set(0, "B1", "=SUM(A1:A2)");
+  const name = book.sheetNames()[0];
+  book.set(0, "C1", `='${name}'!A1`);
+
+  const copy = book.copySheet(0, "Copy");
+  assert.strictEqual(book.sheetNames()[copy], "Copy");
+  assert.strictEqual(book.getFormula(copy, "C1"), "Copy!A1");
+  assert.strictEqual(book.getFormula(0, "C1"), `'${name}'!A1`);
+  assert.throws(() => book.copySheet(0, "Copy"));
+
+  // Values over the block itself turn its formulas into their results.
+  book.pasteSpecial(copy, "B1", "B1", { paste: "values" });
+  assert.strictEqual(book.get(copy, "B1"), 5);
+  book.pasteSpecial(0, "A1:A2", "D1", { transpose: true, operation: "add" });
+  assert.deepStrictEqual(book.getRange(0, "D1:E1"), [[2, 3]]);
+  book.set(0, "G1", 10);
+  book.pasteSpecial(0, "G1", "D1:E1", { paste: "values", operation: "multiply" });
+  assert.deepStrictEqual(book.getRange(0, "D1:E1"), [[20, 30]]);
+  assert.throws(() => book.pasteSpecial(0, "A1", "D1", { paste: "всё" }), /unknown paste/);
+});
+
 test("sorting, filling a series and styles by the block", () => {
   const book = new Book();
   book.setRange(0, "A1", [

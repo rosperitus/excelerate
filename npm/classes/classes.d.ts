@@ -112,7 +112,7 @@ type SheetActionName =
   | "addDataValidation" | "clear" | "clearAt" | "copyRange" | "fillDown"
   | "fillRight" | "fillSeries" | "freezePanes" | "insertCells" | "insertColumns"
   | "insertColumnsMany" | "insertRows" | "insertRowsMany" | "merge"
-  | "moveRange" | "protectSheet" | "removeCells" | "removeColumns"
+  | "moveRange" | "pasteSpecial" | "protectSheet" | "removeCells" | "removeColumns"
   | "removeColumnsMany" | "removeRows" | "removeRowsMany" | "set" | "setAt"
   | "setCellStyle" | "setCellStyleAt" | "setChartFormat" | "setColumnHidden"
   | "setColumnWidth" | "setComment" | "setHyperlink" | "setRange" | "setRangeAt"
@@ -123,7 +123,7 @@ type SheetActionName =
 type SheetQueryName =
   | "arrayFormulas" | "autoFilter" | "cellBold" | "cellBoldAt" | "cellCount"
   | "cellIndent" | "cellIndentAt" | "cellStyle" | "cellStyleAt" | "charts"
-  | "checkValidation" | "columnLevel" | "columnWidth" | "comments"
+  | "checkValidation" | "columnLevel" | "columnWidth" | "comments" | "copySheet"
   | "conditionalFormats" | "dataValidations" | "evaluate" | "get" | "getAt"
   | "getFormatted" | "getFormattedAt" | "getFormula" | "getFormulaAt"
   | "getRange" | "getRangeAt" | "getRangeStyles" | "getRangeStylesAt"

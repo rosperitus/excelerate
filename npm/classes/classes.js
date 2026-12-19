@@ -12,7 +12,7 @@ function build(Book) {
     "addDataValidation", "clear", "clearAt", "copyRange", "fillDown", "fillRight",
     "fillSeries", "freezePanes", "insertCells", "insertColumns",
     "insertColumnsMany", "insertRows", "insertRowsMany", "merge", "moveRange",
-    "protectSheet", "removeCells", "removeColumns", "removeColumnsMany",
+    "pasteSpecial", "protectSheet", "removeCells", "removeColumns", "removeColumnsMany",
     "removeRows", "removeRowsMany", "set", "setAt", "setCellStyle",
     "setCellStyleAt", "setChartFormat", "setColumnHidden", "setColumnWidth",
     "setComment", "setHyperlink", "setRange", "setRangeAt", "setRangeStyle",
@@ -24,7 +24,7 @@ function build(Book) {
   const SHEET_QUERIES = [
     "arrayFormulas", "autoFilter", "cellBold", "cellBoldAt", "cellCount",
     "cellIndent", "cellIndentAt", "cellStyle", "cellStyleAt", "charts",
-    "checkValidation", "columnLevel", "columnWidth", "comments",
+    "checkValidation", "columnLevel", "columnWidth", "comments", "copySheet",
     "conditionalFormats", "dataValidations", "dynamicArrays", "evaluate", "get",
     "getAt",
     "getFormatted", "getFormattedAt", "getFormula", "getFormulaAt", "getRange",
