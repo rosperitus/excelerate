@@ -12,7 +12,8 @@
 //!
 //! Read-only, and only what a reader is asked for most: values, formulas,
 //! shared strings, number formats, column widths, merges, sheet visibility,
-//! defined names, hyperlinks, protection, headers and footers, page breaks. Everything else a package carries - drawings, tables, pivot
+//! defined names, hyperlinks, protection, headers and footers, page breaks,
+//! data validations. Everything else a package carries - drawings, tables, pivot
 //! tables, conditional formatting, fonts and fills - is left behind.
 
 use super::xls_formula::{self, Base, Book, BookKind, Context, Dialect};
@@ -82,6 +83,7 @@ mod record {
     pub const HLINK: u16 = 494;
     pub const SHEET_PROTECTION: u16 = 535;
     pub const SHEET_PROTECTION_ISO: u16 = 678;
+    pub const DVAL: u16 = 64;
 }
 
 /// Reads an xlsb workbook from a file.
@@ -155,6 +157,7 @@ pub fn read_xlsb_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> R
         let mut sheet = worksheet(&bytes, &strings, style_count, &context);
         links(&mut sheet, &bytes, &sheet_rels);
         furniture(&mut sheet, &bytes);
+        validations(&mut sheet, &bytes, &context);
         sheet.set_title(&entry.name)?;
         sheet.visibility = entry.visibility;
         sheet.shrink_to_fit();
@@ -937,6 +940,99 @@ fn furniture(sheet: &mut Worksheet, data: &[u8]) {
             _ => {}
         }
     }
+}
+
+/// The data validations: each a `BrtDVal` with its flags, ranges, four
+/// strings and two formulas.
+fn validations(sheet: &mut Worksheet, data: &[u8], context: &Context) {
+    for (_, body) in records(data).filter(|(id, _)| *id == record::DVAL) {
+        if let Some(dv) = validation(body, context) {
+            sheet.data_validations.push(dv);
+        }
+    }
+}
+
+fn validation(body: &[u8], context: &Context) -> Option<crate::model::DataValidation> {
+    use crate::model::{DataValidation, ValidationErrorStyle, ValidationOperator, ValidationType};
+    let flags = u32_at(body, 0)?;
+    let count = usize::try_from(u32_at(body, 4)?).ok()?;
+    let mut sqref = Vec::new();
+    let mut at = 8;
+    for _ in 0..count {
+        sqref.push(rfx(body, at)?);
+        at += 16;
+    }
+    let mut texts = [const { String::new() }; 4];
+    for text in &mut texts {
+        if u32_at(body, at)? == u32::MAX {
+            at += 4;
+        } else {
+            let (value, end) = wide_string(body, at)?;
+            *text = value;
+            at = end;
+        }
+    }
+    let kind = match flags & 0x0F {
+        1 => ValidationType::Whole,
+        2 => ValidationType::Decimal,
+        3 => ValidationType::List,
+        4 => ValidationType::Date,
+        5 => ValidationType::Time,
+        6 => ValidationType::TextLength,
+        7 => ValidationType::Custom,
+        _ => ValidationType::None,
+    };
+    // References that move with the cell are relative to the first cell of
+    // the first range.
+    let corner = sqref.first().map_or(Base { row: 0, col: 0 }, |r| Base {
+        row: r.start.row.index(),
+        col: r.start.col.index(),
+    });
+    let mut bounds = [String::new(), String::new()];
+    for text in &mut bounds {
+        let (tokens, extra) = parsed_formula(body, at)?;
+        at += 8 + tokens.len() + extra.len();
+        if tokens.is_empty() {
+            continue;
+        }
+        let mut decompiled = xls_formula::decompile(tokens, extra, corner, context)?;
+        // A list's own items are apart by U+0000, as in BIFF8.
+        if kind == ValidationType::List {
+            decompiled = decompiled.replace('\0', ",");
+        }
+        *text = decompiled;
+    }
+    let [error_title, error, prompt_title, prompt] = texts;
+    let [formula1, formula2] = bounds;
+    Some(DataValidation {
+        sqref,
+        kind,
+        operator: match (flags >> 20) & 0x0F {
+            1 => ValidationOperator::NotBetween,
+            2 => ValidationOperator::Equal,
+            3 => ValidationOperator::NotEqual,
+            4 => ValidationOperator::GreaterThan,
+            5 => ValidationOperator::LessThan,
+            6 => ValidationOperator::GreaterThanOrEqual,
+            7 => ValidationOperator::LessThanOrEqual,
+            _ => ValidationOperator::Between,
+        },
+        formula1,
+        formula2,
+        allow_blank: flags & (1 << 8) != 0,
+        hide_drop_down: flags & (1 << 9) != 0,
+        show_input_message: flags & (1 << 18) != 0,
+        show_error_message: flags & (1 << 19) != 0,
+        error_title,
+        error,
+        prompt_title,
+        prompt,
+        error_style: match (flags >> 4) & 0x07 {
+            1 => ValidationErrorStyle::Warning,
+            2 => ValidationErrorStyle::Information,
+            _ => ValidationErrorStyle::Stop,
+        },
+    })
 }
 
 /// The hyperlinks: an empty relationship id means a place in this workbook,

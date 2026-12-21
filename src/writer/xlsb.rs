@@ -11,11 +11,11 @@
 //! sheet view with panes and selections, the auto filter with its custom
 //! conditions, sheet visibility and properties, hyperlinks, sheet
 //! protection, print options, margins, page setup, headers and footers, page
-//! breaks, the active tab, the epoch, the theme and the document properties.
+//! breaks, data validations, the active tab, the epoch, the theme and the document properties.
 //! The records and their order follow MS-XLSB (the `WORKSHEET` grammar of
 //! 2.1.7.62) where no Excel file shows them.
 //!
-//! ponytail: notes, tables, drawings, conditional formatting, validation,
+//! ponytail: notes, tables, drawings, conditional formatting,
 //! protected ranges and pivot tables are not written; xlsb spells each in
 //! records of its own, and each is its own piece of work. Dynamic arrays go out as Ctrl+Shift+Enter
 //! arrays: their mark lives in a metadata part this writer does not make.
@@ -135,6 +135,9 @@ mod record {
     pub const HLINK: u16 = 494;
     pub const SHEET_PROTECTION: u16 = 535;
     pub const SHEET_PROTECTION_ISO: u16 = 678;
+    pub const DVAL: u16 = 64;
+    pub const BEGIN_DVALS: u16 = 573;
+    pub const END_DVALS: u16 = 574;
 }
 
 /// The first number a custom number format takes, past the built-in ones.
@@ -270,6 +273,9 @@ struct Plan {
     /// The values formulas BIFF12 cannot hold are written as.
     values: HashMap<(usize, CellRef), CellValue>,
     names: Vec<Option<Compiled>>,
+    /// The two formulas of each validation the format can hold, by sheet
+    /// and position; one it cannot is not written.
+    validations: HashMap<(usize, usize), [Option<Compiled>; 2]>,
     strings: Vec<Pooled>,
     string_index: HashMap<Pooled, u32>,
     string_uses: usize,
@@ -298,6 +304,7 @@ impl Plan {
             compiled: HashMap::new(),
             values: HashMap::new(),
             names: Vec::new(),
+            validations: HashMap::new(),
             strings: Vec::new(),
             string_index: HashMap::new(),
             string_uses: 0,
@@ -344,6 +351,13 @@ impl Plan {
                 }
             }
         }
+        for (index, sheet) in book.sheets().iter().enumerate() {
+            for (at, dv) in sheet.data_validations.iter().enumerate() {
+                if let Some(pair) = validation_formulas(dv, index, &mut plan.links) {
+                    plan.validations.insert((index, at), pair);
+                }
+            }
+        }
         for name in &book.defined_names {
             let compiled = crate::formula::parser::parse(&name.formula)
                 .ok()
@@ -367,6 +381,75 @@ impl Plan {
             _ => return None,
         };
         self.string_index.get(&key).copied()
+    }
+}
+
+/// The formulas of a validation, or `None` when the format cannot hold one
+/// of them.
+///
+/// A list's own items are a string with the items apart by U+0000, as BIFF8
+/// stores them.
+///
+/// ponytail: a formula reaching another sheet (but for a list's lone range)
+/// or calling a function newer than the format needs the 2010 record
+/// (`BrtDVal14`, in a future-record block) and is not written; the
+/// separator of a list's items is BIFF8's, not checked against an Excel
+/// xlsb, which none at hand has.
+fn validation_formulas(
+    dv: &crate::model::DataValidation,
+    sheet: usize,
+    links: &mut Links,
+) -> Option<[Option<Compiled>; 2]> {
+    use crate::formula::parser::Expr;
+    use crate::model::ValidationType;
+    let list = dv.kind == ValidationType::List;
+    let mut out = [None, None];
+    for (slot, (text, first)) in out
+        .iter_mut()
+        .zip([(&dv.formula1, true), (&dv.formula2, false)])
+    {
+        if text.is_empty() {
+            continue;
+        }
+        let mut expr = crate::formula::parser::parse(text).ok()?;
+        let lone_range = list && first && matches!(expr, Expr::Range { .. });
+        if !lone_range && !fits_rule(&expr) {
+            return None;
+        }
+        if list && let Expr::Text(items) = &mut expr {
+            *items = items.replace(',', "\0");
+        }
+        *slot = Some(if lone_range {
+            xls_formula::compile_reference(&expr, Place::Cell(sheet), links)?
+        } else {
+            xls_formula::compile(&expr, Place::Cell(sheet), links)?
+        });
+    }
+    Some(out)
+}
+
+/// Whether a rule's formula (a validation's, a conditional format's) keeps
+/// to what the records of 2007 allow: no other sheet, no function past the
+/// format's own numbers, nothing that only a cell formula may hold.
+fn fits_rule(expr: &crate::formula::parser::Expr) -> bool {
+    use crate::formula::parser::Expr;
+    use crate::shared::biff_functions;
+    match expr {
+        Expr::Range { sheet, .. } => sheet.is_none(),
+        Expr::Unary(_, inner) => fits_rule(inner),
+        Expr::Binary(_, left, right) => fits_rule(left) && fits_rule(right),
+        Expr::Call { name, args } => {
+            (biff_functions::by_name(name).is_some()
+                || biff_functions::extended_index(name).is_some())
+                && args.iter().all(fits_rule)
+        }
+        Expr::Number(_)
+        | Expr::Text(_)
+        | Expr::Bool(_)
+        | Expr::Error(_)
+        | Expr::Name(_)
+        | Expr::Missing => true,
+        _ => false,
     }
 }
 
@@ -1004,6 +1087,7 @@ fn worksheet(sheet: &Worksheet, index: usize, plan: &Plan) -> Vec<u8> {
         }
         record(&mut out, record::END_MERGE_CELLS, &[]);
     }
+    validations(&mut out, sheet, index, plan);
     hyperlinks(&mut out, sheet);
     print_setup(&mut out, sheet);
     header_footer(&mut out, &sheet.header_footer);
@@ -1084,6 +1168,76 @@ fn sheet_protection(out: &mut Vec<u8>, protection: &crate::model::SheetProtectio
     let mut body = verifier.to_le_bytes().to_vec();
     body.extend_from_slice(&flags);
     record(out, record::SHEET_PROTECTION, &body);
+}
+
+/// The data validations the format can hold.
+fn validations(out: &mut Vec<u8>, sheet: &Worksheet, index: usize, plan: &Plan) {
+    use crate::model::{ValidationErrorStyle, ValidationOperator, ValidationType};
+    let written: Vec<_> = sheet
+        .data_validations
+        .iter()
+        .enumerate()
+        .filter_map(|(at, dv)| Some((dv, plan.validations.get(&(index, at))?)))
+        .filter(|(dv, _)| !dv.sqref.is_empty())
+        .collect();
+    if written.is_empty() {
+        return;
+    }
+    // No prompt window position, then the count.
+    let mut head = vec![0u8; 14];
+    head.extend_from_slice(&u32_of(written.len()));
+    record(out, record::BEGIN_DVALS, &head);
+    for (dv, formulas) in written {
+        let mut flags: u32 = match dv.kind {
+            ValidationType::Whole => 1,
+            ValidationType::Decimal => 2,
+            ValidationType::List => 3,
+            ValidationType::Date => 4,
+            ValidationType::Time => 5,
+            ValidationType::TextLength => 6,
+            ValidationType::Custom => 7,
+            ValidationType::None => 0,
+        };
+        flags |= match dv.error_style {
+            ValidationErrorStyle::Warning => 1,
+            ValidationErrorStyle::Information => 2,
+            ValidationErrorStyle::Stop => 0,
+        } << 4;
+        for (on, bit) in [
+            (dv.allow_blank, 8),
+            (dv.hide_drop_down, 9),
+            (dv.show_input_message, 18),
+            (dv.show_error_message, 19),
+        ] {
+            if on {
+                flags |= 1 << bit;
+            }
+        }
+        flags |= match dv.operator {
+            ValidationOperator::Between => 0,
+            ValidationOperator::NotBetween => 1,
+            ValidationOperator::Equal => 2,
+            ValidationOperator::NotEqual => 3,
+            ValidationOperator::GreaterThan => 4,
+            ValidationOperator::LessThan => 5,
+            ValidationOperator::GreaterThanOrEqual => 6,
+            ValidationOperator::LessThanOrEqual => 7,
+        } << 20;
+        let mut body = flags.to_le_bytes().to_vec();
+        body.extend_from_slice(&u32_of(dv.sqref.len()));
+        for range in &dv.sqref {
+            rfx(&mut body, *range);
+        }
+        for text in [&dv.error_title, &dv.error, &dv.prompt_title, &dv.prompt] {
+            nullable(&mut body, text);
+        }
+        let empty = Compiled::default();
+        for compiled in formulas {
+            formula(&mut body, compiled.as_ref().unwrap_or(&empty));
+        }
+        record(out, record::DVAL, &body);
+    }
+    record(out, record::END_DVALS, &[]);
 }
 
 /// The hyperlinks: an address outside the workbook lives in the sheet's

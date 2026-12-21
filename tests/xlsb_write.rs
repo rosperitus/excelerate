@@ -286,3 +286,62 @@ fn links_protection_header_footer_and_breaks_survive_a_round_trip() {
     assert_eq!(sheet.properties, theirs.properties);
     assert_eq!(back.sheets()[1].protection, book.sheets()[1].protection);
 }
+
+#[test]
+fn data_validations_survive_a_round_trip() {
+    use excelerate::model::{
+        DataValidation, ValidationErrorStyle, ValidationOperator, ValidationType,
+    };
+    let mut book = Spreadsheet::new();
+    book.add_sheet(Worksheet::new("Lists").unwrap()).unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet.data_validations = vec![
+        DataValidation {
+            sqref: vec![Range::parse("B2:B10").unwrap(), Range::parse("D2").unwrap()],
+            kind: ValidationType::Whole,
+            operator: ValidationOperator::Between,
+            formula1: "1".into(),
+            formula2: "$A$1*2".into(),
+            allow_blank: true,
+            show_error_message: true,
+            error_title: "Range".into(),
+            error: "From 1 to twice A1".into(),
+            error_style: ValidationErrorStyle::Warning,
+            ..DataValidation::default()
+        },
+        DataValidation {
+            sqref: vec![Range::parse("C2:C5").unwrap()],
+            kind: ValidationType::List,
+            formula1: "\"yes,no,maybe\"".into(),
+            show_input_message: true,
+            prompt_title: "Pick".into(),
+            prompt: "One of three".into(),
+            ..DataValidation::default()
+        },
+        DataValidation {
+            sqref: vec![Range::parse("E2:E5").unwrap()],
+            kind: ValidationType::List,
+            formula1: "Lists!$A$1:$A$3".into(),
+            hide_drop_down: true,
+            ..DataValidation::default()
+        },
+        DataValidation {
+            sqref: vec![Range::parse("F2:F9").unwrap()],
+            kind: ValidationType::Custom,
+            formula1: "LEN(F2)<=MAX(3,$A$1)".into(),
+            ..DataValidation::default()
+        },
+        // Another sheet's single cell needs the 2010 record: not written.
+        DataValidation {
+            sqref: vec![Range::parse("G2").unwrap()],
+            kind: ValidationType::Decimal,
+            operator: ValidationOperator::GreaterThan,
+            formula1: "Lists!$B$1".into(),
+            ..DataValidation::default()
+        },
+    ];
+
+    let back = rewrite(&book);
+    let ours = &back.sheets()[0].data_validations;
+    assert_eq!(ours[..], book.sheets()[0].data_validations[..4]);
+}

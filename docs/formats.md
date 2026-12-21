@@ -338,7 +338,7 @@ borders, alignment, protection - row heights and hidden rows, column widths,
 merges, the saved view (frozen panes, scroll position, selection), the auto
 filter, sheet visibility, hyperlinks, sheet protection with either kind of
 password, headers and footers, page breaks, the tab colour and the outline
-and fit-to-page flags. What does not: data validation, and everything built
+and fit-to-page flags, data validation. What does not: everything built
 on parts this reader does not open - tables, pivot tables, drawings,
 conditional formatting.
 
@@ -379,8 +379,10 @@ write_xlsb(&book, "report.xlsb")?;
 # Ok::<(), excelerate::Error>(())
 ```
 
-Not written yet: notes, tables, drawings, conditional formatting, data
-validation, protected ranges, pivot tables.
+Not written yet: notes, tables, drawings, conditional formatting, protected
+ranges, pivot tables. A validation whose formula reaches another sheet
+(other than a list's lone range) or calls a function newer than the format
+needs the 2010 record and is left out.
 A dynamic array goes out as a Ctrl+Shift+Enter array. Two things the binary
 cannot say read back differently: a cell protection that only repeats the
 default, and a row whose height equals the sheet's default - both come back
