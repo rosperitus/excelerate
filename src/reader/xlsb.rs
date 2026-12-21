@@ -12,7 +12,7 @@
 //!
 //! Read-only, and only what a reader is asked for most: values, formulas,
 //! shared strings, number formats, column widths, merges, sheet visibility,
-//! defined names, hyperlinks, protection, headers and footers, page breaks,
+//! defined names, hyperlinks, protection and protected ranges, headers and footers, page breaks,
 //! data validations, conditional formats and their differential styles.
 //! Everything else a package carries - drawings, tables, pivot tables - is
 //! left behind.
@@ -84,6 +84,8 @@ mod record {
     pub const HLINK: u16 = 494;
     pub const SHEET_PROTECTION: u16 = 535;
     pub const SHEET_PROTECTION_ISO: u16 = 678;
+    pub const RANGE_PROTECTION: u16 = 536;
+    pub const RANGE_PROTECTION_ISO: u16 = 680;
     pub const DVAL: u16 = 64;
     pub const DXF: u16 = 507;
     pub const BEGIN_CONDITIONAL_FORMATTING: u16 = 461;
@@ -1082,6 +1084,7 @@ fn group_formulas(data: &[u8]) -> HashMap<(u32, u32), GroupFormula<'_>> {
 /// footer, page breaks.
 fn furniture(sheet: &mut Worksheet, data: &[u8]) {
     let mut iso = None;
+    let mut range_iso = None;
     let mut breaks_of_rows = true;
     for (id, body) in records(data) {
         match id {
@@ -1094,6 +1097,13 @@ fn furniture(sheet: &mut Worksheet, data: &[u8]) {
                     .take()
                     .or_else(|| sheet_protection(body, false))
                     .unwrap_or_default();
+            }
+            record::RANGE_PROTECTION_ISO => range_iso = protected_range(body, true),
+            record::RANGE_PROTECTION => {
+                // The same pairing as the sheet's: the ISO record counts.
+                if let Some(range) = range_iso.take().or_else(|| protected_range(body, false)) {
+                    sheet.protected_ranges.push(range);
+                }
             }
             record::BEGIN_HEADER_FOOTER => sheet.header_footer = header_footer(body),
             record::BEGIN_RW_BRK => breaks_of_rows = true,
@@ -1542,6 +1552,47 @@ fn sheet_properties(sheet: &mut Worksheet, body: &[u8]) {
     own.code_name = wide_string(body, 19)
         .map(|(name, _)| name)
         .filter(|n| !n.is_empty());
+}
+
+/// A `BrtRangeProtection` (a verifier first) or its ISO twin (a spin count
+/// first, the hash, salt and algorithm last); between them the ranges, the
+/// title and a security descriptor, which is skipped.
+fn protected_range(body: &[u8], iso: bool) -> Option<crate::model::ProtectedRange> {
+    use crate::model::{PasswordHash, ProtectedRange};
+    let start = if iso { 4 } else { 2 };
+    let count = usize::try_from(u32_at(body, start)?).ok()?;
+    let sqref: Vec<Range> = (0..count)
+        .map_while(|i| rfx(body, start + 4 + i * 16))
+        .collect();
+    let (name, at) = wide_string(body, start + 4 + count * 16)?;
+    let descriptor = usize::try_from(u32_at(body, at)?).ok()?;
+    let at = at + 4 + descriptor;
+    let password = if iso {
+        let buffer = |at: usize| -> Option<(Vec<u8>, usize)> {
+            let size = usize::try_from(u32_at(body, at)?).ok()?;
+            let end = at.checked_add(4)?.checked_add(size)?;
+            Some((body.get(at + 4..end)?.to_vec(), end))
+        };
+        let (hash, at) = buffer(at)?;
+        let (salt, at) = buffer(at)?;
+        let (algorithm, _) = wide_string(body, at).unwrap_or_default();
+        Some(PasswordHash::Iso {
+            algorithm,
+            hash: crate::model::protection::base64(&hash),
+            salt: crate::model::protection::base64(&salt),
+            spin_count: u32_at(body, 0)?,
+        })
+    } else {
+        u16_at(body, 0)
+            .filter(|v| *v != 0)
+            .map(|v| PasswordHash::Legacy(format!("{v:X}")))
+    };
+    Some(ProtectedRange {
+        name,
+        sqref,
+        password,
+        security_descriptor: String::new(),
+    })
 }
 
 /// A `BrtSheetProtection`, or with `iso` a `BrtSheetProtectionIso`. A flag

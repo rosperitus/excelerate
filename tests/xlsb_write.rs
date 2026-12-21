@@ -215,7 +215,8 @@ fn the_sheet_furniture_survives_a_round_trip() {
 #[test]
 fn links_protection_header_footer_and_breaks_survive_a_round_trip() {
     use excelerate::model::{
-        HeaderFooter, Hyperlink, LinkTarget, PageBreak, PasswordHash, SheetProtection,
+        HeaderFooter, Hyperlink, LinkTarget, PageBreak, PasswordHash, ProtectedRange,
+        SheetProtection,
     };
     let mut book = Spreadsheet::new();
     book.add_sheet(Worksheet::new("Второй").unwrap()).unwrap();
@@ -275,6 +276,31 @@ fn links_protection_header_footer_and_breaks_survive_a_round_trip() {
         }),
         ..SheetProtection::default()
     };
+    second.protected_ranges = vec![
+        ProtectedRange {
+            name: "Inputs".into(),
+            sqref: vec![Range::parse("A1:B5").unwrap(), Range::parse("D1").unwrap()],
+            password: Some(PasswordHash::Legacy("CC1A".into())),
+            security_descriptor: String::new(),
+        },
+        ProtectedRange {
+            name: "Open".into(),
+            sqref: vec![Range::parse("F1:F9").unwrap()],
+            password: None,
+            security_descriptor: String::new(),
+        },
+        ProtectedRange {
+            name: "Strong".into(),
+            sqref: vec![Range::parse("H2").unwrap()],
+            password: Some(PasswordHash::Iso {
+                algorithm: "SHA-512".into(),
+                hash: "q83vEjRWeJA=".into(),
+                salt: "AAECAwQFBgc=".into(),
+                spin_count: 100_000,
+            }),
+            security_descriptor: String::new(),
+        },
+    ];
 
     let back = rewrite(&book);
     let (sheet, theirs) = (&back.sheets()[0], &book.sheets()[0]);
@@ -285,6 +311,10 @@ fn links_protection_header_footer_and_breaks_survive_a_round_trip() {
     assert_eq!(sheet.col_breaks, theirs.col_breaks);
     assert_eq!(sheet.properties, theirs.properties);
     assert_eq!(back.sheets()[1].protection, book.sheets()[1].protection);
+    assert_eq!(
+        back.sheets()[1].protected_ranges,
+        book.sheets()[1].protected_ranges
+    );
 }
 
 #[test]

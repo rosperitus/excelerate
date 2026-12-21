@@ -14,6 +14,8 @@
   icon sets) and the differential styles they point at are written and read
   back. A data bar keeps its 2007 look; a rule reaching another sheet is
   left out.
+- xlsb: protected ranges are written and read back with either kind of
+  password; their Windows security descriptor is not carried.
 
 ## 0.22.0
 

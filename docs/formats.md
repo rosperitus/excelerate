@@ -336,8 +336,8 @@ from their tokens, shared and array formulas expanded onto every cell that
 uses them), defined names, the full cell style - number format, font, fill,
 borders, alignment, protection - row heights and hidden rows, column widths,
 merges, the saved view (frozen panes, scroll position, selection), the auto
-filter, sheet visibility, hyperlinks, sheet protection with either kind of
-password, headers and footers, page breaks, the tab colour and the outline
+filter, sheet visibility, hyperlinks, sheet protection and protected ranges
+with either kind of password (a range's list of Windows accounts aside), headers and footers, page breaks, the tab colour and the outline
 and fit-to-page flags, data validation, conditional formatting with its
 styles. What does not: everything built on parts this reader does not
 open - tables, pivot tables, drawings.

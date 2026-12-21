@@ -10,14 +10,13 @@
 //! the whole cell style, column widths, row heights and outline, merges, the
 //! sheet view with panes and selections, the auto filter with its custom
 //! conditions, sheet visibility and properties, hyperlinks, sheet
-//! protection, print options, margins, page setup, headers and footers, page
+//! protection and protected ranges, print options, margins, page setup, headers and footers, page
 //! breaks, data validations, conditional formats with their differential
 //! styles, the active tab, the epoch, the theme and the document properties.
 //! The records and their order follow MS-XLSB (the `WORKSHEET` grammar of
 //! 2.1.7.62) where no Excel file shows them.
 //!
-//! ponytail: notes, tables, drawings, protected ranges and pivot tables are
-//! not written; xlsb spells each in
+//! ponytail: notes, tables, drawings and pivot tables are not written; xlsb spells each in
 //! records of its own, and each is its own piece of work. Dynamic arrays go out as Ctrl+Shift+Enter
 //! arrays: their mark lives in a metadata part this writer does not make.
 
@@ -137,6 +136,8 @@ mod record {
     pub const HLINK: u16 = 494;
     pub const SHEET_PROTECTION: u16 = 535;
     pub const SHEET_PROTECTION_ISO: u16 = 678;
+    pub const RANGE_PROTECTION: u16 = 536;
+    pub const RANGE_PROTECTION_ISO: u16 = 680;
     pub const DVAL: u16 = 64;
     pub const DXF: u16 = 507;
     pub const BEGIN_CONDITIONAL_FORMATTING: u16 = 461;
@@ -1271,6 +1272,8 @@ fn worksheet(sheet: &Worksheet, index: usize, plan: &Plan) -> Vec<u8> {
     record(&mut out, record::END_SHEET_DATA, &[]);
 
     sheet_protection(&mut out, &sheet.protection);
+
+    protected_ranges(&mut out, sheet);
     if let Some(filter) = &sheet.auto_filter {
         auto_filter(&mut out, filter);
     }
@@ -1369,6 +1372,52 @@ fn sheet_protection(out: &mut Vec<u8>, protection: &crate::model::SheetProtectio
     let mut body = verifier.to_le_bytes().to_vec();
     body.extend_from_slice(&flags);
     record(out, record::SHEET_PROTECTION, &body);
+}
+
+/// The ranges a password unlocks on a protected sheet. One with an ISO hash
+/// goes out twice: the ISO record, then the plain one with no verifier.
+///
+/// ponytail: the security descriptor (who may edit without the password) is
+/// an SDDL string in xlsx and a binary `SECURITY_DESCRIPTOR` here; the two
+/// are not translated, so it is dropped. Translate when someone relies on
+/// Windows accounts in an xlsb.
+fn protected_ranges(out: &mut Vec<u8>, sheet: &Worksheet) {
+    use crate::model::PasswordHash;
+    for range in &sheet.protected_ranges {
+        if range.sqref.is_empty() || range.name.is_empty() {
+            continue;
+        }
+        let mut shared = u32_of(range.sqref.len()).to_vec();
+        for r in &range.sqref {
+            rfx(&mut shared, *r);
+        }
+        wide(&mut shared, &range.name);
+        shared.extend_from_slice(&0u32.to_le_bytes());
+        let mut verifier = 0u16;
+        match &range.password {
+            Some(PasswordHash::Legacy(hex)) => verifier = u16::from_str_radix(hex, 16).unwrap_or(0),
+            Some(PasswordHash::Iso {
+                algorithm,
+                hash,
+                salt,
+                spin_count,
+            }) => {
+                let mut body = spin_count.to_le_bytes().to_vec();
+                body.extend_from_slice(&shared);
+                for bytes in [hash, salt] {
+                    let bytes = crate::model::protection::unbase64(bytes).unwrap_or_default();
+                    body.extend_from_slice(&u32_of(bytes.len()));
+                    body.extend_from_slice(&bytes);
+                }
+                wide(&mut body, algorithm);
+                record(out, record::RANGE_PROTECTION_ISO, &body);
+            }
+            None => {}
+        }
+        let mut body = verifier.to_le_bytes().to_vec();
+        body.extend_from_slice(&shared);
+        record(out, record::RANGE_PROTECTION, &body);
+    }
 }
 
 /// The conditional formats: a block per range, a rule after another, each
