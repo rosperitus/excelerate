@@ -339,8 +339,10 @@ merges, the saved view (frozen panes, scroll position, selection), the auto
 filter, sheet visibility, hyperlinks, sheet protection and protected ranges
 with either kind of password (a range's list of Windows accounts aside), headers and footers, page breaks, the tab colour and the outline
 and fit-to-page flags, data validation, conditional formatting with its
-styles, tables. What does not: everything built on parts this reader does
-not open - notes, pivot tables, drawings.
+styles, tables, notes, the theme, and the drawings - charts, pictures,
+shapes - which xlsb keeps as the same XML parts xlsx has. What does not:
+pivot tables, slicers, threaded comments and form controls, which xlsb
+keeps in binary parts or records this reader does not open.
 
 Four sharp edges:
 

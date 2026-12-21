@@ -10,15 +10,21 @@
 //! the whole cell style, column widths, row heights and outline, merges, the
 //! sheet view with panes and selections, the auto filter with its custom
 //! conditions, sheet visibility and properties, hyperlinks, sheet
-//! protection and protected ranges, print options, margins, page setup, headers and footers, page
-//! breaks, data validations, conditional formats with their differential
-//! styles, tables, the active tab, the epoch, the theme and the document properties.
-//! The records and their order follow MS-XLSB (the `WORKSHEET` grammar of
-//! 2.1.7.62) where no Excel file shows them.
+//! protection and protected ranges, print options, margins, page setup,
+//! headers and footers, page breaks, data validations, conditional formats
+//! with their differential styles, tables, notes, the active tab, the epoch,
+//! the theme and the document properties. The records and their order
+//! follow MS-XLSB (the `WORKSHEET` grammar of 2.1.7.62) where no Excel file
+//! shows them.
 //!
-//! ponytail: notes, drawings and pivot tables are not written; xlsb spells each in
-//! records of its own, and each is its own piece of work. Dynamic arrays go out as Ctrl+Shift+Enter
-//! arrays: their mark lives in a metadata part this writer does not make.
+//! Drawings - charts, pictures, shapes - and the VML boxes behind notes are
+//! the same XML parts in xlsb as in xlsx, and go through the same
+//! preparation; the sheet points at them with `BrtDrawing` and
+//! `BrtLegacyDrawing`.
+//!
+//! ponytail: pivot tables are not written; xlsb spells them in binary parts
+//! of their own. Dynamic arrays go out as Ctrl+Shift+Enter arrays: their
+//! mark lives in a metadata part this writer does not make.
 
 use super::xls_formula::{self, Compiled, Links, Place};
 use super::xmlesc::escape;
@@ -144,6 +150,18 @@ mod record {
     pub const BEGIN_LIST_COL: u16 = 347;
     pub const END_LIST_COL: u16 = 348;
     pub const LIST_CC_FMLA: u16 = 351;
+    pub const DRAWING: u16 = 550;
+    pub const LEGACY_DRAWING: u16 = 551;
+    pub const BEGIN_COMMENTS: u16 = 628;
+    pub const END_COMMENTS: u16 = 629;
+    pub const BEGIN_COMMENT_AUTHORS: u16 = 630;
+    pub const END_COMMENT_AUTHORS: u16 = 631;
+    pub const COMMENT_AUTHOR: u16 = 632;
+    pub const BEGIN_COMMENT_LIST: u16 = 633;
+    pub const END_COMMENT_LIST: u16 = 634;
+    pub const BEGIN_COMMENT: u16 = 635;
+    pub const END_COMMENT: u16 = 636;
+    pub const COMMENT_TEXT: u16 = 637;
     pub const TABLE_STYLE_CLIENT: u16 = 513;
     pub const BEGIN_LIST_PARTS: u16 = 660;
     pub const LIST_PART: u16 = 661;
@@ -187,7 +205,13 @@ pub fn write_xlsb_to<W: Write + Seek>(book: &Spreadsheet, sink: W) -> Result<()>
     if book.sheets().is_empty() {
         return Err(Error::Xlsb("cannot write a workbook with no sheets".into()));
     }
-    let prepared = super::properties::prepare(std::borrow::Cow::Borrowed(book));
+    // Drawings, pictures, shapes and the boxes behind notes are the same XML
+    // in xlsb as in xlsx, so they are brought in line with the model the
+    // same way.
+    let prepared = super::comment::prepare(super::shape::prepare(super::image::prepare(
+        super::chart_ex::prepare(super::chart::prepare(book)?)?,
+    )));
+    let prepared = super::properties::prepare(prepared);
     let book: &Spreadsheet = &prepared;
     let plan = Plan::new(book);
 
@@ -230,7 +254,13 @@ pub fn write_xlsb_to<W: Write + Seek>(book: &Spreadsheet, sink: W) -> Result<()>
                 table_part(table, calculated),
             ));
         }
-        let rels = sheet_rels(sheet, first_table);
+        if let Some(notes) = plan.notes.get(&index) {
+            parts.push((
+                format!("xl/comments{}.bin", index + 1),
+                comments_part(sheet, notes),
+            ));
+        }
+        let rels = sheet_rels(sheet, index, first_table);
         first_table += sheet.tables.len();
         if let Some(rels) = rels {
             parts.push((
@@ -243,6 +273,9 @@ pub fn write_xlsb_to<W: Write + Seek>(book: &Spreadsheet, sink: W) -> Result<()>
         if let Some(part) = book.parts.iter().find(|p| p.path == doc.target) {
             parts.push((part.path.clone(), part.data.clone()));
         }
+    }
+    for part in carried_parts(book) {
+        parts.push((part.path.clone(), part.data.clone()));
     }
 
     let mut zip = zip::ZipWriter::new(sink);
@@ -323,6 +356,9 @@ struct Plan {
     /// The calculated column formulas the compiler can make, by sheet,
     /// table and column.
     calculated: HashMap<(usize, usize, usize), Compiled>,
+    /// The text of each sheet's notes, in the sheet's order, with the fonts
+    /// of its runs in the font table.
+    notes: HashMap<usize, Vec<Pooled>>,
     strings: Vec<Pooled>,
     string_index: HashMap<Pooled, u32>,
     string_uses: usize,
@@ -354,6 +390,7 @@ impl Plan {
             validations: HashMap::new(),
             cf_rules: HashMap::new(),
             calculated: HashMap::new(),
+            notes: HashMap::new(),
             strings: Vec::new(),
             string_index: HashMap::new(),
             string_uses: 0,
@@ -400,31 +437,32 @@ impl Plan {
                 }
             }
         }
+        // A note run that changes nothing is in the workbook's own font.
+        let base = book
+            .styles
+            .get(crate::style::StyleId::default())
+            .map(|s| s.font.clone())
+            .unwrap_or_default();
         for (index, sheet) in book.sheets().iter().enumerate() {
-            for (at, dv) in sheet.data_validations.iter().enumerate() {
-                if let Some(pair) = validation_formulas(dv, index, &mut plan.links) {
-                    plan.validations.insert((index, at), pair);
-                }
+            if !sheet.comments.is_empty() {
+                let notes = sheet
+                    .comments
+                    .values()
+                    .map(|note| match &note.text[..] {
+                        [] => Pooled {
+                            text: String::new(),
+                            runs: Vec::new(),
+                        },
+                        [one] if one.font.is_none() => Pooled {
+                            text: one.text.clone(),
+                            runs: Vec::new(),
+                        },
+                        runs => rich(runs, &base, |font| styles.add_font(font)),
+                    })
+                    .collect();
+                plan.notes.insert(index, notes);
             }
-            for (t, table) in sheet.tables.iter().enumerate() {
-                for (c, column) in table.columns.iter().enumerate() {
-                    let compiled = column.calculated_formula.as_deref().and_then(|text| {
-                        let expr = crate::formula::parser::parse(text).ok()?;
-                        fits_rule(&expr).then_some(())?;
-                        xls_formula::compile(&expr, Place::Cell(index), &mut plan.links)
-                    });
-                    if let Some(compiled) = compiled {
-                        plan.calculated.insert((index, t, c), compiled);
-                    }
-                }
-            }
-            for (block, cf) in sheet.conditional_formats.iter().enumerate() {
-                for (at, rule) in cf.rules.iter().enumerate() {
-                    if let Some(formulas) = rule_formulas(rule, index, &mut plan.links) {
-                        plan.cf_rules.insert((index, block, at), formulas);
-                    }
-                }
-            }
+            plan.sheet_rules(index, sheet);
         }
         for name in &book.defined_names {
             let compiled = crate::formula::parser::parse(&name.formula)
@@ -436,6 +474,35 @@ impl Plan {
         }
         plan.styles = styles;
         plan
+    }
+
+    /// The formulas of a sheet's validations, calculated columns and
+    /// conditional formats, compiled where the format can hold them.
+    fn sheet_rules(&mut self, index: usize, sheet: &Worksheet) {
+        for (at, dv) in sheet.data_validations.iter().enumerate() {
+            if let Some(pair) = validation_formulas(dv, index, &mut self.links) {
+                self.validations.insert((index, at), pair);
+            }
+        }
+        for (t, table) in sheet.tables.iter().enumerate() {
+            for (c, column) in table.columns.iter().enumerate() {
+                let compiled = column.calculated_formula.as_deref().and_then(|text| {
+                    let expr = crate::formula::parser::parse(text).ok()?;
+                    fits_rule(&expr).then_some(())?;
+                    xls_formula::compile(&expr, Place::Cell(index), &mut self.links)
+                });
+                if let Some(compiled) = compiled {
+                    self.calculated.insert((index, t, c), compiled);
+                }
+            }
+        }
+        for (block, cf) in sheet.conditional_formats.iter().enumerate() {
+            for (at, rule) in cf.rules.iter().enumerate() {
+                if let Some(formulas) = rule_formulas(rule, index, &mut self.links) {
+                    self.cf_rules.insert((index, block, at), formulas);
+                }
+            }
+        }
     }
 
     /// The shared string a value is stored as, if it is text.
@@ -1084,16 +1151,7 @@ fn shared_strings(plan: &Plan) -> Vec<u8> {
     head.extend_from_slice(&u32_of(plan.strings.len()));
     record(&mut out, record::BEGIN_SST, &head);
     for string in &plan.strings {
-        let mut body = vec![u8::from(!string.runs.is_empty())];
-        wide(&mut body, &string.text);
-        if !string.runs.is_empty() {
-            body.extend_from_slice(&u32_of(string.runs.len()));
-            for (at, font) in &string.runs {
-                body.extend_from_slice(&at.to_le_bytes());
-                body.extend_from_slice(&font.to_le_bytes());
-            }
-        }
-        record(&mut out, record::SST_ITEM, &body);
+        record(&mut out, record::SST_ITEM, &rich_str(string));
     }
     record(&mut out, record::END_SST, &[]);
     out
@@ -1334,6 +1392,7 @@ fn worksheet(sheet: &Worksheet, index: usize, plan: &Plan) -> Vec<u8> {
     print_setup(&mut out, sheet);
     header_footer(&mut out, &sheet.header_footer);
     page_breaks(&mut out, sheet);
+    drawings(&mut out, sheet);
     list_parts(&mut out, sheet);
     record(&mut out, record::END_SHEET, &[]);
     out
@@ -1459,13 +1518,82 @@ fn protected_ranges(out: &mut Vec<u8>, sheet: &Worksheet) {
     }
 }
 
+/// The sheet's pointers to its drawing and its VML, by the relationship ids
+/// `sheet_rels` gives them.
+fn drawings(out: &mut Vec<u8>, sheet: &Worksheet) {
+    let first = RelIds::of(sheet).carried;
+    // `BrtDrawing` comes before `BrtLegacyDrawing`, whatever order the
+    // relationships are in.
+    for (role, id) in [
+        ("drawing", record::DRAWING),
+        ("vmlDrawing", record::LEGACY_DRAWING),
+    ] {
+        if let Some(i) = carried_of(sheet).position(|a| a.role() == role) {
+            let mut body = Vec::new();
+            wide(&mut body, &format!("rId{}", first + i));
+            record(out, id, &body);
+        }
+    }
+}
+
+/// A `commentsN.bin`: the authors, then each note with its author, its cell
+/// and its text. `notes` holds the text of each, in the sheet's order.
+fn comments_part(sheet: &Worksheet, notes: &[Pooled]) -> Vec<u8> {
+    let mut authors: Vec<&str> = Vec::new();
+    for comment in sheet.comments.values() {
+        if !authors.contains(&comment.author.as_str()) {
+            authors.push(&comment.author);
+        }
+    }
+    let mut out = Vec::new();
+    record(&mut out, record::BEGIN_COMMENTS, &[]);
+    record(&mut out, record::BEGIN_COMMENT_AUTHORS, &[]);
+    for author in &authors {
+        let mut body = Vec::new();
+        wide(&mut body, author);
+        record(&mut out, record::COMMENT_AUTHOR, &body);
+    }
+    record(&mut out, record::END_COMMENT_AUTHORS, &[]);
+    record(&mut out, record::BEGIN_COMMENT_LIST, &[]);
+    for ((at, comment), text) in sheet.comments.iter().zip(notes) {
+        let author = authors
+            .iter()
+            .position(|a| *a == comment.author)
+            .unwrap_or(0);
+        let mut body = u32_of(author).to_vec();
+        rfx(&mut body, Range::new(*at, *at));
+        // The GUID that ties a note to a threaded comment; none here.
+        body.extend_from_slice(&[0; 16]);
+        record(&mut out, record::BEGIN_COMMENT, &body);
+        record(&mut out, record::COMMENT_TEXT, &rich_str(text));
+        record(&mut out, record::END_COMMENT, &[]);
+    }
+    record(&mut out, record::END_COMMENT_LIST, &[]);
+    record(&mut out, record::END_COMMENTS, &[]);
+    out
+}
+
+/// A `RichStr`: a flag byte, the text, and its runs when it has any.
+fn rich_str(string: &Pooled) -> Vec<u8> {
+    let mut body = vec![u8::from(!string.runs.is_empty())];
+    wide(&mut body, &string.text);
+    if !string.runs.is_empty() {
+        body.extend_from_slice(&u32_of(string.runs.len()));
+        for (at, font) in &string.runs {
+            body.extend_from_slice(&at.to_le_bytes());
+            body.extend_from_slice(&font.to_le_bytes());
+        }
+    }
+    body
+}
+
 /// The sheet's pointers to its table parts, by the relationship ids
-/// `sheet_rels` gives them: after the external hyperlinks.
+/// `sheet_rels` gives them.
 fn list_parts(out: &mut Vec<u8>, sheet: &Worksheet) {
     if sheet.tables.is_empty() {
         return;
     }
-    let first = super::xlsx::external_links(sheet).len() + 1;
+    let first = RelIds::of(sheet).tables;
     record(out, record::BEGIN_LIST_PARTS, &u32_of(sheet.tables.len()));
     for i in 0..sheet.tables.len() {
         let mut body = Vec::new();
@@ -2463,6 +2591,28 @@ fn content_types(book: &Spreadsheet) -> String {
             r#"<Override PartName="/xl/worksheets/sheet{i}.bin" ContentType="application/vnd.ms-excel.worksheet"/>"#
         );
     }
+    for (i, sheet) in book.sheets().iter().enumerate() {
+        if !sheet.comments.is_empty() {
+            let _ = write!(
+                s,
+                r#"<Override PartName="/xl/comments{}.bin" ContentType="application/vnd.ms-excel.comments"/>"#,
+                i + 1
+            );
+        }
+    }
+    for part in carried_parts(book) {
+        let rels = std::path::Path::new(&part.path)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("rels"));
+        if let Some(kind) = part.content_type.as_deref().filter(|_| !rels) {
+            let _ = write!(
+                s,
+                r#"<Override PartName="/{}" ContentType="{}"/>"#,
+                escape(&part.path),
+                escape(kind)
+            );
+        }
+    }
     let tables: usize = book.sheets().iter().map(|sheet| sheet.tables.len()).sum();
     for i in 1..=tables {
         let _ = write!(
@@ -2514,12 +2664,78 @@ fn root_rels(book: &Spreadsheet) -> String {
     s
 }
 
-/// The relationships of a sheet: the addresses of its external hyperlinks,
-/// in the order `hyperlinks` numbers them, then its tables, numbered from
-/// `first_table`. `None` when there are none.
-fn sheet_rels(sheet: &Worksheet, first_table: usize) -> Option<String> {
+/// The relationship ids of a sheet's parts: the external hyperlinks take
+/// the first ones, in the order `hyperlinks` numbers them; then come the
+/// carried parts, the notes and the tables.
+struct RelIds {
+    carried: usize,
+    notes: usize,
+    tables: usize,
+}
+
+impl RelIds {
+    fn of(sheet: &Worksheet) -> Self {
+        let carried = super::xlsx::external_links(sheet).len() + 1;
+        let notes = carried + carried_of(sheet).count();
+        let tables = notes + usize::from(!sheet.comments.is_empty());
+        Self {
+            carried,
+            notes,
+            tables,
+        }
+    }
+}
+
+/// The parts of a sheet that xlsb keeps as XML, as xlsx does: its drawing
+/// and the VML that places its notes. Everything they point at comes along.
+///
+/// ponytail: the rest of what a sheet carries (a slicer, a threaded comment,
+/// printer settings, a pivot table) is binary in xlsb or hangs off a record
+/// this writer does not make, and is left out.
+fn carried_of(sheet: &Worksheet) -> impl Iterator<Item = &crate::model::Attachment> {
+    sheet
+        .attachments
+        .iter()
+        .filter(|a| matches!(a.role(), "drawing" | "vmlDrawing"))
+}
+
+/// Every carried part the sheets reach, their relationship parts included,
+/// each once.
+fn carried_parts(book: &Spreadsheet) -> Vec<&crate::model::OpaquePart> {
+    let mut queue: Vec<String> = book
+        .sheets()
+        .iter()
+        .flat_map(|sheet| carried_of(sheet).map(|a| a.target.clone()))
+        .collect();
+    let mut out: Vec<&crate::model::OpaquePart> = Vec::new();
+    while let Some(path) = queue.pop() {
+        if out.iter().any(|p| p.path == path) {
+            continue;
+        }
+        let Some(part) = book.parts.iter().find(|p| p.path == path) else {
+            continue;
+        };
+        out.push(part);
+        let rels = super::chart::rels_path(&path);
+        if let Some(part) = book.parts.iter().find(|p| p.path == rels) {
+            out.push(part);
+        }
+        queue.extend(
+            super::chart::relationships(book, &path)
+                .into_iter()
+                .map(|r| r.target),
+        );
+    }
+    out
+}
+
+/// The relationships of a sheet, numbered as [`RelIds`] says: external
+/// hyperlinks, carried parts, notes, then tables, which are numbered across
+/// the workbook from `first_table`. `None` when there are none.
+fn sheet_rels(sheet: &Worksheet, index: usize, first_table: usize) -> Option<String> {
     let outside = super::xlsx::external_links(sheet);
-    if outside.is_empty() && sheet.tables.is_empty() {
+    let ids = RelIds::of(sheet);
+    if outside.is_empty() && ids.tables == ids.carried && sheet.tables.is_empty() {
         return None;
     }
     let mut s = format!(
@@ -2539,11 +2755,31 @@ fn sheet_rels(sheet: &Worksheet, first_table: usize) -> Option<String> {
             );
         }
     }
+    for (i, attached) in carried_of(sheet).enumerate() {
+        let _ = write!(
+            s,
+            r#"<Relationship Id="rId{}" Type="{}" Target="{}"/>"#,
+            ids.carried + i,
+            escape(&attached.kind),
+            escape(&super::xlsx::relative_target(
+                "xl/worksheets",
+                &attached.target
+            ))
+        );
+    }
+    if !sheet.comments.is_empty() {
+        let _ = write!(
+            s,
+            r#"<Relationship Id="rId{}" Type="{REL}/comments" Target="../comments{}.bin"/>"#,
+            ids.notes,
+            index + 1
+        );
+    }
     for i in 0..sheet.tables.len() {
         let _ = write!(
             s,
             r#"<Relationship Id="rId{}" Type="{REL}/table" Target="../tables/table{}.bin"/>"#,
-            outside.len() + i + 1,
+            ids.tables + i,
             first_table + i
         );
     }

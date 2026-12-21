@@ -297,7 +297,7 @@ pub(crate) struct Relationship {
 
 /// The relationships of a part that point at something this crate does not
 /// handle itself, resolved to package paths.
-fn attachments(
+pub(crate) fn attachments(
     rels: &HashMap<String, Relationship>,
     base: &str,
     handled: &[&str],
@@ -324,7 +324,9 @@ fn attachments(
 ///
 /// A carried part has to keep its type, or the package it is written into
 /// declares nothing about it and no reader will touch it.
-fn read_content_types<R: Read + Seek>(zip: &mut zip::ZipArchive<R>) -> HashMap<String, String> {
+pub(crate) fn read_content_types<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
+) -> HashMap<String, String> {
     let mut defaults: HashMap<String, String> = HashMap::new();
     let mut overrides: HashMap<String, String> = HashMap::new();
     let Ok(xml) = read_part(zip, "[Content_Types].xml") else {
@@ -383,7 +385,7 @@ fn read_bytes<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, path: &str) -> Resul
 
 /// Carries a part and everything it points at, so a drawing keeps its images
 /// and a comment keeps the shapes that place it.
-fn carry<R: Read + Seek>(
+pub(crate) fn carry<R: Read + Seek>(
     zip: &mut zip::ZipArchive<R>,
     roots: &[String],
     types: &HashMap<String, String>,
@@ -670,7 +672,7 @@ struct WorkbookHeader {
 ///
 /// Whether each note shows and how big its box is: that lives in the VML.
 /// Returns the form controls the same part holds.
-fn read_note_boxes<R: Read + Seek>(
+pub(crate) fn read_note_boxes<R: Read + Seek>(
     zip: &mut zip::ZipArchive<R>,
     links: &HashMap<String, Relationship>,
     base: &str,
@@ -745,7 +747,7 @@ fn read_pivot_caches<R: Read + Seek>(
 }
 
 /// The drawing parts of one sheet with their text, in path order.
-fn sheet_drawings<R: Read + Seek>(
+pub(crate) fn sheet_drawings<R: Read + Seek>(
     zip: &mut zip::ZipArchive<R>,
     links: &HashMap<String, Relationship>,
     base: &str,
@@ -763,7 +765,7 @@ fn sheet_drawings<R: Read + Seek>(
 }
 
 /// The charts drawn on one sheet, classic and 2016, in drawing order.
-fn read_sheet_charts<R: Read + Seek>(
+pub(crate) fn read_sheet_charts<R: Read + Seek>(
     zip: &mut zip::ZipArchive<R>,
     drawings: &[(String, String)],
 ) -> (Vec<Chart>, Vec<ChartEx>) {
@@ -820,7 +822,7 @@ fn read_sheet_charts<R: Read + Seek>(
 }
 
 /// The shapes drawn on one sheet, in drawing order.
-fn read_sheet_shapes(
+pub(crate) fn read_sheet_shapes(
     drawings: &[(String, String)],
     theme: Option<&str>,
 ) -> Vec<crate::model::shape::Shape> {
@@ -880,7 +882,7 @@ fn read_sheet_shapes(
 /// The pictures drawn on one sheet, in drawing order. A picture linked to a
 /// file outside the package has no bytes to model and stays in the drawing
 /// as written.
-fn read_sheet_images<R: Read + Seek>(
+pub(crate) fn read_sheet_images<R: Read + Seek>(
     zip: &mut zip::ZipArchive<R>,
     drawings: &[(String, String)],
 ) -> Vec<crate::model::image::Image> {

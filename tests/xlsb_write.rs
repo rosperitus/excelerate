@@ -585,3 +585,80 @@ fn tables_survive_a_round_trip() {
     }
     assert_eq!(back.sheets()[0].hyperlinks, book.sheets()[0].hyperlinks);
 }
+
+#[test]
+fn notes_survive_a_round_trip_with_the_boxes_behind_them() {
+    use excelerate::model::Comment;
+    let mut book = Spreadsheet::new();
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet.comments.insert(
+        at("B2"),
+        Comment {
+            author: "Ann".into(),
+            text: vec![TextRun {
+                text: "Check this".into(),
+                font: None,
+            }],
+            visible: true,
+            size: Some((150.0, 80.0)),
+        },
+    );
+    sheet.comments.insert(
+        at("D9"),
+        Comment {
+            author: "Bob".into(),
+            text: vec![
+                TextRun {
+                    text: "Bob:".into(),
+                    font: Some(DiffFont {
+                        bold: Some(true),
+                        ..DiffFont::default()
+                    }),
+                },
+                TextRun {
+                    text: "\nsecond line".into(),
+                    font: None,
+                },
+            ],
+            ..Comment::default()
+        },
+    );
+    let back = rewrite(&book);
+    let (ours, theirs) = (&back.sheets()[0].comments, &book.sheets()[0].comments);
+    assert_eq!(ours.len(), 2);
+    for (at, note) in theirs {
+        let read = &ours[at];
+        assert_eq!(read.author, note.author);
+        assert_eq!(read.plain_text(), note.plain_text());
+        assert_eq!(read.visible, note.visible);
+        assert_eq!(read.size, note.size);
+    }
+    // A run's font is a whole font record in the binary, so the bold run
+    // comes back bold with the rest of the font spelled out.
+    let bold = ours[&at("D9")].text[0].font.as_ref().unwrap();
+    assert_eq!(bold.bold, Some(true));
+}
+
+#[test]
+fn charts_and_pictures_travel_as_the_drawing_xml_they_are() {
+    for name in ["chart", "pictures"] {
+        let book = excelerate::reader::read(format!("tests/fixtures/{name}.xlsx")).unwrap();
+        let back = rewrite(&book);
+        for (ours, theirs) in back.sheets().iter().zip(book.sheets()) {
+            let strip = |charts: &[excelerate::model::chart::Chart]| {
+                let mut charts = charts.to_vec();
+                for chart in &mut charts {
+                    chart.origin = None;
+                }
+                charts
+            };
+            assert_eq!(strip(&ours.charts), strip(&theirs.charts), "{name}");
+            assert_eq!(ours.images.len(), theirs.images.len(), "{name}");
+            for (a, b) in ours.images.iter().zip(&theirs.images) {
+                assert_eq!(a.data, b.data, "{name}");
+                assert_eq!(a.anchor, b.anchor, "{name}");
+            }
+            assert_eq!(ours.shapes, theirs.shapes, "{name}");
+        }
+    }
+}

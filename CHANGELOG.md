@@ -14,6 +14,11 @@
   icon sets) and the differential styles they point at are written and read
   back. A data bar keeps its 2007 look; a rule reaching another sheet is
   left out.
+- xlsb: notes are written and read back, with the VML boxes behind them;
+  charts, pictures and shapes travel as the drawing XML they are in both
+  formats, and are read into the model as from xlsx.
+- xlsb: the reader keeps the workbook's theme. Before, a theme colour read
+  from an xlsb was written back against the default theme.
 - xlsb: tables are written and read back with their filter, columns,
   totals and style, and a calculated column whose formula has no
   structured reference.

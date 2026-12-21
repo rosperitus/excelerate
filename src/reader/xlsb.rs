@@ -14,8 +14,11 @@
 //! shared strings, number formats, column widths, merges, sheet visibility,
 //! defined names, hyperlinks, protection and protected ranges, headers and footers, page breaks,
 //! data validations, conditional formats and their differential styles,
-//! tables. Everything else a package carries - drawings, notes, pivot
-//! tables - is left behind.
+//! tables, notes, the theme. Drawings and the VML behind notes are the XML
+//! parts xlsx has: charts, pictures and shapes are read from them as the
+//! xlsx reader reads them, and the parts are carried. Everything else a
+//! package carries - pivot tables, slicers, threaded comments - is left
+//! behind.
 
 use super::xls_formula::{self, Base, Book, BookKind, Context, Dialect};
 use super::xlsx::{find_workbook_part, read_relationships, rels_path_for, resolve};
@@ -90,6 +93,9 @@ mod record {
     pub const LIST_CC_FMLA: u16 = 351;
     pub const TABLE_STYLE_CLIENT: u16 = 513;
     pub const LIST_PART: u16 = 661;
+    pub const COMMENT_AUTHOR: u16 = 632;
+    pub const BEGIN_COMMENT: u16 = 635;
+    pub const COMMENT_TEXT: u16 = 637;
     pub const RANGE_PROTECTION_ISO: u16 = 680;
     pub const DVAL: u16 = 64;
     pub const DXF: u16 = 507;
@@ -162,6 +168,11 @@ pub fn read_xlsb_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> R
     let mut book = Spreadsheet::empty();
     book.styles = styles;
     book.epoch = header.epoch;
+    // The theme is the same XML part as in xlsx; without it a theme colour
+    // would be read against Office's and written back against it too.
+    if let Some(r) = rels.values().find(|r| r.kind.ends_with("/theme")) {
+        book.theme = zipxml::read_part(&mut zip, &resolve(base, &r.target)).ok();
+    }
     for entry in &header.sheets {
         let Some(rel) = rels.get(&entry.rel_id) else {
             continue;
@@ -175,16 +186,39 @@ pub fn read_xlsb_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> R
         furniture(&mut sheet, &bytes);
         validations(&mut sheet, &bytes, &context);
         conditional_formats(&mut sheet, &bytes, &context);
+        let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
         for (_, body) in records(&bytes).filter(|(id, _)| *id == record::LIST_PART) {
             let target = wide_string(body, 0).and_then(|(id, _)| sheet_rels.get(&id));
             // A table part that is missing loses the table, not the book.
-            let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
             if let Some(rel) = target.filter(|r| !r.external)
                 && let Ok(data) = part(&mut zip, &resolve(folder, &rel.target))
             {
                 sheet.tables.extend(table_part(&data, &context));
             }
         }
+        if let Some(rel) = sheet_rels
+            .values()
+            .find(|r| !r.external && r.kind.ends_with("/comments"))
+            && let Ok(data) = part(&mut zip, &resolve(folder, &rel.target))
+        {
+            sheet.comments = comments_part(&data, &fonts);
+        }
+        // Where a note's box sits and whether it shows is in the VML, which
+        // is the XML part xlsx has. The form controls that share it are left
+        // out: xlsb keeps their properties in records not read here.
+        let _ = super::xlsx::read_note_boxes(&mut zip, &sheet_rels, folder, &mut sheet.comments);
+        // Charts, pictures and shapes are the same drawing XML as in xlsx,
+        // modelled the same way so that writing knows them for its own.
+        let drawings = super::xlsx::sheet_drawings(&mut zip, &sheet_rels, folder);
+        (sheet.charts, sheet.extended_charts) = super::xlsx::read_sheet_charts(&mut zip, &drawings);
+        sheet.images = super::xlsx::read_sheet_images(&mut zip, &drawings);
+        sheet.shapes = super::xlsx::read_sheet_shapes(&drawings, book.theme.as_deref());
+        // Only the drawing and the VML travel: what else a sheet points at
+        // is binary here and means nothing to an xlsx.
+        sheet.attachments = super::xlsx::attachments(&sheet_rels, folder, &[])
+            .into_iter()
+            .filter(|a| matches!(a.role(), "drawing" | "vmlDrawing"))
+            .collect();
         sheet.set_title(&entry.name)?;
         sheet.visibility = entry.visibility;
         sheet.shrink_to_fit();
@@ -196,6 +230,15 @@ pub fn read_xlsb_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> R
         .filter_map(|name| name.resolve(&context))
         .collect();
     book.properties = super::xlsx::package_properties(&mut zip);
+    let roots: Vec<String> = book
+        .sheets()
+        .iter()
+        .flat_map(|s| s.attachments.iter().map(|a| a.target.clone()))
+        .collect();
+    if !roots.is_empty() {
+        let types = super::xlsx::read_content_types(&mut zip);
+        super::xlsx::carry(&mut zip, &roots, &types, &mut book.parts);
+    }
     Ok(book)
 }
 
@@ -1208,6 +1251,53 @@ fn conditional_formats(sheet: &mut Worksheet, data: &[u8], context: &Context) {
             _ => {}
         }
     }
+}
+
+/// A `commentsN.bin`: the authors, then each note - its author by number,
+/// its cell, and its text as a `RichStr` whose runs name fonts of
+/// `styles.bin`.
+fn comments_part(
+    data: &[u8],
+    fonts: &[crate::style::Font],
+) -> std::collections::BTreeMap<CellRef, crate::model::Comment> {
+    let mut authors = Vec::new();
+    let mut out = std::collections::BTreeMap::new();
+    let mut current: Option<(CellRef, String)> = None;
+    for (id, body) in records(data) {
+        match id {
+            record::COMMENT_AUTHOR => authors.push(wide_string(body, 0).unwrap_or_default().0),
+            record::BEGIN_COMMENT => {
+                let author = u32_at(body, 0)
+                    .and_then(|i| authors.get(usize::try_from(i).ok()?))
+                    .cloned()
+                    .unwrap_or_default();
+                current = rfx(body, 4).map(|range| (range.start, author));
+            }
+            record::COMMENT_TEXT => {
+                let Some((at, author)) = current.take() else {
+                    continue;
+                };
+                let text = match rich_string(body, fonts) {
+                    Some(CellValue::RichText(runs)) => runs,
+                    Some(value) => vec![crate::model::TextRun {
+                        text: value.as_str().unwrap_or_default().to_owned(),
+                        font: None,
+                    }],
+                    None => Vec::new(),
+                };
+                out.insert(
+                    at,
+                    crate::model::Comment {
+                        author,
+                        text,
+                        ..crate::model::Comment::default()
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// A `tableN.bin`: the table, its filter, its columns, its style.
