@@ -14,6 +14,9 @@
   icon sets) and the differential styles they point at are written and read
   back. A data bar keeps its 2007 look; a rule reaching another sheet is
   left out.
+- xlsb: tables are written and read back with their filter, columns,
+  totals and style, and a calculated column whose formula has no
+  structured reference.
 - xlsb: protected ranges are written and read back with either kind of
   password; their Windows security descriptor is not carried.
 

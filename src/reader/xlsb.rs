@@ -13,9 +13,9 @@
 //! Read-only, and only what a reader is asked for most: values, formulas,
 //! shared strings, number formats, column widths, merges, sheet visibility,
 //! defined names, hyperlinks, protection and protected ranges, headers and footers, page breaks,
-//! data validations, conditional formats and their differential styles.
-//! Everything else a package carries - drawings, tables, pivot tables - is
-//! left behind.
+//! data validations, conditional formats and their differential styles,
+//! tables. Everything else a package carries - drawings, notes, pivot
+//! tables - is left behind.
 
 use super::xls_formula::{self, Base, Book, BookKind, Context, Dialect};
 use super::xlsx::{find_workbook_part, read_relationships, rels_path_for, resolve};
@@ -85,6 +85,11 @@ mod record {
     pub const SHEET_PROTECTION: u16 = 535;
     pub const SHEET_PROTECTION_ISO: u16 = 678;
     pub const RANGE_PROTECTION: u16 = 536;
+    pub const BEGIN_LIST: u16 = 343;
+    pub const BEGIN_LIST_COL: u16 = 347;
+    pub const LIST_CC_FMLA: u16 = 351;
+    pub const TABLE_STYLE_CLIENT: u16 = 513;
+    pub const LIST_PART: u16 = 661;
     pub const RANGE_PROTECTION_ISO: u16 = 680;
     pub const DVAL: u16 = 64;
     pub const DXF: u16 = 507;
@@ -170,6 +175,16 @@ pub fn read_xlsb_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> R
         furniture(&mut sheet, &bytes);
         validations(&mut sheet, &bytes, &context);
         conditional_formats(&mut sheet, &bytes, &context);
+        for (_, body) in records(&bytes).filter(|(id, _)| *id == record::LIST_PART) {
+            let target = wide_string(body, 0).and_then(|(id, _)| sheet_rels.get(&id));
+            // A table part that is missing loses the table, not the book.
+            let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+            if let Some(rel) = target.filter(|r| !r.external)
+                && let Ok(data) = part(&mut zip, &resolve(folder, &rel.target))
+            {
+                sheet.tables.extend(table_part(&data, &context));
+            }
+        }
         sheet.set_title(&entry.name)?;
         sheet.visibility = entry.visibility;
         sheet.shrink_to_fit();
@@ -975,36 +990,10 @@ fn worksheet(
                     sheet.view.selections.push(selection);
                 }
             }
-            record::BEGIN_AFILTER => {
-                if let (Some(first), Some(last)) = (
-                    cell_ref(u32_at(body, 0).unwrap_or(0), u32_at(body, 8).unwrap_or(0)),
-                    cell_ref(u32_at(body, 4).unwrap_or(0), u32_at(body, 12).unwrap_or(0)),
-                ) {
-                    sheet.auto_filter = Some(AutoFilter::new(Range::new(first, last)));
-                }
-            }
-            record::BEGIN_FILTER_COLUMN => {
-                if let (Some(filter), Some(col_id)) = (sheet.auto_filter.as_mut(), u32_at(body, 0))
-                {
-                    filter.columns.push(FilterColumn::new(col_id));
-                }
-            }
-            record::BEGIN_CUSTOM_FILTERS => {
-                if let Some(column) = last_filter_column(&mut sheet) {
-                    column.filter = Some(ColumnFilter::Custom {
-                        and: u32_at(body, 0) == Some(1),
-                        rules: Vec::new(),
-                    });
-                }
-            }
-            record::CUSTOM_FILTER => {
-                if let Some(rule) = custom_filter(body)
-                    && let Some(ColumnFilter::Custom { rules, .. }) =
-                        last_filter_column(&mut sheet).and_then(|c| c.filter.as_mut())
-                {
-                    rules.push(rule);
-                }
-            }
+            record::BEGIN_AFILTER
+            | record::BEGIN_FILTER_COLUMN
+            | record::BEGIN_CUSTOM_FILTERS
+            | record::CUSTOM_FILTER => filter_record(&mut sheet.auto_filter, id, body),
             record::COL_INFO => column_info(&mut sheet, body),
             record::MERGE_CELL => {
                 if let (Some(first), Some(last)) = (
@@ -1219,6 +1208,111 @@ fn conditional_formats(sheet: &mut Worksheet, data: &[u8], context: &Context) {
             _ => {}
         }
     }
+}
+
+/// A `tableN.bin`: the table, its filter, its columns, its style.
+fn table_part(data: &[u8], context: &Context) -> Option<crate::model::table::Table> {
+    use crate::model::table::{Table, TableColumn, TableStyle};
+    /// The aggregate functions of a total row, numbered from 1.
+    const TOTALS: [&str; 9] = [
+        "average",
+        "count",
+        "countNums",
+        "max",
+        "min",
+        "sum",
+        "stdDev",
+        "var",
+        "custom",
+    ];
+    let mut table: Option<Table> = None;
+    for (id, body) in records(data) {
+        if id == record::BEGIN_LIST {
+            let range = rfx(body, 0)?;
+            let (name, at) = wide_string(body, 64)?;
+            let (display_name, _) = wide_string(body, at)?;
+            // xlsx writes either count only when it is not the default.
+            let header = u32_at(body, 24)?;
+            let totals = u32_at(body, 28)?;
+            table = Some(Table {
+                id: u32_at(body, 20)?,
+                name,
+                display_name,
+                range,
+                header_row_count: (header == 0).then_some(0),
+                totals_row_count: (totals != 0).then_some(1),
+                auto_filter: None,
+                sort_state: None,
+                columns: Vec::new(),
+                style: None,
+                extensions: None,
+            });
+            continue;
+        }
+        let Some(table) = table.as_mut() else {
+            continue;
+        };
+        match id {
+            record::BEGIN_AFILTER
+            | record::BEGIN_FILTER_COLUMN
+            | record::BEGIN_CUSTOM_FILTERS
+            | record::CUSTOM_FILTER => filter_record(&mut table.auto_filter, id, body),
+            record::BEGIN_LIST_COL => {
+                let index = usize::try_from(u32_at(body, 4)?).ok()?;
+                let mut at = 24;
+                let mut texts = [None, None, None];
+                for text in &mut texts {
+                    if u32_at(body, at)? == u32::MAX {
+                        at += 4;
+                    } else {
+                        let (value, end) = wide_string(body, at)?;
+                        *text = Some(value);
+                        at = end;
+                    }
+                }
+                let [name, caption, total] = texts;
+                table.columns.push(TableColumn {
+                    id: u32_at(body, 0)?,
+                    name: caption.or(name).unwrap_or_default(),
+                    totals_row_function: index
+                        .checked_sub(1)
+                        .and_then(|i| TOTALS.get(i))
+                        .map(|f| (*f).to_owned()),
+                    totals_row_label: total.filter(|_| index == 0),
+                    calculated_formula: None,
+                });
+            }
+            record::LIST_CC_FMLA => {
+                // A flag byte, then the formula; its references carry their
+                // own coordinates, so the base is only a formality.
+                let corner = Base {
+                    row: table.range.start.row.index(),
+                    col: table.range.start.col.index(),
+                };
+                let formula = parsed_formula(body, 1).and_then(|(tokens, extra)| {
+                    xls_formula::decompile(tokens, extra, corner, context)
+                });
+                if let Some(column) = table.columns.last_mut() {
+                    column.calculated_formula = formula;
+                }
+            }
+            record::TABLE_STYLE_CLIENT => {
+                let flags = u16_at(body, 0)?;
+                let name = wide_string(body, 2).map(|(name, _)| name);
+                if flags != 0 || name.is_some() {
+                    table.style = Some(TableStyle {
+                        name,
+                        show_first_column: flags & 0x01 != 0,
+                        show_last_column: flags & 0x02 != 0,
+                        show_row_stripes: flags & 0x04 != 0,
+                        show_column_stripes: flags & 0x08 != 0,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    table
 }
 
 /// The rule the records that follow it fill in: the last one read.
@@ -1680,9 +1774,40 @@ fn page_break(body: &[u8]) -> Option<crate::model::PageBreak> {
     })
 }
 
-/// The column the auto filter is filling in, which is the last one it added.
-fn last_filter_column(sheet: &mut Worksheet) -> Option<&mut FilterColumn> {
-    sheet.auto_filter.as_mut()?.columns.last_mut()
+/// One record of an auto filter, the sheet's or a table's: the range, a
+/// column, its custom conditions.
+fn filter_record(filter: &mut Option<AutoFilter>, id: u16, body: &[u8]) {
+    match id {
+        record::BEGIN_AFILTER => {
+            if let Some(range) = rfx(body, 0) {
+                *filter = Some(AutoFilter::new(range));
+            }
+        }
+        record::BEGIN_FILTER_COLUMN => {
+            if let (Some(filter), Some(col_id)) = (filter.as_mut(), u32_at(body, 0)) {
+                filter.columns.push(FilterColumn::new(col_id));
+            }
+        }
+        record::BEGIN_CUSTOM_FILTERS => {
+            if let Some(column) = filter.as_mut().and_then(|f| f.columns.last_mut()) {
+                column.filter = Some(ColumnFilter::Custom {
+                    and: u32_at(body, 0) == Some(1),
+                    rules: Vec::new(),
+                });
+            }
+        }
+        record::CUSTOM_FILTER => {
+            if let Some(rule) = custom_filter(body)
+                && let Some(ColumnFilter::Custom { rules, .. }) = filter
+                    .as_mut()
+                    .and_then(|f| f.columns.last_mut())
+                    .and_then(|c| c.filter.as_mut())
+            {
+                rules.push(rule);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// A `BrtRowHdr`, past the row number: its height and what is done to it.

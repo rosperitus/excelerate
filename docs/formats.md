@@ -339,8 +339,8 @@ merges, the saved view (frozen panes, scroll position, selection), the auto
 filter, sheet visibility, hyperlinks, sheet protection and protected ranges
 with either kind of password (a range's list of Windows accounts aside), headers and footers, page breaks, the tab colour and the outline
 and fit-to-page flags, data validation, conditional formatting with its
-styles. What does not: everything built on parts this reader does not
-open - tables, pivot tables, drawings.
+styles, tables. What does not: everything built on parts this reader does
+not open - notes, pivot tables, drawings.
 
 Four sharp edges:
 
@@ -351,9 +351,11 @@ Four sharp edges:
   it goes.
 - **Structured references** (`Sales[Amount]`) are a token kind of their own.
   One whose table was deleted reads as `#REF!`, the way Excel writes it into
-  xlsx; a live one needs the table's name and columns, which means reading the
-  table parts, and that is not done yet - such a formula keeps its cached
-  value rather than a guess.
+  xlsx; a live one needs the table's name and columns, and the decompiler is
+  not told them yet even though the tables themselves are read - such a
+  formula keeps its cached value rather than a guess. For the same reason a
+  table's calculated column over structured references (`[@Price]*2`) is
+  neither written nor read; one without them is.
 - A function Excel itself does not know is written `_xludf.MAXIFS` in xlsx and
   bare in xlsb. Bare is what you get here - this crate's own engine knows
   `MAXIFS` under that name.

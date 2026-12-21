@@ -537,3 +537,51 @@ fn sample_conditional_formats() -> Vec<excelerate::model::ConditionalFormat> {
         },
     ]
 }
+
+#[test]
+fn tables_survive_a_round_trip() {
+    use excelerate::model::table::{Table, TableStyle};
+    use excelerate::model::{AutoFilter, Hyperlink, LinkTarget};
+    let mut book = Spreadsheet::new();
+    book.add_sheet(Worksheet::new("Second").unwrap()).unwrap();
+    // A hyperlink takes the first relationship id; the tables follow it.
+    book.sheet_mut(0).unwrap().hyperlinks = vec![Hyperlink {
+        range: Range::parse("H1").unwrap(),
+        target: LinkTarget::Outside("https://example.com".into()),
+        display: None,
+        tooltip: None,
+    }];
+    let mut sales = Table::new(
+        1,
+        "Sales",
+        Range::parse("A1:C5").unwrap(),
+        ["Item", "Score", "Amount"],
+    );
+    sales.totals_row_count = Some(1);
+    sales.auto_filter = Some(AutoFilter::new(Range::parse("A1:C4").unwrap()));
+    sales.columns[0].totals_row_label = Some("Total".into());
+    sales.columns[1].calculated_formula = Some("RAND()*100".into());
+    sales.columns[2].totals_row_function = Some("sum".into());
+    sales.style = Some(TableStyle {
+        name: Some("TableStyleMedium2".into()),
+        show_row_stripes: true,
+        ..TableStyle::default()
+    });
+    let mut bare = Table::new(2, "Bare", Range::parse("E1:E3").unwrap(), ["Column1"]);
+    bare.header_row_count = Some(0);
+    book.sheet_mut(0).unwrap().tables = vec![sales, bare];
+    let mut other = Table::new(
+        3,
+        "Other",
+        Range::parse("B2:C9").unwrap(),
+        ["Name", "Value"],
+    );
+    other.auto_filter = Some(AutoFilter::new(other.range));
+    book.sheet_mut(1).unwrap().tables = vec![other];
+
+    let back = rewrite(&book);
+    for (ours, theirs) in back.sheets().iter().zip(book.sheets()) {
+        assert_eq!(ours.tables, theirs.tables);
+    }
+    assert_eq!(back.sheets()[0].hyperlinks, book.sheets()[0].hyperlinks);
+}

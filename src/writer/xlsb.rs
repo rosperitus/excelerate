@@ -12,11 +12,11 @@
 //! conditions, sheet visibility and properties, hyperlinks, sheet
 //! protection and protected ranges, print options, margins, page setup, headers and footers, page
 //! breaks, data validations, conditional formats with their differential
-//! styles, the active tab, the epoch, the theme and the document properties.
+//! styles, tables, the active tab, the epoch, the theme and the document properties.
 //! The records and their order follow MS-XLSB (the `WORKSHEET` grammar of
 //! 2.1.7.62) where no Excel file shows them.
 //!
-//! ponytail: notes, tables, drawings and pivot tables are not written; xlsb spells each in
+//! ponytail: notes, drawings and pivot tables are not written; xlsb spells each in
 //! records of its own, and each is its own piece of work. Dynamic arrays go out as Ctrl+Shift+Enter
 //! arrays: their mark lives in a metadata part this writer does not make.
 
@@ -137,6 +137,17 @@ mod record {
     pub const SHEET_PROTECTION: u16 = 535;
     pub const SHEET_PROTECTION_ISO: u16 = 678;
     pub const RANGE_PROTECTION: u16 = 536;
+    pub const BEGIN_LIST: u16 = 343;
+    pub const END_LIST: u16 = 344;
+    pub const BEGIN_LIST_COLS: u16 = 345;
+    pub const END_LIST_COLS: u16 = 346;
+    pub const BEGIN_LIST_COL: u16 = 347;
+    pub const END_LIST_COL: u16 = 348;
+    pub const LIST_CC_FMLA: u16 = 351;
+    pub const TABLE_STYLE_CLIENT: u16 = 513;
+    pub const BEGIN_LIST_PARTS: u16 = 660;
+    pub const LIST_PART: u16 = 661;
+    pub const END_LIST_PARTS: u16 = 662;
     pub const RANGE_PROTECTION_ISO: u16 = 680;
     pub const DVAL: u16 = 64;
     pub const DXF: u16 = 507;
@@ -205,12 +216,23 @@ pub fn write_xlsb_to<W: Write + Seek>(book: &Spreadsheet, sink: W) -> Result<()>
         ),
         ("xl/sharedStrings.bin".into(), shared_strings(&plan)),
     ];
+    // Tables are numbered across the workbook, sheet after sheet.
+    let mut first_table = 1;
     for (index, sheet) in book.sheets().iter().enumerate() {
         parts.push((
             format!("xl/worksheets/sheet{}.bin", index + 1),
             worksheet(sheet, index, &plan),
         ));
-        if let Some(rels) = sheet_rels(sheet) {
+        for (i, table) in sheet.tables.iter().enumerate() {
+            let calculated = |c: usize| plan.calculated.get(&(index, i, c));
+            parts.push((
+                format!("xl/tables/table{}.bin", first_table + i),
+                table_part(table, calculated),
+            ));
+        }
+        let rels = sheet_rels(sheet, first_table);
+        first_table += sheet.tables.len();
+        if let Some(rels) = rels {
             parts.push((
                 format!("xl/worksheets/_rels/sheet{}.bin.rels", index + 1),
                 rels.into_bytes(),
@@ -298,6 +320,9 @@ struct Plan {
     /// The formulas of each conditional format rule the format can hold, by
     /// sheet, block and rule.
     cf_rules: HashMap<(usize, usize, usize), RuleFormulas>,
+    /// The calculated column formulas the compiler can make, by sheet,
+    /// table and column.
+    calculated: HashMap<(usize, usize, usize), Compiled>,
     strings: Vec<Pooled>,
     string_index: HashMap<Pooled, u32>,
     string_uses: usize,
@@ -328,6 +353,7 @@ impl Plan {
             names: Vec::new(),
             validations: HashMap::new(),
             cf_rules: HashMap::new(),
+            calculated: HashMap::new(),
             strings: Vec::new(),
             string_index: HashMap::new(),
             string_uses: 0,
@@ -378,6 +404,18 @@ impl Plan {
             for (at, dv) in sheet.data_validations.iter().enumerate() {
                 if let Some(pair) = validation_formulas(dv, index, &mut plan.links) {
                     plan.validations.insert((index, at), pair);
+                }
+            }
+            for (t, table) in sheet.tables.iter().enumerate() {
+                for (c, column) in table.columns.iter().enumerate() {
+                    let compiled = column.calculated_formula.as_deref().and_then(|text| {
+                        let expr = crate::formula::parser::parse(text).ok()?;
+                        fits_rule(&expr).then_some(())?;
+                        xls_formula::compile(&expr, Place::Cell(index), &mut plan.links)
+                    });
+                    if let Some(compiled) = compiled {
+                        plan.calculated.insert((index, t, c), compiled);
+                    }
                 }
             }
             for (block, cf) in sheet.conditional_formats.iter().enumerate() {
@@ -1296,6 +1334,7 @@ fn worksheet(sheet: &Worksheet, index: usize, plan: &Plan) -> Vec<u8> {
     print_setup(&mut out, sheet);
     header_footer(&mut out, &sheet.header_footer);
     page_breaks(&mut out, sheet);
+    list_parts(&mut out, sheet);
     record(&mut out, record::END_SHEET, &[]);
     out
 }
@@ -1418,6 +1457,133 @@ fn protected_ranges(out: &mut Vec<u8>, sheet: &Worksheet) {
         body.extend_from_slice(&shared);
         record(out, record::RANGE_PROTECTION, &body);
     }
+}
+
+/// The sheet's pointers to its table parts, by the relationship ids
+/// `sheet_rels` gives them: after the external hyperlinks.
+fn list_parts(out: &mut Vec<u8>, sheet: &Worksheet) {
+    if sheet.tables.is_empty() {
+        return;
+    }
+    let first = super::xlsx::external_links(sheet).len() + 1;
+    record(out, record::BEGIN_LIST_PARTS, &u32_of(sheet.tables.len()));
+    for i in 0..sheet.tables.len() {
+        let mut body = Vec::new();
+        wide(&mut body, &format!("rId{}", first + i));
+        record(out, record::LIST_PART, &body);
+    }
+    record(out, record::END_LIST_PARTS, &[]);
+}
+
+/// The aggregate functions of a total row, in the order the format numbers
+/// them from 1.
+const TOTALS_FUNCTIONS: [&str; 8] = [
+    "average",
+    "count",
+    "countNums",
+    "max",
+    "min",
+    "sum",
+    "stdDev",
+    "var",
+];
+
+/// A `tableN.bin`: the table's range, names and row counts, its filter, its
+/// columns and its style, laid out as Excel lays them.
+///
+/// `calculated` gives the compiled formula of a calculated column by its
+/// position.
+///
+/// ponytail: a calculated column over structured references (`[@Price]`), a
+/// custom total (`BrtListTrFmla`) and the table's sort state are not
+/// written: the formula compiler makes no structured references. The cells
+/// keep their own formulas.
+fn table_part<'a>(
+    table: &crate::model::table::Table,
+    calculated: impl Fn(usize) -> Option<&'a Compiled>,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut body = Vec::with_capacity(128);
+    rfx(&mut body, table.range);
+    let totals = table.totals_row_count.unwrap_or(0) != 0;
+    for value in [
+        0,
+        table.id.max(1),
+        u32::from(table.header_row_count.unwrap_or(1) != 0),
+        u32::from(totals),
+        // fShownTotalRow: Excel sets it whatever the counts say.
+        1,
+    ] {
+        body.extend_from_slice(&value.to_le_bytes());
+    }
+    for _ in 0..6 {
+        body.extend_from_slice(&u32::MAX.to_le_bytes());
+    }
+    body.extend_from_slice(&0u32.to_le_bytes());
+    wide(&mut body, &table.name);
+    wide(&mut body, &table.display_name);
+    for _ in 0..4 {
+        body.extend_from_slice(&u32::MAX.to_le_bytes());
+    }
+    record(&mut out, record::BEGIN_LIST, &body);
+    if let Some(filter) = &table.auto_filter {
+        auto_filter(&mut out, filter);
+    }
+    record(
+        &mut out,
+        record::BEGIN_LIST_COLS,
+        &u32_of(table.columns.len()),
+    );
+    for (c, column) in table.columns.iter().enumerate() {
+        let function = column.totals_row_function.as_deref();
+        let index = function
+            .and_then(|f| TOTALS_FUNCTIONS.iter().position(|t| *t == f))
+            .map_or(0, |i| i + 1);
+        let mut body = column.id.to_le_bytes().to_vec();
+        body.extend_from_slice(&u32_of(index));
+        for _ in 0..3 {
+            body.extend_from_slice(&u32::MAX.to_le_bytes());
+        }
+        body.extend_from_slice(&0u32.to_le_bytes());
+        // The name goes in the caption; Excel leaves the identifier null.
+        body.extend_from_slice(&u32::MAX.to_le_bytes());
+        wide(&mut body, &column.name);
+        match &column.totals_row_label {
+            Some(label) if index == 0 => wide(&mut body, label),
+            _ => body.extend_from_slice(&u32::MAX.to_le_bytes()),
+        }
+        for _ in 0..3 {
+            body.extend_from_slice(&u32::MAX.to_le_bytes());
+        }
+        record(&mut out, record::BEGIN_LIST_COL, &body);
+        if let Some(compiled) = calculated(c) {
+            let mut body = vec![0u8];
+            formula(&mut body, compiled);
+            record(&mut out, record::LIST_CC_FMLA, &body);
+        }
+        record(&mut out, record::END_LIST_COL, &[]);
+    }
+    record(&mut out, record::END_LIST_COLS, &[]);
+    let style = table.style.clone().unwrap_or_default();
+    let mut flags = 0u16;
+    for (on, bit) in [
+        (style.show_first_column, 0x01),
+        (style.show_last_column, 0x02),
+        (style.show_row_stripes, 0x04),
+        (style.show_column_stripes, 0x08),
+    ] {
+        if on {
+            flags |= bit;
+        }
+    }
+    let mut body = flags.to_le_bytes().to_vec();
+    match &style.name {
+        Some(name) => wide(&mut body, name),
+        None => body.extend_from_slice(&u32::MAX.to_le_bytes()),
+    }
+    record(&mut out, record::TABLE_STYLE_CLIENT, &body);
+    record(&mut out, record::END_LIST, &[]);
+    out
 }
 
 /// The conditional formats: a block per range, a rule after another, each
@@ -2297,6 +2463,13 @@ fn content_types(book: &Spreadsheet) -> String {
             r#"<Override PartName="/xl/worksheets/sheet{i}.bin" ContentType="application/vnd.ms-excel.worksheet"/>"#
         );
     }
+    let tables: usize = book.sheets().iter().map(|sheet| sheet.tables.len()).sum();
+    for i in 1..=tables {
+        let _ = write!(
+            s,
+            r#"<Override PartName="/xl/tables/table{i}.bin" ContentType="application/vnd.ms-excel.table"/>"#
+        );
+    }
     for doc in &book.doc_props {
         if let Some(kind) = book
             .parts
@@ -2342,10 +2515,11 @@ fn root_rels(book: &Spreadsheet) -> String {
 }
 
 /// The relationships of a sheet: the addresses of its external hyperlinks,
-/// in the order `hyperlinks` numbers them. `None` when there are none.
-fn sheet_rels(sheet: &Worksheet) -> Option<String> {
+/// in the order `hyperlinks` numbers them, then its tables, numbered from
+/// `first_table`. `None` when there are none.
+fn sheet_rels(sheet: &Worksheet, first_table: usize) -> Option<String> {
     let outside = super::xlsx::external_links(sheet);
-    if outside.is_empty() {
+    if outside.is_empty() && sheet.tables.is_empty() {
         return None;
     }
     let mut s = format!(
@@ -2364,6 +2538,14 @@ fn sheet_rels(sheet: &Worksheet) -> Option<String> {
                 escape(target)
             );
         }
+    }
+    for i in 0..sheet.tables.len() {
+        let _ = write!(
+            s,
+            r#"<Relationship Id="rId{}" Type="{REL}/table" Target="../tables/table{}.bin"/>"#,
+            outside.len() + i + 1,
+            first_table + i
+        );
     }
     s.push_str("</Relationships>");
     Some(s)
