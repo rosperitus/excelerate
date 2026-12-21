@@ -11,12 +11,13 @@
 //! sheet view with panes and selections, the auto filter with its custom
 //! conditions, sheet visibility and properties, hyperlinks, sheet
 //! protection, print options, margins, page setup, headers and footers, page
-//! breaks, data validations, the active tab, the epoch, the theme and the document properties.
+//! breaks, data validations, conditional formats with their differential
+//! styles, the active tab, the epoch, the theme and the document properties.
 //! The records and their order follow MS-XLSB (the `WORKSHEET` grammar of
 //! 2.1.7.62) where no Excel file shows them.
 //!
-//! ponytail: notes, tables, drawings, conditional formatting,
-//! protected ranges and pivot tables are not written; xlsb spells each in
+//! ponytail: notes, tables, drawings, protected ranges and pivot tables are
+//! not written; xlsb spells each in
 //! records of its own, and each is its own piece of work. Dynamic arrays go out as Ctrl+Shift+Enter
 //! arrays: their mark lives in a metadata part this writer does not make.
 
@@ -28,6 +29,7 @@ use crate::formula::value::Value as FormulaValue;
 use crate::model::{
     CellValue, PanePosition, PaneState, Selection, SheetVisibility, Spreadsheet, TextRun, Worksheet,
 };
+use crate::reader::xlsb::{ICON_SETS, LINES, PATTERNS};
 use crate::shared::date::Epoch;
 use crate::style::{
     Alignment, Borders, Color, DiagonalDirection, Fill, Font, FontScheme, HorizontalAlign,
@@ -136,6 +138,19 @@ mod record {
     pub const SHEET_PROTECTION: u16 = 535;
     pub const SHEET_PROTECTION_ISO: u16 = 678;
     pub const DVAL: u16 = 64;
+    pub const DXF: u16 = 507;
+    pub const BEGIN_CONDITIONAL_FORMATTING: u16 = 461;
+    pub const END_CONDITIONAL_FORMATTING: u16 = 462;
+    pub const BEGIN_CF_RULE: u16 = 463;
+    pub const END_CF_RULE: u16 = 464;
+    pub const BEGIN_ICON_SET: u16 = 465;
+    pub const END_ICON_SET: u16 = 466;
+    pub const BEGIN_DATABAR: u16 = 467;
+    pub const END_DATABAR: u16 = 468;
+    pub const BEGIN_COLOR_SCALE: u16 = 469;
+    pub const END_COLOR_SCALE: u16 = 470;
+    pub const CFVO: u16 = 471;
+    pub const COLOR: u16 = 564;
     pub const BEGIN_DVALS: u16 = 573;
     pub const END_DVALS: u16 = 574;
 }
@@ -175,7 +190,10 @@ pub fn write_xlsb_to<W: Write + Seek>(book: &Spreadsheet, sink: W) -> Result<()>
             "xl/_rels/workbook.bin.rels".into(),
             workbook_rels(book).into_bytes(),
         ),
-        ("xl/styles.bin".into(), styles(&plan.styles)),
+        (
+            "xl/styles.bin".into(),
+            styles(&plan.styles, &book.styles.differential),
+        ),
         (
             "xl/theme/theme1.xml".into(),
             book.theme
@@ -276,6 +294,9 @@ struct Plan {
     /// The two formulas of each validation the format can hold, by sheet
     /// and position; one it cannot is not written.
     validations: HashMap<(usize, usize), [Option<Compiled>; 2]>,
+    /// The formulas of each conditional format rule the format can hold, by
+    /// sheet, block and rule.
+    cf_rules: HashMap<(usize, usize, usize), RuleFormulas>,
     strings: Vec<Pooled>,
     string_index: HashMap<Pooled, u32>,
     string_uses: usize,
@@ -305,6 +326,7 @@ impl Plan {
             values: HashMap::new(),
             names: Vec::new(),
             validations: HashMap::new(),
+            cf_rules: HashMap::new(),
             strings: Vec::new(),
             string_index: HashMap::new(),
             string_uses: 0,
@@ -355,6 +377,13 @@ impl Plan {
             for (at, dv) in sheet.data_validations.iter().enumerate() {
                 if let Some(pair) = validation_formulas(dv, index, &mut plan.links) {
                     plan.validations.insert((index, at), pair);
+                }
+            }
+            for (block, cf) in sheet.conditional_formats.iter().enumerate() {
+                for (at, rule) in cf.rules.iter().enumerate() {
+                    if let Some(formulas) = rule_formulas(rule, index, &mut plan.links) {
+                        plan.cf_rules.insert((index, block, at), formulas);
+                    }
                 }
             }
         }
@@ -423,6 +452,57 @@ fn validation_formulas(
             xls_formula::compile_reference(&expr, Place::Cell(sheet), links)?
         } else {
             xls_formula::compile(&expr, Place::Cell(sheet), links)?
+        });
+    }
+    Some(out)
+}
+
+/// The compiled formulas of a conditional format rule: its own, and the
+/// value of each stop of its scale that is a formula.
+#[derive(Default)]
+struct RuleFormulas {
+    formulas: Vec<Compiled>,
+    stops: Vec<Option<Compiled>>,
+}
+
+/// The formulas of a rule, or `None` when the format of 2007 cannot hold
+/// one of them.
+///
+/// ponytail: such a rule (another sheet, a newer function) and the look a
+/// data bar got in 2010 (negative colours, axis, solid fill, border) belong
+/// to the future-record block (`BrtBeginConditionalFormatting14`) and are
+/// not written; the bar comes out the 2007 way.
+fn rule_formulas(
+    rule: &crate::model::CfRule,
+    sheet: usize,
+    links: &mut Links,
+) -> Option<RuleFormulas> {
+    use crate::model::{CfScale, CfValueType};
+    let mut compile = |text: &str| {
+        let expr = crate::formula::parser::parse(text).ok()?;
+        fits_rule(&expr).then_some(())?;
+        xls_formula::compile(&expr, Place::Cell(sheet), links)
+    };
+    let mut out = RuleFormulas::default();
+    // Three formulas at most; a rule from xlsx carries no more.
+    for text in rule.formulas.iter().take(3) {
+        out.formulas.push(compile(text)?);
+    }
+    let values = match &rule.scale {
+        Some(
+            CfScale::Color { values, .. }
+            | CfScale::DataBar { values, .. }
+            | CfScale::IconSet { values, .. },
+        ) => &values[..],
+        None => &[],
+    };
+    for value in values {
+        let formula = value.kind == CfValueType::Formula
+            || (!value.value.is_empty() && value.value.parse::<f64>().is_err());
+        out.stops.push(if formula {
+            Some(compile(&value.value)?)
+        } else {
+            None
         });
     }
     Some(out)
@@ -643,47 +723,6 @@ fn font_record(font: &Font) -> Vec<u8> {
     out
 }
 
-/// The patterns in the order the format numbers them.
-const PATTERNS: [&str; 19] = [
-    "none",
-    "solid",
-    "mediumGray",
-    "darkGray",
-    "lightGray",
-    "darkHorizontal",
-    "darkVertical",
-    "darkDown",
-    "darkUp",
-    "darkGrid",
-    "darkTrellis",
-    "lightHorizontal",
-    "lightVertical",
-    "lightDown",
-    "lightUp",
-    "lightGrid",
-    "lightTrellis",
-    "gray125",
-    "gray0625",
-];
-
-/// The border line styles in the order the format numbers them.
-const LINES: [&str; 14] = [
-    "none",
-    "thin",
-    "medium",
-    "dashed",
-    "dotted",
-    "thick",
-    "double",
-    "hair",
-    "mediumDashed",
-    "dashDot",
-    "mediumDashDot",
-    "dashDotDot",
-    "mediumDashDotDot",
-    "slantDashDot",
-];
-
 fn fill_record(fill: &Fill) -> Vec<u8> {
     let mut out = Vec::with_capacity(68);
     let pattern = PATTERNS
@@ -782,7 +821,7 @@ fn xf_record(parent: u16, pieces: [u16; 4], style: &Style) -> Vec<u8> {
     out
 }
 
-fn styles(plan: &StylePlan) -> Vec<u8> {
+fn styles(plan: &StylePlan, differential: &[crate::style::DifferentialStyle]) -> Vec<u8> {
     let mut out = Vec::new();
     record(&mut out, record::BEGIN_STYLE_SHEET, &[]);
     record(&mut out, record::BEGIN_FMTS, &u32_of(plan.formats.len()));
@@ -828,7 +867,10 @@ fn styles(plan: &StylePlan) -> Vec<u8> {
     wide(&mut normal, "Normal");
     record(&mut out, record::STYLE, &normal);
     record(&mut out, record::END_STYLES, &[]);
-    record(&mut out, record::BEGIN_DXFS, &u32_of(0));
+    record(&mut out, record::BEGIN_DXFS, &u32_of(differential.len()));
+    for dxf in differential {
+        record(&mut out, record::DXF, &dxf_record(dxf));
+    }
     record(&mut out, record::END_DXFS, &[]);
     let mut tables = u32_of(0).to_vec();
     wide(&mut tables, "TableStyleMedium2");
@@ -837,6 +879,164 @@ fn styles(plan: &StylePlan) -> Vec<u8> {
     record(&mut out, record::END_TABLE_STYLES, &[]);
     record(&mut out, record::END_STYLE_SHEET, &[]);
     out
+}
+
+/// The properties of a `BrtDXF`, each its type and its data.
+type Props = Vec<(u16, Vec<u8>)>;
+
+/// An `XFPropColor`, laid out as a `BrtColor` is.
+fn prop_color(c: &Color) -> Vec<u8> {
+    let mut body = Vec::with_capacity(8);
+    color(&mut body, c);
+    body
+}
+
+/// An `LPWideString`: a count of UTF-16 units in a word, then the units.
+fn short_wide(text: &str) -> Vec<u8> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let mut body = u16::try_from(units.len())
+        .unwrap_or(0)
+        .to_le_bytes()
+        .to_vec();
+    for unit in units {
+        body.extend_from_slice(&unit.to_le_bytes());
+    }
+    body
+}
+
+/// A `BrtDXF`: a flag word, then `XFProps` - a reserved word, a count, and
+/// each property as its type, its size (header included) and its data, in
+/// the order of their types.
+fn dxf_record(dxf: &crate::style::DifferentialStyle) -> Vec<u8> {
+    let mut props: Props = Vec::new();
+    if let Some(fill) = &dxf.fill {
+        if let Some(pattern) = &fill.pattern {
+            let index = PATTERNS
+                .iter()
+                .position(|p| *p == pattern.as_str())
+                .unwrap_or(0);
+            props.push((0x00, vec![u8::try_from(index).unwrap_or(0)]));
+        }
+        if let Some(c) = &fill.foreground {
+            props.push((0x01, prop_color(c)));
+        }
+        if let Some(c) = &fill.background {
+            props.push((0x02, prop_color(c)));
+        }
+    }
+    if let Some(c) = dxf.font.as_ref().and_then(|f| f.color.as_ref()) {
+        props.push((0x05, prop_color(c)));
+    }
+    if let Some(borders) = &dxf.borders {
+        for (kind, side) in [
+            (0x06, &borders.top),
+            (0x07, &borders.bottom),
+            (0x08, &borders.left),
+            (0x09, &borders.right),
+            (0x0A, &borders.diagonal),
+        ] {
+            let Some(border) = side else { continue };
+            let mut body = prop_color(&border.color);
+            let line = LINES
+                .iter()
+                .position(|l| *l == border.style.as_str())
+                .unwrap_or(0);
+            body.extend_from_slice(&u16::try_from(line).unwrap_or(0).to_le_bytes());
+            props.push((kind, body));
+        }
+    }
+    if let Some(alignment) = &dxf.alignment {
+        let flags = xf_flags(alignment, Protection::default());
+        props.push((0x0F, vec![u8::try_from(flags & 0x07).unwrap_or(0)]));
+        props.push((0x10, vec![u8::try_from((flags >> 3) & 0x07).unwrap_or(0)]));
+        props.push((
+            0x11,
+            vec![u8::try_from(alignment.text_rotation).unwrap_or(0)],
+        ));
+        props.push((
+            0x12,
+            u16::try_from(alignment.indent)
+                .unwrap_or(0)
+                .to_le_bytes()
+                .to_vec(),
+        ));
+        props.push((0x14, vec![u8::from(alignment.wrap_text)]));
+        props.push((0x16, vec![u8::from(alignment.shrink_to_fit)]));
+    }
+    if let Some(font) = &dxf.font {
+        font_props(&mut props, font);
+    }
+    match &dxf.number_format {
+        Some(NumberFormat::Builtin(id)) => props.push((0x29, id.to_le_bytes().to_vec())),
+        Some(NumberFormat::Custom(code)) => {
+            // A dxf names its code itself, so the number only has to be one
+            // past the built-in ones.
+            props.push((0x29, FIRST_CUSTOM_FORMAT.to_le_bytes().to_vec()));
+            props.push((0x26, short_wide(code)));
+        }
+        Some(NumberFormat::General) => props.push((0x29, 0u16.to_le_bytes().to_vec())),
+        None => {}
+    }
+    if let Some(protection) = dxf.protection {
+        props.push((
+            0x2B,
+            vec![u8::from(protection.locked != ProtectionState::Off)],
+        ));
+        props.push((
+            0x2C,
+            vec![u8::from(protection.hidden == ProtectionState::On)],
+        ));
+    }
+    props.sort_by_key(|(kind, _)| *kind);
+    // fNewBorder, as the samples have it, then the reserved word.
+    let mut out = vec![0x00, 0x80, 0, 0];
+    out.extend_from_slice(&u16::try_from(props.len()).unwrap_or(0).to_le_bytes());
+    for (kind, data) in props {
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&u16::try_from(data.len() + 4).unwrap_or(0).to_le_bytes());
+        out.extend_from_slice(&data);
+    }
+    out
+}
+
+/// The font properties of a dxf, its colour aside.
+fn font_props(props: &mut Props, font: &crate::style::DiffFont) {
+    if let Some(name) = &font.name {
+        props.push((0x18, short_wide(name)));
+    }
+    if let Some(bold) = font.bold {
+        props.push((
+            0x19,
+            (if bold { 700u16 } else { 400 }).to_le_bytes().to_vec(),
+        ));
+    }
+    if let Some(underline) = font.underline {
+        let value: u16 = match underline {
+            Underline::Single => 1,
+            Underline::Double => 2,
+            Underline::SingleAccounting => 0x21,
+            Underline::DoubleAccounting => 0x22,
+            Underline::None => 0,
+        };
+        props.push((0x1A, value.to_le_bytes().to_vec()));
+    }
+    if let Some(script) = font.script {
+        let value: u16 = match script {
+            Script::Superscript => 1,
+            Script::Subscript => 2,
+            Script::Baseline => 0,
+        };
+        props.push((0x1B, value.to_le_bytes().to_vec()));
+    }
+    if let Some(italic) = font.italic {
+        props.push((0x1C, vec![u8::from(italic)]));
+    }
+    if let Some(strike) = font.strike {
+        props.push((0x1D, vec![u8::from(strike)]));
+    }
+    if let Some(size) = font.size {
+        props.push((0x24, (size / 5).to_le_bytes().to_vec()));
+    }
 }
 
 fn shared_strings(plan: &Plan) -> Vec<u8> {
@@ -1087,6 +1287,7 @@ fn worksheet(sheet: &Worksheet, index: usize, plan: &Plan) -> Vec<u8> {
         }
         record(&mut out, record::END_MERGE_CELLS, &[]);
     }
+    conditional_formats(&mut out, sheet, index, plan);
     validations(&mut out, sheet, index, plan);
     hyperlinks(&mut out, sheet);
     print_setup(&mut out, sheet);
@@ -1168,6 +1369,242 @@ fn sheet_protection(out: &mut Vec<u8>, protection: &crate::model::SheetProtectio
     let mut body = verifier.to_le_bytes().to_vec();
     body.extend_from_slice(&flags);
     record(out, record::SHEET_PROTECTION, &body);
+}
+
+/// The conditional formats: a block per range, a rule after another, each
+/// with its scale, its stops and their colours.
+fn conditional_formats(out: &mut Vec<u8>, sheet: &Worksheet, index: usize, plan: &Plan) {
+    for (block, cf) in sheet.conditional_formats.iter().enumerate() {
+        let rules: Vec<_> = cf
+            .rules
+            .iter()
+            .enumerate()
+            .filter_map(|(at, rule)| Some((rule, plan.cf_rules.get(&(index, block, at))?)))
+            .collect();
+        if rules.is_empty() || cf.sqref.is_empty() {
+            continue;
+        }
+        let mut head = u32_of(rules.len()).to_vec();
+        head.extend_from_slice(&0u32.to_le_bytes());
+        head.extend_from_slice(&u32_of(cf.sqref.len()));
+        for range in &cf.sqref {
+            rfx(&mut head, *range);
+        }
+        record(out, record::BEGIN_CONDITIONAL_FORMATTING, &head);
+        for (rule, formulas) in rules {
+            record(out, record::BEGIN_CF_RULE, &cf_rule(rule, formulas));
+            cf_scale(out, rule, formulas);
+            record(out, record::END_CF_RULE, &[]);
+        }
+        record(out, record::END_CONDITIONAL_FORMATTING, &[]);
+    }
+}
+
+/// A `BrtBeginCFRule`: what kind of rule, its template and parameter, its
+/// style, priority, flags, text and formulas.
+fn cf_rule(rule: &crate::model::CfRule, formulas: &RuleFormulas) -> Vec<u8> {
+    use crate::model::{CfOperator, CfRuleType as T};
+    // CFType: 1 cell value, 2 expression, 3 colour scale, 4 data bar, 5 top
+    // or bottom, 6 icon set.
+    let (kind, template, param): (u32, u32, u32) = match rule.kind {
+        T::CellIs => (
+            1,
+            0,
+            match rule.operator {
+                Some(CfOperator::NotBetween) => 2,
+                Some(CfOperator::Equal) => 3,
+                Some(CfOperator::NotEqual) => 4,
+                Some(CfOperator::GreaterThan) => 5,
+                Some(CfOperator::LessThan) => 6,
+                Some(CfOperator::GreaterThanOrEqual) => 7,
+                Some(CfOperator::LessThanOrEqual) => 8,
+                _ => 1,
+            },
+        ),
+        T::Expression => (2, 1, 0),
+        T::ColorScale => (3, 2, 0),
+        T::DataBar => (4, 3, 0),
+        T::IconSet => (6, 4, 0),
+        T::Top10 => (5, 5, rule.rank.unwrap_or(10)),
+        T::UniqueValues => (2, 7, 0),
+        T::ContainsText => (2, 8, 0),
+        T::NotContainsText => (2, 8, 1),
+        T::BeginsWith => (2, 8, 2),
+        T::EndsWith => (2, 8, 3),
+        T::ContainsBlanks => (2, 9, 0),
+        T::NotContainsBlanks => (2, 0x0A, 0),
+        T::ContainsErrors => (2, 0x0B, 0),
+        T::NotContainsErrors => (2, 0x0C, 0),
+        T::TimePeriod => {
+            // The template and the parameter name the same span twice.
+            let (template, param) = match rule.time_period.as_deref() {
+                Some("tomorrow") => (0x10, 6),
+                Some("yesterday") => (0x11, 1),
+                Some("last7Days") => (0x12, 2),
+                Some("lastMonth") => (0x13, 5),
+                Some("nextMonth") => (0x14, 8),
+                Some("thisWeek") => (0x15, 3),
+                Some("nextWeek") => (0x16, 7),
+                Some("lastWeek") => (0x17, 4),
+                Some("thisMonth") => (0x18, 9),
+                _ => (0x0F, 0),
+            };
+            (2, template, param)
+        }
+        T::AboveAverage => {
+            let deviations = u32::try_from(rule.std_dev.unwrap_or(0)).unwrap_or(0);
+            match (rule.above_average, rule.equal_average) {
+                (true, false) => (2, 0x19, deviations),
+                (false, false) => (2, 0x1A, deviations),
+                (true, true) => (2, 0x1D, 0),
+                (false, true) => (2, 0x1E, 0),
+            }
+        }
+        T::DuplicateValues => (2, 0x1B, 0),
+    };
+    let scaled = matches!(kind, 3 | 4 | 6);
+    let mut body = Vec::new();
+    for value in [kind, template] {
+        body.extend_from_slice(&value.to_le_bytes());
+    }
+    let dxf = if scaled { None } else { rule.dxf };
+    body.extend_from_slice(&dxf.unwrap_or(u32::MAX).to_le_bytes());
+    body.extend_from_slice(&rule.priority.max(1).to_le_bytes());
+    body.extend_from_slice(&param.to_le_bytes());
+    body.extend_from_slice(&[0; 8]);
+    let mut flags = 0u16;
+    // fAbove only on the two templates above the average, fBottom and
+    // fPercent only on top and bottom.
+    for (on, bit) in [
+        (rule.stop_if_true && !scaled, 0x02),
+        (matches!(template, 0x19 | 0x1D), 0x04),
+        (rule.bottom && kind == 5, 0x08),
+        (rule.percent && kind == 5, 0x10),
+    ] {
+        if on {
+            flags |= bit;
+        }
+    }
+    body.extend_from_slice(&flags.to_le_bytes());
+    for i in 0..3 {
+        let present = formulas.formulas.get(i).map_or(0, |f| f.tokens.len());
+        body.extend_from_slice(&u32_of(present));
+    }
+    match rule.text.as_deref() {
+        Some(text) if template == 8 => wide(&mut body, text),
+        _ => body.extend_from_slice(&u32::MAX.to_le_bytes()),
+    }
+    for compiled in &formulas.formulas {
+        formula(&mut body, compiled);
+    }
+    body
+}
+
+/// The graphical half of a rule: the scale's own record, its stops, the
+/// colours of a colour scale or a data bar.
+fn cf_scale(out: &mut Vec<u8>, rule: &crate::model::CfRule, formulas: &RuleFormulas) {
+    use crate::model::CfScale;
+    let Some(scale) = &rule.scale else { return };
+    let (end, values, icons) = match scale {
+        CfScale::Color { values, .. } => {
+            record(out, record::BEGIN_COLOR_SCALE, &[]);
+            (record::END_COLOR_SCALE, values, false)
+        }
+        CfScale::DataBar {
+            values,
+            min_length,
+            max_length,
+            show_value,
+            ..
+        } => {
+            let length = |l: Option<u32>, default: u8| {
+                l.and_then(|l| u8::try_from(l).ok()).unwrap_or(default)
+            };
+            let body = [
+                length(*min_length, 10),
+                length(*max_length, 90),
+                u8::from(*show_value),
+            ];
+            record(out, record::BEGIN_DATABAR, &body);
+            (record::END_DATABAR, values, false)
+        }
+        CfScale::IconSet {
+            values,
+            set,
+            show_value,
+            reverse,
+            ..
+        } => {
+            let index = set
+                .as_deref()
+                .and_then(|name| ICON_SETS.iter().position(|s| *s == name))
+                .unwrap_or(3);
+            let mut body = u32_of(index).to_vec();
+            let mut flags = 0u16;
+            if !show_value {
+                flags |= 0x02;
+            }
+            if *reverse {
+                flags |= 0x04;
+            }
+            body.extend_from_slice(&flags.to_le_bytes());
+            record(out, record::BEGIN_ICON_SET, &body);
+            (record::END_ICON_SET, values, true)
+        }
+    };
+    for (i, value) in values.iter().enumerate() {
+        let compiled = formulas.stops.get(i).and_then(Option::as_ref);
+        record(out, record::CFVO, &cf_value(value, compiled, icons));
+    }
+    match scale {
+        CfScale::Color { colors, .. } => {
+            for c in colors {
+                let mut body = Vec::with_capacity(8);
+                color(&mut body, c);
+                record(out, record::COLOR, &body);
+            }
+        }
+        CfScale::DataBar { color: c, .. } => {
+            let mut body = Vec::with_capacity(8);
+            color(&mut body, c);
+            record(out, record::COLOR, &body);
+        }
+        CfScale::IconSet { .. } => {}
+    }
+    record(out, end, &[]);
+}
+
+/// A `BrtCFVO`: what a stop is measured in, its number, whether an icon's
+/// stop is inclusive, and its formula when it has one.
+fn cf_value(value: &crate::model::CfValue, compiled: Option<&Compiled>, icons: bool) -> Vec<u8> {
+    use crate::model::CfValueType;
+    let kind: u32 = match value.kind {
+        CfValueType::Min => 2,
+        CfValueType::Max => 3,
+        CfValueType::Percent => 4,
+        CfValueType::Percentile => 5,
+        CfValueType::Formula => 7,
+        CfValueType::Number => 1,
+    };
+    // A stop that is a formula though measured otherwise keeps its kind, as
+    // Excel writes `percent` with `=$A$1`.
+    let number = if compiled.is_some() {
+        0.0
+    } else {
+        value.value.parse::<f64>().unwrap_or(0.0)
+    };
+    let mut body = kind.to_le_bytes().to_vec();
+    body.extend_from_slice(&number.to_le_bytes());
+    body.extend_from_slice(&u32::from(icons).to_le_bytes());
+    body.extend_from_slice(&u32::from(value.greater_or_equal).to_le_bytes());
+    match compiled {
+        Some(compiled) => {
+            body.extend_from_slice(&u32_of(compiled.tokens.len()));
+            formula(&mut body, compiled);
+        }
+        None => body.extend_from_slice(&0u32.to_le_bytes()),
+    }
+    body
 }
 
 /// The data validations the format can hold.

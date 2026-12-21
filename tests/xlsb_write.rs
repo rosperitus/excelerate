@@ -345,3 +345,165 @@ fn data_validations_survive_a_round_trip() {
     let ours = &back.sheets()[0].data_validations;
     assert_eq!(ours[..], book.sheets()[0].data_validations[..4]);
 }
+
+#[test]
+fn conditional_formats_and_their_styles_survive_a_round_trip() {
+    use excelerate::style::{DiffFill, DifferentialStyle};
+    let mut book = Spreadsheet::new();
+    book.styles.differential = vec![
+        DifferentialStyle {
+            font: Some(DiffFont {
+                bold: Some(true),
+                color: Some(Color::from_argb_str("FF9C0006").unwrap()),
+                ..DiffFont::default()
+            }),
+            fill: Some(DiffFill {
+                pattern: Some(Pattern::Solid),
+                background: Some(Color::from_argb_str("FFFFC7CE").unwrap()),
+                ..DiffFill::default()
+            }),
+            ..DifferentialStyle::default()
+        },
+        DifferentialStyle {
+            number_format: Some(NumberFormat::Custom("0.0%".into())),
+            ..DifferentialStyle::default()
+        },
+    ];
+    book.sheet_mut(0).unwrap().conditional_formats = sample_conditional_formats();
+    let back = rewrite(&book);
+    assert_eq!(back.styles.differential, book.styles.differential);
+    let (ours, theirs) = (
+        &back.sheet(0).unwrap().conditional_formats,
+        &book.sheet(0).unwrap().conditional_formats,
+    );
+    assert_eq!(ours.len(), theirs.len());
+    for (ours, theirs) in ours.iter().zip(theirs) {
+        assert_eq!(ours.sqref, theirs.sqref);
+        assert_eq!(ours.rules.len(), theirs.rules.len());
+        for (ours, theirs) in ours.rules.iter().zip(&theirs.rules) {
+            assert_eq!(ours, theirs);
+        }
+    }
+}
+
+/// A rule of each kind the format of 2007 holds, in three blocks.
+#[allow(clippy::too_many_lines, reason = "one literal of sample data")]
+fn sample_conditional_formats() -> Vec<excelerate::model::ConditionalFormat> {
+    use excelerate::model::{
+        CfOperator, CfRule, CfRuleType, CfScale, CfValue, CfValueType, ConditionalFormat,
+    };
+    let rule = |kind, priority| CfRule {
+        kind,
+        priority,
+        above_average: true,
+        ..CfRule::default()
+    };
+    let stop = |kind, value: &str| CfValue {
+        kind,
+        value: value.into(),
+        ..CfValue::default()
+    };
+    vec![
+        ConditionalFormat {
+            sqref: vec![Range::parse("A1:A10").unwrap(), Range::parse("C1:C3").unwrap()],
+            rules: vec![
+                CfRule {
+                    dxf: Some(0),
+                    operator: Some(CfOperator::Between),
+                    formulas: vec!["1".into(), "$B$1*2".into()],
+                    stop_if_true: true,
+                    ..rule(CfRuleType::CellIs, 1)
+                },
+                CfRule {
+                    dxf: Some(1),
+                    formulas: vec!["MOD(A1,2)=0".into()],
+                    ..rule(CfRuleType::Expression, 2)
+                },
+                CfRule {
+                    dxf: Some(0),
+                    operator: Some(CfOperator::BeginsWith),
+                    text: Some("ab".into()),
+                    formulas: vec!["LEFT(A1,LEN(\"ab\"))=\"ab\"".into()],
+                    ..rule(CfRuleType::BeginsWith, 3)
+                },
+            ],
+        },
+        ConditionalFormat {
+            sqref: vec![Range::parse("B1:B20").unwrap()],
+            rules: vec![
+                CfRule {
+                    dxf: Some(0),
+                    rank: Some(5),
+                    percent: true,
+                    bottom: true,
+                    ..rule(CfRuleType::Top10, 4)
+                },
+                CfRule {
+                    dxf: Some(1),
+                    above_average: false,
+                    std_dev: Some(1),
+                    ..rule(CfRuleType::AboveAverage, 5)
+                },
+                CfRule {
+                    dxf: Some(0),
+                    time_period: Some("lastWeek".into()),
+                    formulas: vec!["AND(TODAY()-ROUNDDOWN(B1,0)>=WEEKDAY(TODAY()),TODAY()-ROUNDDOWN(B1,0)<WEEKDAY(TODAY())+7)".into()],
+                    ..rule(CfRuleType::TimePeriod, 6)
+                },
+            ],
+        },
+        ConditionalFormat {
+            sqref: vec![Range::parse("D1:D20").unwrap()],
+            rules: vec![
+                CfRule {
+                    scale: Some(CfScale::Color {
+                        values: vec![
+                            stop(CfValueType::Min, ""),
+                            stop(CfValueType::Percentile, "50"),
+                            stop(CfValueType::Max, ""),
+                        ],
+                        colors: vec![
+                            Color::from_argb_str("FFF8696B").unwrap(),
+                            Color::from_argb_str("FFFFEB84").unwrap(),
+                            Color::from_argb_str("FF63BE7B").unwrap(),
+                        ],
+                    }),
+                    ..rule(CfRuleType::ColorScale, 7)
+                },
+                CfRule {
+                    scale: Some(CfScale::DataBar {
+                        values: vec![stop(CfValueType::Number, "0"), stop(CfValueType::Formula, "$A$1")],
+                        color: Color::from_argb_str("FF638EC6").unwrap(),
+                        min_length: None,
+                        max_length: Some(80),
+                        show_value: false,
+                        gradient: true,
+                        border_color: None,
+                        negative_fill_color: None,
+                        negative_border_color: None,
+                        axis_position: excelerate::model::DataBarAxis::Automatic,
+                        axis_color: None,
+                    }),
+                    ..rule(CfRuleType::DataBar, 8)
+                },
+                CfRule {
+                    scale: Some(CfScale::IconSet {
+                        values: vec![
+                            stop(CfValueType::Percent, "0"),
+                            stop(CfValueType::Percent, "33"),
+                            CfValue {
+                                greater_or_equal: false,
+                                ..stop(CfValueType::Percent, "67")
+                            },
+                        ],
+                        set: Some("3Arrows".into()),
+                        show_value: true,
+                        percent: true,
+                        reverse: true,
+                    }),
+                    ..rule(CfRuleType::IconSet, 9)
+                },
+            ],
+        },
+    ]
+}

@@ -10,6 +10,10 @@
 - xlsb: data validations are written and read back, except one whose
   formula reaches another sheet (a list's lone range aside) or calls a
   function newer than the format.
+- xlsb: conditional formats (every rule kind, colour scales, data bars,
+  icon sets) and the differential styles they point at are written and read
+  back. A data bar keeps its 2007 look; a rule reaching another sheet is
+  left out.
 
 ## 0.22.0
 

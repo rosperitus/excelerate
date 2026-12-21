@@ -338,9 +338,9 @@ borders, alignment, protection - row heights and hidden rows, column widths,
 merges, the saved view (frozen panes, scroll position, selection), the auto
 filter, sheet visibility, hyperlinks, sheet protection with either kind of
 password, headers and footers, page breaks, the tab colour and the outline
-and fit-to-page flags, data validation. What does not: everything built
-on parts this reader does not open - tables, pivot tables, drawings,
-conditional formatting.
+and fit-to-page flags, data validation, conditional formatting with its
+styles. What does not: everything built on parts this reader does not
+open - tables, pivot tables, drawings.
 
 Four sharp edges:
 
@@ -367,7 +367,11 @@ back what the reader takes, plus the zoom, the row's own style, print
 options, margins and page setup, the theme and the document properties.
 Formulas are compiled to tokens with their cached results; one the format
 cannot hold (a structured reference, `LET` and `LAMBDA`, which have no
-token, text over 255 characters) is written as its value. Functions newer
+token, text over 255 characters) is written as its value. A data validation or a
+conditional format whose formula reaches another sheet or calls a function
+newer than the format is left out: Excel keeps those in records of 2010
+this writer does not make, and a data bar loses its 2010 look (negative
+colours, axis, solid fill) the same way. Functions newer
 than the format are called through hidden `_xlfn.` names, the way Excel
 stores them.
 
