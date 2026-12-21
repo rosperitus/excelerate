@@ -9,13 +9,15 @@
 //! tokens with their cached results (array formulas included), defined names,
 //! the whole cell style, column widths, row heights and outline, merges, the
 //! sheet view with panes and selections, the auto filter with its custom
-//! conditions, sheet visibility, the active tab, the epoch, the theme and the
-//! document properties.
+//! conditions, sheet visibility and properties, hyperlinks, sheet
+//! protection, print options, margins, page setup, headers and footers, page
+//! breaks, the active tab, the epoch, the theme and the document properties.
+//! The records and their order follow MS-XLSB (the `WORKSHEET` grammar of
+//! 2.1.7.62) where no Excel file shows them.
 //!
-//! ponytail: everything else a sheet holds - hyperlinks, notes, tables,
-//! drawings, conditional formatting, validation, protection, print setup,
-//! pivot tables - is not written; xlsb spells each in records of its own, and
-//! each is its own piece of work. Dynamic arrays go out as Ctrl+Shift+Enter
+//! ponytail: notes, tables, drawings, conditional formatting, validation,
+//! protected ranges and pivot tables are not written; xlsb spells each in
+//! records of its own, and each is its own piece of work. Dynamic arrays go out as Ctrl+Shift+Enter
 //! arrays: their mark lives in a metadata part this writer does not make.
 
 use super::xls_formula::{self, Compiled, Links, Place};
@@ -123,6 +125,16 @@ mod record {
     pub const END_STYLES: u16 = 620;
     pub const BEGIN_CELL_STYLE_XFS: u16 = 626;
     pub const END_CELL_STYLE_XFS: u16 = 627;
+    pub const BEGIN_RW_BRK: u16 = 392;
+    pub const END_RW_BRK: u16 = 393;
+    pub const BEGIN_COL_BRK: u16 = 394;
+    pub const END_COL_BRK: u16 = 395;
+    pub const BRK: u16 = 396;
+    pub const BEGIN_HEADER_FOOTER: u16 = 479;
+    pub const END_HEADER_FOOTER: u16 = 480;
+    pub const HLINK: u16 = 494;
+    pub const SHEET_PROTECTION: u16 = 535;
+    pub const SHEET_PROTECTION_ISO: u16 = 678;
 }
 
 /// The first number a custom number format takes, past the built-in ones.
@@ -176,6 +188,12 @@ pub fn write_xlsb_to<W: Write + Seek>(book: &Spreadsheet, sink: W) -> Result<()>
             format!("xl/worksheets/sheet{}.bin", index + 1),
             worksheet(sheet, index, &plan),
         ));
+        if let Some(rels) = sheet_rels(sheet) {
+            parts.push((
+                format!("xl/worksheets/_rels/sheet{}.bin.rels", index + 1),
+                rels.into_bytes(),
+            ));
+        }
     }
     for doc in &book.doc_props {
         if let Some(part) = book.parts.iter().find(|p| p.path == doc.target) {
@@ -923,15 +941,7 @@ fn twips(points: f64) -> u16 {
 fn worksheet(sheet: &Worksheet, index: usize, plan: &Plan) -> Vec<u8> {
     let mut out = Vec::new();
     record(&mut out, record::BEGIN_SHEET, &[]);
-    // Flags as Excel sets them, no tab colour, no sync, the code name.
-    let mut properties = vec![0xC9, 0x04, 0x02, 0x00, 0x40, 0, 0, 0, 0, 0, 0];
-    properties.extend_from_slice(&u32::MAX.to_le_bytes());
-    properties.extend_from_slice(&u32::MAX.to_le_bytes());
-    wide(
-        &mut properties,
-        sheet.properties.code_name.as_deref().unwrap_or(""),
-    );
-    record(&mut out, record::WS_PROP, &properties);
+    sheet_properties(&mut out, sheet);
     let mut dimension = Vec::with_capacity(16);
     rfx(
         &mut dimension,
@@ -977,6 +987,7 @@ fn worksheet(sheet: &Worksheet, index: usize, plan: &Plan) -> Vec<u8> {
     sheet_data(&mut out, sheet, index, plan, default_height);
     record(&mut out, record::END_SHEET_DATA, &[]);
 
+    sheet_protection(&mut out, &sheet.protection);
     if let Some(filter) = &sheet.auto_filter {
         auto_filter(&mut out, filter);
     }
@@ -993,9 +1004,197 @@ fn worksheet(sheet: &Worksheet, index: usize, plan: &Plan) -> Vec<u8> {
         }
         record(&mut out, record::END_MERGE_CELLS, &[]);
     }
+    hyperlinks(&mut out, sheet);
     print_setup(&mut out, sheet);
+    header_footer(&mut out, &sheet.header_footer);
+    page_breaks(&mut out, sheet);
     record(&mut out, record::END_SHEET, &[]);
     out
+}
+
+/// A `BrtWsProp`.
+fn sheet_properties(out: &mut Vec<u8>, sheet: &Worksheet) {
+    // Flags as Excel sets them: automatic breaks shown, published, outline
+    // symbols shown, conditional formats calculated; then the tab colour, no
+    // sync, the code name.
+    let own = &sheet.properties;
+    let mut flags = 0x0002_0409u32;
+    for (on, bit) in [
+        (own.summary_below, 0x40),
+        (own.summary_right, 0x80),
+        (own.fit_to_page, 0x100),
+    ] {
+        if on {
+            flags |= bit;
+        }
+    }
+    let mut properties = flags.to_le_bytes()[..3].to_vec();
+    match &own.tab_color {
+        Some(tab) => color(&mut properties, tab),
+        // No colour: the system's, index 64.
+        None => properties.extend_from_slice(&[0x00, 0x40, 0, 0, 0, 0, 0, 0]),
+    }
+    properties.extend_from_slice(&u32::MAX.to_le_bytes());
+    properties.extend_from_slice(&u32::MAX.to_le_bytes());
+    wide(
+        &mut properties,
+        sheet.properties.code_name.as_deref().unwrap_or(""),
+    );
+    record(out, record::WS_PROP, &properties);
+}
+
+/// The sheet's protection: the ISO hash, when the password has one, goes in
+/// a record of its own that the plain record must follow with no password
+/// and the same flags.
+fn sheet_protection(out: &mut Vec<u8>, protection: &crate::model::SheetProtection) {
+    use crate::model::PasswordHash;
+    if protection.is_empty() {
+        return;
+    }
+    let values: HashMap<&str, Option<bool>> = protection.flags().into_iter().collect();
+    let mut flags = Vec::with_capacity(64);
+    for (name, default) in crate::model::SheetProtection::BINARY_ORDER {
+        let locked = values.get(name).copied().flatten().unwrap_or(default);
+        let stored = if name == "sheet" { locked } else { !locked };
+        flags.extend_from_slice(&u32::from(stored).to_le_bytes());
+    }
+    let mut verifier = 0u16;
+    match &protection.password {
+        Some(PasswordHash::Legacy(hex)) => {
+            verifier = u16::from_str_radix(hex, 16).unwrap_or(0);
+        }
+        Some(PasswordHash::Iso {
+            algorithm,
+            hash,
+            salt,
+            spin_count,
+        }) => {
+            let mut body = spin_count.to_le_bytes().to_vec();
+            body.extend_from_slice(&flags);
+            for bytes in [hash, salt] {
+                let bytes = crate::model::protection::unbase64(bytes).unwrap_or_default();
+                body.extend_from_slice(&u32_of(bytes.len()));
+                body.extend_from_slice(&bytes);
+            }
+            wide(&mut body, algorithm);
+            record(out, record::SHEET_PROTECTION_ISO, &body);
+        }
+        None => {}
+    }
+    let mut body = verifier.to_le_bytes().to_vec();
+    body.extend_from_slice(&flags);
+    record(out, record::SHEET_PROTECTION, &body);
+}
+
+/// The hyperlinks: an address outside the workbook lives in the sheet's
+/// relationships, numbered as `sheet_rels` numbers them; a place inside it
+/// is the location alone.
+fn hyperlinks(out: &mut Vec<u8>, sheet: &Worksheet) {
+    use crate::model::LinkTarget;
+    let mut outside = 0;
+    for link in &sheet.hyperlinks {
+        let mut body = Vec::new();
+        rfx(&mut body, link.range);
+        match &link.target {
+            LinkTarget::Outside(_) => {
+                outside += 1;
+                wide(&mut body, &format!("rId{outside}"));
+                wide(&mut body, "");
+            }
+            LinkTarget::Inside(location) => {
+                wide(&mut body, "");
+                wide(&mut body, location);
+            }
+        }
+        wide(&mut body, link.tooltip.as_deref().unwrap_or(""));
+        wide(&mut body, link.display.as_deref().unwrap_or(""));
+        record(out, record::HLINK, &body);
+    }
+}
+
+/// An `XLNullableWideString`: empty text is written as the null string.
+fn nullable(out: &mut Vec<u8>, text: &str) {
+    if text.is_empty() {
+        out.extend_from_slice(&u32::MAX.to_le_bytes());
+    } else {
+        wide(out, text);
+    }
+}
+
+fn header_footer(out: &mut Vec<u8>, hf: &crate::model::HeaderFooter) {
+    if !hf.is_meaningful() {
+        return;
+    }
+    let mut flags = 0u16;
+    for (on, bit) in [
+        (hf.different_odd_even, 0x01),
+        (hf.different_first, 0x02),
+        (hf.scale_with_doc, 0x04),
+        (hf.align_with_margins, 0x08),
+    ] {
+        if on {
+            flags |= bit;
+        }
+    }
+    let mut body = flags.to_le_bytes().to_vec();
+    for text in [
+        &hf.odd_header,
+        &hf.odd_footer,
+        &hf.even_header,
+        &hf.even_footer,
+        &hf.first_header,
+        &hf.first_footer,
+    ] {
+        nullable(&mut body, text);
+    }
+    record(out, record::BEGIN_HEADER_FOOTER, &body);
+    record(out, record::END_HEADER_FOOTER, &[]);
+}
+
+/// The page breaks, rows first.
+fn page_breaks(out: &mut Vec<u8>, sheet: &Worksheet) {
+    for (begin, end, breaks, extent) in [
+        (
+            record::BEGIN_RW_BRK,
+            record::END_RW_BRK,
+            &sheet.row_breaks,
+            crate::coordinate::MAX_COL - 1,
+        ),
+        (
+            record::BEGIN_COL_BRK,
+            record::END_COL_BRK,
+            &sheet.col_breaks,
+            crate::coordinate::MAX_ROW - 1,
+        ),
+    ] {
+        breaks_of(out, [begin, end], breaks, extent);
+    }
+}
+
+/// The page breaks of one direction. A break with no extent of its own runs
+/// across the whole sheet, `extent` being its last row or column.
+fn breaks_of(
+    out: &mut Vec<u8>,
+    [begin, end]: [u16; 2],
+    breaks: &[crate::model::PageBreak],
+    extent: u32,
+) {
+    if breaks.is_empty() {
+        return;
+    }
+    // The format counts every break as manual; `fMan` on each says which
+    // really is.
+    let mut head = u32_of(breaks.len()).to_vec();
+    head.extend_from_slice(&u32_of(breaks.len()));
+    record(out, begin, &head);
+    for b in breaks {
+        let mut body = Vec::with_capacity(20);
+        for value in [b.at, 0, b.max.unwrap_or(extent), u32::from(b.manual), 0] {
+            body.extend_from_slice(&value.to_le_bytes());
+        }
+        record(out, record::BRK, &body);
+    }
+    record(out, end, &[]);
 }
 
 /// What goes on paper: the print options, the margins and the page setup,
@@ -1005,8 +1204,6 @@ fn worksheet(sheet: &Worksheet, index: usize, plan: &Plan) -> Vec<u8> {
 /// printed as displayed (`iErrors` 0). ONLYOFFICE prints the scale and the
 /// orientation back as set.
 ///
-/// ponytail: headers and footers, page breaks and fit-to-page (a bit of
-/// `BrtWsProp`) are not written.
 fn print_setup(out: &mut Vec<u8>, sheet: &Worksheet) {
     let options = &sheet.print_options;
     // Bit 4 is set in every file Excel writes.
@@ -1502,6 +1699,34 @@ fn root_rels(book: &Spreadsheet) -> String {
     }
     s.push_str("</Relationships>");
     s
+}
+
+/// The relationships of a sheet: the addresses of its external hyperlinks,
+/// in the order `hyperlinks` numbers them. `None` when there are none.
+fn sheet_rels(sheet: &Worksheet) -> Option<String> {
+    let outside = super::xlsx::external_links(sheet);
+    if outside.is_empty() {
+        return None;
+    }
+    let mut s = format!(
+        concat!(
+            "{decl}",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#
+        ),
+        decl = XML_DECL
+    );
+    for (i, link) in outside.iter().enumerate() {
+        if let crate::model::LinkTarget::Outside(target) = &link.target {
+            let _ = write!(
+                s,
+                r#"<Relationship Id="rId{}" Type="{REL}/hyperlink" Target="{}" TargetMode="External"/>"#,
+                i + 1,
+                escape(target)
+            );
+        }
+    }
+    s.push_str("</Relationships>");
+    Some(s)
 }
 
 fn workbook_rels(book: &Spreadsheet) -> String {

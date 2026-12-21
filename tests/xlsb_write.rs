@@ -211,3 +211,78 @@ fn the_sheet_furniture_survives_a_round_trip() {
         Some(30.0)
     );
 }
+
+#[test]
+fn links_protection_header_footer_and_breaks_survive_a_round_trip() {
+    use excelerate::model::{
+        HeaderFooter, Hyperlink, LinkTarget, PageBreak, PasswordHash, SheetProtection,
+    };
+    let mut book = Spreadsheet::new();
+    book.add_sheet(Worksheet::new("Второй").unwrap()).unwrap();
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet.set(at("A1"), CellValue::text("site"));
+    sheet.hyperlinks = vec![
+        Hyperlink {
+            range: Range::parse("A1").unwrap(),
+            target: LinkTarget::Outside("https://example.com/a?b=1&c=2".into()),
+            display: Some("Example".into()),
+            tooltip: Some("Open it".into()),
+        },
+        Hyperlink {
+            range: Range::parse("B2:C3").unwrap(),
+            target: LinkTarget::Inside("'Второй'!A1".into()),
+            display: None,
+            tooltip: None,
+        },
+    ];
+    sheet.protection = SheetProtection {
+        sheet: Some(true),
+        objects: Some(true),
+        format_cells: Some(false),
+        sort: Some(false),
+        select_locked_cells: Some(true),
+        password: Some(PasswordHash::Legacy("CC1A".into())),
+        ..SheetProtection::default()
+    };
+    sheet.header_footer = HeaderFooter {
+        different_first: true,
+        align_with_margins: false,
+        odd_header: "&CReport".into(),
+        first_footer: "&RPage &P of &N".into(),
+        ..HeaderFooter::default()
+    };
+    sheet.row_breaks = vec![PageBreak {
+        at: 20,
+        max: Some(16383),
+        manual: true,
+    }];
+    sheet.col_breaks = vec![PageBreak {
+        at: 5,
+        max: Some(1_048_575),
+        manual: true,
+    }];
+    sheet.properties.tab_color = Some(Color::Argb(0xFF00_B050));
+    sheet.properties.fit_to_page = true;
+    sheet.properties.summary_below = false;
+    let second = book.sheet_mut(1).unwrap();
+    second.protection = SheetProtection {
+        sheet: Some(true),
+        password: Some(PasswordHash::Iso {
+            algorithm: "SHA-512".into(),
+            hash: "q83vEjRWeJA=".into(),
+            salt: "AAECAwQFBgc=".into(),
+            spin_count: 100_000,
+        }),
+        ..SheetProtection::default()
+    };
+
+    let back = rewrite(&book);
+    let (sheet, theirs) = (&back.sheets()[0], &book.sheets()[0]);
+    assert_eq!(sheet.hyperlinks, theirs.hyperlinks);
+    assert_eq!(sheet.protection, theirs.protection);
+    assert_eq!(sheet.header_footer, theirs.header_footer);
+    assert_eq!(sheet.row_breaks, theirs.row_breaks);
+    assert_eq!(sheet.col_breaks, theirs.col_breaks);
+    assert_eq!(sheet.properties, theirs.properties);
+    assert_eq!(back.sheets()[1].protection, book.sheets()[1].protection);
+}

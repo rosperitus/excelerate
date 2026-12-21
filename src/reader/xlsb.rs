@@ -11,8 +11,8 @@
 //! a column are, which is what its `Dialect` selects.
 //!
 //! Read-only, and only what a reader is asked for most: values, formulas,
-//! shared strings, number formats, column widths, merges, sheet visibility and
-//! defined names. Everything else a package carries - drawings, tables, pivot
+//! shared strings, number formats, column widths, merges, sheet visibility,
+//! defined names, hyperlinks, protection, headers and footers, page breaks. Everything else a package carries - drawings, tables, pivot
 //! tables, conditional formatting, fonts and fills - is left behind.
 
 use super::xls_formula::{self, Base, Book, BookKind, Context, Dialect};
@@ -74,6 +74,14 @@ mod record {
     pub const SHR_FMLA: u16 = 427;
     pub const BEGIN_CELL_XFS: u16 = 617;
     pub const END_CELL_XFS: u16 = 618;
+    pub const WS_PROP: u16 = 147;
+    pub const BEGIN_RW_BRK: u16 = 392;
+    pub const BEGIN_COL_BRK: u16 = 394;
+    pub const BRK: u16 = 396;
+    pub const BEGIN_HEADER_FOOTER: u16 = 479;
+    pub const HLINK: u16 = 494;
+    pub const SHEET_PROTECTION: u16 = 535;
+    pub const SHEET_PROTECTION_ISO: u16 = 678;
 }
 
 /// Reads an xlsb workbook from a file.
@@ -140,8 +148,13 @@ pub fn read_xlsb_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> R
         let Some(rel) = rels.get(&entry.rel_id) else {
             continue;
         };
-        let bytes = part(&mut zip, &resolve(base, &rel.target))?;
+        let path = resolve(base, &rel.target);
+        let bytes = part(&mut zip, &path)?;
+        // A sheet with no relationships part is an ordinary one.
+        let sheet_rels = read_relationships(&mut zip, &rels_path_for(&path)).unwrap_or_default();
         let mut sheet = worksheet(&bytes, &strings, style_count, &context);
+        links(&mut sheet, &bytes, &sheet_rels);
+        furniture(&mut sheet, &bytes);
         sheet.set_title(&entry.name)?;
         sheet.visibility = entry.visibility;
         sheet.shrink_to_fit();
@@ -890,6 +903,186 @@ fn group_formulas(data: &[u8]) -> HashMap<(u32, u32), GroupFormula<'_>> {
         }
     }
     groups
+}
+
+/// What a sheet holds past its cells: properties, protection, header and
+/// footer, page breaks.
+fn furniture(sheet: &mut Worksheet, data: &[u8]) {
+    let mut iso = None;
+    let mut breaks_of_rows = true;
+    for (id, body) in records(data) {
+        match id {
+            record::WS_PROP => sheet_properties(sheet, body),
+            record::SHEET_PROTECTION_ISO => iso = sheet_protection(body, true),
+            record::SHEET_PROTECTION => {
+                // After an ISO record this one repeats its flags with no
+                // password, and the ISO record is the one that counts.
+                sheet.protection = iso
+                    .take()
+                    .or_else(|| sheet_protection(body, false))
+                    .unwrap_or_default();
+            }
+            record::BEGIN_HEADER_FOOTER => sheet.header_footer = header_footer(body),
+            record::BEGIN_RW_BRK => breaks_of_rows = true,
+            record::BEGIN_COL_BRK => breaks_of_rows = false,
+            record::BRK => {
+                if let Some(b) = page_break(body) {
+                    if breaks_of_rows {
+                        sheet.row_breaks.push(b);
+                    } else {
+                        sheet.col_breaks.push(b);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The hyperlinks: an empty relationship id means a place in this workbook,
+/// any other names the address in the sheet's relationships.
+fn links(sheet: &mut Worksheet, data: &[u8], rels: &HashMap<String, super::xlsx::Relationship>) {
+    use crate::model::{Hyperlink, LinkTarget};
+    for (_, body) in records(data).filter(|(id, _)| *id == record::HLINK) {
+        let Some(range) = rfx(body, 0) else { continue };
+        let Some((rel_id, at)) = wide_string(body, 16) else {
+            continue;
+        };
+        let Some((location, at)) = wide_string(body, at) else {
+            continue;
+        };
+        let (tooltip, at) = wide_string(body, at).unwrap_or_default();
+        let (display, _) = wide_string(body, at).unwrap_or_default();
+        let target = if rel_id.is_empty() {
+            LinkTarget::Inside(location)
+        } else {
+            let Some(rel) = rels.get(&rel_id) else {
+                continue;
+            };
+            // A fragment rides in the location, as xlsx keeps it.
+            if location.is_empty() {
+                LinkTarget::Outside(rel.target.clone())
+            } else {
+                LinkTarget::Outside(format!("{}#{location}", rel.target))
+            }
+        };
+        sheet.hyperlinks.push(Hyperlink {
+            range,
+            target,
+            display: Some(display).filter(|d| !d.is_empty()),
+            tooltip: Some(tooltip).filter(|t| !t.is_empty()),
+        });
+    }
+}
+
+/// An `RfX` at `at`: first row, last row, first column, last column.
+fn rfx(body: &[u8], at: usize) -> Option<Range> {
+    Some(Range::new(
+        cell_ref(u32_at(body, at)?, u32_at(body, at + 8)?)?,
+        cell_ref(u32_at(body, at + 4)?, u32_at(body, at + 12)?)?,
+    ))
+}
+
+/// A `BrtWsProp`: the outline and fit-to-page flags, the tab colour and the
+/// code name.
+fn sheet_properties(sheet: &mut Worksheet, body: &[u8]) {
+    let (Some(&low), Some(&high)) = (body.first(), body.get(1)) else {
+        return;
+    };
+    let own = &mut sheet.properties;
+    own.summary_below = low & 0x40 != 0;
+    own.summary_right = low & 0x80 != 0;
+    own.fit_to_page = high & 0x01 != 0;
+    // No colour is the system's, which reads as automatic.
+    own.tab_color = color(body, 3).filter(|c| *c != crate::style::Color::Auto);
+    own.code_name = wide_string(body, 19)
+        .map(|(name, _)| name)
+        .filter(|n| !n.is_empty());
+}
+
+/// A `BrtSheetProtection`, or with `iso` a `BrtSheetProtectionIso`. A flag
+/// is kept only where it differs from what xlsx leaves unsaid.
+fn sheet_protection(body: &[u8], iso: bool) -> Option<crate::model::SheetProtection> {
+    use crate::model::{PasswordHash, SheetProtection};
+    let start = if iso { 4 } else { 2 };
+    let mut protection = SheetProtection::default();
+    for (i, (name, default)) in SheetProtection::BINARY_ORDER.iter().enumerate() {
+        let stored = u32_at(body, start + i * 4)? != 0;
+        let locked = if *name == "sheet" { stored } else { !stored };
+        if locked != *default
+            && let Some((_, slot)) = protection.slots().into_iter().find(|(n, _)| n == name)
+        {
+            *slot = Some(locked);
+        }
+    }
+    protection.password = if iso {
+        let buffer = |at: usize| -> Option<(Vec<u8>, usize)> {
+            let size = usize::try_from(u32_at(body, at)?).ok()?;
+            let end = at.checked_add(4)?.checked_add(size)?;
+            Some((body.get(at + 4..end)?.to_vec(), end))
+        };
+        let (hash, at) = buffer(start + 64)?;
+        let (salt, at) = buffer(at)?;
+        let (algorithm, _) = wide_string(body, at).unwrap_or_default();
+        Some(PasswordHash::Iso {
+            algorithm,
+            hash: crate::model::protection::base64(&hash),
+            salt: crate::model::protection::base64(&salt),
+            spin_count: u32_at(body, 0)?,
+        })
+    } else {
+        u16_at(body, 0)
+            .filter(|v| *v != 0)
+            .map(|v| PasswordHash::Legacy(format!("{v:X}")))
+    };
+    Some(protection)
+}
+
+/// A `BrtBeginHeaderFooter`: four flags and six strings, a null one empty.
+fn header_footer(body: &[u8]) -> crate::model::HeaderFooter {
+    let flags = u16_at(body, 0).unwrap_or(0x0C);
+    let mut texts = [const { String::new() }; 6];
+    let mut at = 2;
+    for text in &mut texts {
+        if u32_at(body, at) == Some(u32::MAX) {
+            at += 4;
+        } else if let Some((value, end)) = wide_string(body, at) {
+            *text = value;
+            at = end;
+        } else {
+            break;
+        }
+    }
+    let [
+        odd_header,
+        odd_footer,
+        even_header,
+        even_footer,
+        first_header,
+        first_footer,
+    ] = texts;
+    crate::model::HeaderFooter {
+        different_odd_even: flags & 0x01 != 0,
+        different_first: flags & 0x02 != 0,
+        scale_with_doc: flags & 0x04 != 0,
+        align_with_margins: flags & 0x08 != 0,
+        odd_header,
+        odd_footer,
+        even_header,
+        even_footer,
+        first_header,
+        first_footer,
+    }
+}
+
+/// A `BrtBrk`: where the break sits, how far it reaches, and whether the
+/// user put it there.
+fn page_break(body: &[u8]) -> Option<crate::model::PageBreak> {
+    Some(crate::model::PageBreak {
+        at: u32_at(body, 0)?,
+        max: Some(u32_at(body, 8)?),
+        manual: u32_at(body, 12)? != 0,
+    })
 }
 
 /// The column the auto filter is filling in, which is the last one it added.

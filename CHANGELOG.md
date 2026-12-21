@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- xlsb: hyperlinks, sheet protection (the old verifier and the ISO hash),
+  headers and footers, page breaks, the tab colour and the outline and
+  fit-to-page flags are written and read back.
+
 ## 0.22.0
 
 ### Added

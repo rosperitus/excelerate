@@ -336,10 +336,11 @@ from their tokens, shared and array formulas expanded onto every cell that
 uses them), defined names, the full cell style - number format, font, fill,
 borders, alignment, protection - row heights and hidden rows, column widths,
 merges, the saved view (frozen panes, scroll position, selection), the auto
-filter, and sheet visibility. What does not: hyperlinks and data validation
-(no workbook to check them against yet), and everything built on parts this
-reader does not open - tables, pivot tables, drawings, conditional
-formatting.
+filter, sheet visibility, hyperlinks, sheet protection with either kind of
+password, headers and footers, page breaks, the tab colour and the outline
+and fit-to-page flags. What does not: data validation, and everything built
+on parts this reader does not open - tables, pivot tables, drawings,
+conditional formatting.
 
 Four sharp edges:
 
@@ -378,8 +379,8 @@ write_xlsb(&book, "report.xlsb")?;
 # Ok::<(), excelerate::Error>(())
 ```
 
-Not written yet: hyperlinks, notes, tables, drawings, conditional
-formatting, data validation, protection, headers and footers, pivot tables.
+Not written yet: notes, tables, drawings, conditional formatting, data
+validation, protected ranges, pivot tables.
 A dynamic array goes out as a Ctrl+Shift+Enter array. Two things the binary
 cannot say read back differently: a cell protection that only repeats the
 default, and a row whose height equals the sheet's default - both come back
