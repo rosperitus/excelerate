@@ -22,9 +22,13 @@
 //! preparation; the sheet points at them with `BrtDrawing` and
 //! `BrtLegacyDrawing`.
 //!
-//! ponytail: pivot tables are not written; xlsb spells them in binary parts
-//! of their own. Dynamic arrays go out as Ctrl+Shift+Enter arrays: their
-//! mark lives in a metadata part this writer does not make.
+//! Pivot tables are written from the model in every case, binary parts of
+//! their own (`pivot`): the cache without records, refreshed on load.
+//!
+//! ponytail: dynamic arrays go out as Ctrl+Shift+Enter arrays: their mark
+//! lives in a metadata part this writer does not make.
+
+mod pivot;
 
 use super::xls_formula::{self, Compiled, Links, Place};
 use super::xmlesc::escape;
@@ -162,6 +166,10 @@ mod record {
     pub const BEGIN_COMMENT: u16 = 635;
     pub const END_COMMENT: u16 = 636;
     pub const COMMENT_TEXT: u16 = 637;
+    pub const BEGIN_PIVOT_CACHE_IDS: u16 = 384;
+    pub const END_PIVOT_CACHE_IDS: u16 = 385;
+    pub const BEGIN_PIVOT_CACHE_ID: u16 = 386;
+    pub const END_PIVOT_CACHE_ID: u16 = 387;
     pub const TABLE_STYLE_CLIENT: u16 = 513;
     pub const BEGIN_LIST_PARTS: u16 = 660;
     pub const LIST_PART: u16 = 661;
@@ -213,6 +221,7 @@ pub fn write_xlsb_to<W: Write + Seek>(book: &Spreadsheet, sink: W) -> Result<()>
     )));
     let prepared = super::properties::prepare(prepared);
     let book: &Spreadsheet = &prepared;
+    check_pivots(book)?;
     let plan = Plan::new(book);
 
     let mut parts: Vec<(String, Vec<u8>)> = vec![
@@ -240,8 +249,16 @@ pub fn write_xlsb_to<W: Write + Seek>(book: &Spreadsheet, sink: W) -> Result<()>
         ),
         ("xl/sharedStrings.bin".into(), shared_strings(&plan)),
     ];
-    // Tables are numbered across the workbook, sheet after sheet.
+    for (i, cache) in book.pivot_caches.iter().enumerate() {
+        parts.push((
+            format!("xl/pivotCache/pivotCacheDefinition{}.bin", i + 1),
+            pivot::cache_part(cache),
+        ));
+    }
+    // Tables and pivot tables are numbered across the workbook, sheet after
+    // sheet.
     let mut first_table = 1;
+    let mut first_pivot = 1;
     for (index, sheet) in book.sheets().iter().enumerate() {
         parts.push((
             format!("xl/worksheets/sheet{}.bin", index + 1),
@@ -260,8 +277,10 @@ pub fn write_xlsb_to<W: Write + Seek>(book: &Spreadsheet, sink: W) -> Result<()>
                 comments_part(sheet, notes),
             ));
         }
-        let rels = sheet_rels(sheet, index, first_table);
+        parts.extend(pivot::sheet_parts(book, sheet, first_pivot));
+        let rels = sheet_rels(sheet, index, [first_table, first_pivot]);
         first_table += sheet.tables.len();
+        first_pivot += sheet.pivot_tables.len();
         if let Some(rels) = rels {
             parts.push((
                 format!("xl/worksheets/_rels/sheet{}.bin.rels", index + 1),
@@ -287,6 +306,26 @@ pub fn write_xlsb_to<W: Write + Seek>(book: &Spreadsheet, sink: W) -> Result<()>
             .map_err(|e| Error::Xlsb(e.to_string()))?;
     }
     zip.finish().map_err(|e| Error::Xlsb(e.to_string()))?;
+    Ok(())
+}
+
+/// Refuses a pivot table that cannot be written: one reading a cache the
+/// workbook does not have, or one with no place on its sheet.
+fn check_pivots(book: &Spreadsheet) -> Result<()> {
+    for table in book.sheets().iter().flat_map(|s| &s.pivot_tables) {
+        if !book.pivot_caches.iter().any(|c| c.id == table.cache_id) {
+            return Err(Error::Xlsb(format!(
+                "pivot table {:?} reads cache {}, which the workbook does not have",
+                table.name, table.cache_id
+            )));
+        }
+        if table.location.is_none() {
+            return Err(Error::Xlsb(format!(
+                "pivot table {:?} has no location",
+                table.name
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -1244,6 +1283,18 @@ fn workbook(book: &Spreadsheet, plan: &Plan) -> Vec<u8> {
     calc.extend_from_slice(&1i32.to_le_bytes());
     calc.extend_from_slice(&0x006Au16.to_le_bytes());
     record(&mut out, record::CALC_PROP, &calc);
+    // Each pivot cache by its id and the relationship `workbook_rels` gives
+    // it: after the sheets and the three fixed parts.
+    if !book.pivot_caches.is_empty() {
+        record(&mut out, record::BEGIN_PIVOT_CACHE_IDS, &[]);
+        for (i, cache) in book.pivot_caches.iter().enumerate() {
+            let mut body = cache.id.to_le_bytes().to_vec();
+            wide(&mut body, &format!("rId{}", book.sheets().len() + 4 + i));
+            record(&mut out, record::BEGIN_PIVOT_CACHE_ID, &body);
+            record(&mut out, record::END_PIVOT_CACHE_ID, &[]);
+        }
+        record(&mut out, record::END_PIVOT_CACHE_IDS, &[]);
+    }
     record(&mut out, record::END_BOOK, &[]);
     out
 }
@@ -2613,6 +2664,23 @@ fn content_types(book: &Spreadsheet) -> String {
             );
         }
     }
+    for i in 1..=book.pivot_caches.len() {
+        let _ = write!(
+            s,
+            r#"<Override PartName="/xl/pivotCache/pivotCacheDefinition{i}.bin" ContentType="application/vnd.ms-excel.pivotCacheDefinition"/>"#
+        );
+    }
+    let pivots: usize = book
+        .sheets()
+        .iter()
+        .map(|sheet| sheet.pivot_tables.len())
+        .sum();
+    for i in 1..=pivots {
+        let _ = write!(
+            s,
+            r#"<Override PartName="/xl/pivotTables/pivotTable{i}.bin" ContentType="application/vnd.ms-excel.pivotTable"/>"#
+        );
+    }
     let tables: usize = book.sheets().iter().map(|sheet| sheet.tables.len()).sum();
     for i in 1..=tables {
         let _ = write!(
@@ -2671,6 +2739,7 @@ struct RelIds {
     carried: usize,
     notes: usize,
     tables: usize,
+    pivots: usize,
 }
 
 impl RelIds {
@@ -2682,6 +2751,7 @@ impl RelIds {
             carried,
             notes,
             tables,
+            pivots: tables + sheet.tables.len(),
         }
     }
 }
@@ -2730,12 +2800,18 @@ fn carried_parts(book: &Spreadsheet) -> Vec<&crate::model::OpaquePart> {
 }
 
 /// The relationships of a sheet, numbered as [`RelIds`] says: external
-/// hyperlinks, carried parts, notes, then tables, which are numbered across
-/// the workbook from `first_table`. `None` when there are none.
-fn sheet_rels(sheet: &Worksheet, index: usize, first_table: usize) -> Option<String> {
+/// hyperlinks, carried parts, notes, tables, then pivot tables; the last
+/// two are numbered across the workbook from `first`. `None` when there are
+/// none.
+fn sheet_rels(sheet: &Worksheet, index: usize, first: [usize; 2]) -> Option<String> {
+    let [first_table, first_pivot] = first;
     let outside = super::xlsx::external_links(sheet);
     let ids = RelIds::of(sheet);
-    if outside.is_empty() && ids.tables == ids.carried && sheet.tables.is_empty() {
+    if outside.is_empty()
+        && ids.tables == ids.carried
+        && sheet.tables.is_empty()
+        && sheet.pivot_tables.is_empty()
+    {
         return None;
     }
     let mut s = format!(
@@ -2783,6 +2859,14 @@ fn sheet_rels(sheet: &Worksheet, index: usize, first_table: usize) -> Option<Str
             first_table + i
         );
     }
+    for i in 0..sheet.pivot_tables.len() {
+        let _ = write!(
+            s,
+            r#"<Relationship Id="rId{}" Type="{REL}/pivotTable" Target="../pivotTables/pivotTable{}.bin"/>"#,
+            ids.pivots + i,
+            first_pivot + i
+        );
+    }
     s.push_str("</Relationships>");
     Some(s)
 }
@@ -2814,6 +2898,14 @@ fn workbook_rels(book: &Spreadsheet) -> String {
             s,
             r#"<Relationship Id="rId{}" Type="{REL}/{kind}" Target="{target}"/>"#,
             sheets + offset + 1
+        );
+    }
+    for i in 0..book.pivot_caches.len() {
+        let _ = write!(
+            s,
+            r#"<Relationship Id="rId{}" Type="{REL}/pivotCacheDefinition" Target="pivotCache/pivotCacheDefinition{}.bin"/>"#,
+            sheets + 4 + i,
+            i + 1
         );
     }
     s.push_str("</Relationships>");

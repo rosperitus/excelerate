@@ -1056,20 +1056,23 @@ fn read_table<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, path: &str) -> Resul
 /// A pivot table definition as read, with what it says by index into its
 /// cache: which shared item each field's items are, and the item each page
 /// filter shows. Those are put into words once the caches are read.
-struct ReadPivot {
-    table: PivotTable,
+pub(crate) struct ReadPivot {
+    pub(crate) table: PivotTable,
     /// Per field, the `x` of each `<item>`: an index into the cache field's
     /// shared items; `None` for a subtotal item. Beside it, whether the item
     /// is hidden (`h="1"`).
-    items: Vec<Vec<(Option<usize>, bool)>>,
+    pub(crate) items: Vec<Vec<(Option<usize>, bool)>>,
     /// Per page filter, its field and the index of the item it shows.
-    pages: Vec<(usize, usize)>,
+    pub(crate) pages: Vec<(usize, usize)>,
 }
 
 impl ReadPivot {
     /// The page filters' items and the hidden ones, as text out of the
     /// cache's shared items.
-    fn resolve(mut self, caches: &[(PivotCache, Vec<Vec<Option<String>>>)]) -> PivotTable {
+    pub(crate) fn resolve(
+        mut self,
+        caches: &[(PivotCache, Vec<Vec<Option<String>>>)],
+    ) -> PivotTable {
         let raw = caches
             .iter()
             .find(|(c, _)| c.id == self.table.cache_id)

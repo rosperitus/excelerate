@@ -339,10 +339,11 @@ merges, the saved view (frozen panes, scroll position, selection), the auto
 filter, sheet visibility, hyperlinks, sheet protection and protected ranges
 with either kind of password (a range's list of Windows accounts aside), headers and footers, page breaks, the tab colour and the outline
 and fit-to-page flags, data validation, conditional formatting with its
-styles, tables, notes, the theme, and the drawings - charts, pictures,
-shapes - which xlsb keeps as the same XML parts xlsx has. What does not:
-pivot tables, slicers, threaded comments and form controls, which xlsb
-keeps in binary parts or records this reader does not open.
+styles, tables, notes, pivot tables and their caches, the theme, and the
+drawings - charts, pictures, shapes - which xlsb keeps as the same XML
+parts xlsx has. What does not: slicers, threaded comments and form
+controls, which xlsb keeps in binary parts or records this reader does not
+open, and a pivot cache field's grouping, which reads as no grouping.
 
 Four sharp edges:
 
@@ -387,8 +388,10 @@ write_xlsb(&book, "report.xlsb")?;
 # Ok::<(), excelerate::Error>(())
 ```
 
-Not written yet: notes, tables, drawings, conditional formatting, protected
-ranges, pivot tables. A validation whose formula reaches another sheet
+A pivot table is always written from the model, as a report Excel lays out
+again when it opens the file: its cache goes without records and is marked
+to refresh on load. A cache field's grouping and a calculated field are not
+written. A validation whose formula reaches another sheet
 (other than a list's lone range) or calls a function newer than the format
 needs the 2010 record and is left out.
 A dynamic array goes out as a Ctrl+Shift+Enter array. Two things the binary

@@ -14,11 +14,13 @@
 //! shared strings, number formats, column widths, merges, sheet visibility,
 //! defined names, hyperlinks, protection and protected ranges, headers and footers, page breaks,
 //! data validations, conditional formats and their differential styles,
-//! tables, notes, the theme. Drawings and the VML behind notes are the XML
-//! parts xlsx has: charts, pictures and shapes are read from them as the
-//! xlsx reader reads them, and the parts are carried. Everything else a
-//! package carries - pivot tables, slicers, threaded comments - is left
-//! behind.
+//! tables, notes, pivot tables and their caches, the theme. Drawings and
+//! the VML behind notes are the XML parts xlsx has: charts, pictures and
+//! shapes are read from them as the xlsx reader reads them, and the parts
+//! are carried. Everything else a package carries - slicers, threaded
+//! comments - is left behind.
+
+mod pivot;
 
 use super::xls_formula::{self, Base, Book, BookKind, Context, Dialect};
 use super::xlsx::{find_workbook_part, read_relationships, rels_path_for, resolve};
@@ -69,6 +71,7 @@ mod record {
     pub const MERGE_CELL: u16 = 176;
     pub const NAME: u16 = 39;
     pub const BUNDLE_SH: u16 = 156;
+    pub const BEGIN_PIVOT_CACHE_ID: u16 = 386;
     pub const END_BOOK: u16 = 132;
     pub const WB_PROP: u16 = 153;
     pub const SUP_SELF: u16 = 357;
@@ -173,6 +176,7 @@ pub fn read_xlsb_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> R
     if let Some(r) = rels.values().find(|r| r.kind.ends_with("/theme")) {
         book.theme = zipxml::read_part(&mut zip, &resolve(base, &r.target)).ok();
     }
+    let caches = pivot::caches(&mut zip, &header.caches, &rels, base);
     for entry in &header.sheets {
         let Some(rel) = rels.get(&entry.rel_id) else {
             continue;
@@ -219,6 +223,7 @@ pub fn read_xlsb_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> R
             .into_iter()
             .filter(|a| matches!(a.role(), "drawing" | "vmlDrawing"))
             .collect();
+        sheet.pivot_tables = pivot::reports(&mut zip, &sheet_rels, folder, &caches);
         sheet.set_title(&entry.name)?;
         sheet.visibility = entry.visibility;
         sheet.shrink_to_fit();
@@ -229,6 +234,7 @@ pub fn read_xlsb_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> R
         .iter()
         .filter_map(|name| name.resolve(&context))
         .collect();
+    book.pivot_caches = caches.into_iter().map(|(cache, _)| cache).collect();
     book.properties = super::xlsx::package_properties(&mut zip);
     let roots: Vec<String> = book
         .sheets()
@@ -859,6 +865,8 @@ struct WorkbookHeader {
     names: Vec<NameRecord>,
     externs: Vec<(u16, u16, u16)>,
     books: Vec<Book>,
+    /// Each pivot cache's id and the relationship to its definition.
+    caches: Vec<(u32, String)>,
 }
 
 fn workbook(data: &[u8]) -> Result<WorkbookHeader> {
@@ -868,6 +876,7 @@ fn workbook(data: &[u8]) -> Result<WorkbookHeader> {
         names: Vec::new(),
         externs: Vec::new(),
         books: Vec::new(),
+        caches: Vec::new(),
     };
     for (id, body) in records(data) {
         match id {
@@ -880,6 +889,11 @@ fn workbook(data: &[u8]) -> Result<WorkbookHeader> {
             record::WB_PROP => {
                 if u32_at(body, 0).is_some_and(|flags| flags & 1 != 0) {
                     header.epoch = Epoch::Mac1904;
+                }
+            }
+            record::BEGIN_PIVOT_CACHE_ID => {
+                if let (Some(id), Some((rel_id, _))) = (u32_at(body, 0), wide_string(body, 4)) {
+                    header.caches.push((id, rel_id));
                 }
             }
             record::BUNDLE_SH => {

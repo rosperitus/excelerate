@@ -662,3 +662,33 @@ fn charts_and_pictures_travel_as_the_drawing_xml_they_are() {
         }
     }
 }
+
+#[test]
+fn pivot_tables_survive_a_round_trip() {
+    use excelerate::model::pivot::{PivotAxis, PivotForm, Subtotal};
+    let mut book = excelerate::reader::read("tests/fixtures/pivot.xlsx").unwrap();
+    // The fixture's cache holds no items; give two fields some, so that a
+    // hidden item and a page filter's choice have something to name.
+    book.pivot_caches[0].fields[0].shared_items = vec!["North".into(), "South".into()];
+    book.pivot_caches[0].fields[2].shared_items = vec!["2023".into(), "2024".into()];
+    let sheet = book.sheet_mut(0).unwrap();
+    let table = &mut sheet.pivot_tables[0];
+    table.fields[0].hidden_items = vec!["South".into()];
+    table.fields[0].form = PivotForm::Outline;
+    table.fields[2].axis = PivotAxis::Page;
+    table.fields[2].page_item = Some("2024".into());
+    table.column_fields.clear();
+    table.page_fields = vec![2];
+    table.data_fields[0].subtotal = Subtotal::Average;
+    table.data_fields[0].number_format = Some(3);
+    table.column_grand_totals = false;
+
+    let back = rewrite(&book);
+    let mut want = book.sheets()[0].pivot_tables[0].clone();
+    want.origin = None;
+    assert_eq!(back.sheets()[0].pivot_tables, vec![want]);
+    let mut cache = book.pivot_caches[0].clone();
+    cache.origin = None;
+    cache.definition_part.clear();
+    assert_eq!(back.pivot_caches, vec![cache]);
+}
