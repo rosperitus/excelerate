@@ -781,3 +781,92 @@ fn dynamic_arrays_stay_dynamic() {
         assert_eq!(areas(after), areas(before));
     }
 }
+
+#[test]
+fn every_kind_of_column_filter_survives_a_round_trip() {
+    use excelerate::model::AutoFilter;
+    use excelerate::model::autofilter::{ColumnFilter, DateGroup, FilterColumn};
+    let text = |s: &str| Some(s.to_owned());
+    let kinds = [
+        ColumnFilter::Values {
+            blank: true,
+            values: vec!["Чай".into(), "2.5".into()],
+            date_groups: vec![
+                DateGroup {
+                    year: Some(2026),
+                    month: Some(3),
+                    day: None,
+                    hour: None,
+                    minute: None,
+                    second: None,
+                    grouping: "month".into(),
+                },
+                DateGroup {
+                    year: Some(2025),
+                    month: Some(12),
+                    day: Some(31),
+                    hour: Some(23),
+                    minute: Some(59),
+                    second: Some(58),
+                    grouping: "second".into(),
+                },
+            ],
+        },
+        ColumnFilter::Top10 {
+            value: text("5"),
+            percent: true,
+            top: false,
+            filter_value: text("12.5"),
+        },
+        ColumnFilter::Dynamic {
+            kind: "aboveAverage".into(),
+            value: text("42.25"),
+            max_value: None,
+        },
+        ColumnFilter::Dynamic {
+            kind: "thisMonth".into(),
+            value: text("46357"),
+            max_value: text("46387"),
+        },
+        ColumnFilter::Dynamic {
+            kind: "M7".into(),
+            value: None,
+            max_value: None,
+        },
+        ColumnFilter::Color {
+            dxf: Some(0),
+            cell_color: false,
+        },
+        ColumnFilter::Icon {
+            icon_set: "5Rating".into(),
+            icon_id: Some(4),
+        },
+        ColumnFilter::Icon {
+            icon_set: "3Arrows".into(),
+            icon_id: None,
+        },
+    ];
+    let mut filter = AutoFilter::new(Range::parse("A1:J9").unwrap());
+    for (i, kind) in (0..).zip(kinds) {
+        let mut column = FilterColumn::new(i);
+        column.filter = Some(kind);
+        filter.columns.push(column);
+    }
+    let mut hidden = FilterColumn::new(9);
+    hidden.hidden_button = true;
+    filter.columns.push(hidden);
+
+    let mut book = Spreadsheet::new();
+    book.styles
+        .differential
+        .push(excelerate::style::DifferentialStyle {
+            font: Some(DiffFont {
+                color: Some(Color::Argb(0xFFFF_0000)),
+                ..DiffFont::default()
+            }),
+            ..Default::default()
+        });
+    book.sheet_mut(0).unwrap().auto_filter = Some(filter.clone());
+    let back = rewrite(&book);
+    assert_eq!(back.sheets()[0].auto_filter, Some(filter));
+}

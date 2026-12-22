@@ -27,7 +27,7 @@ use super::xlsx::{find_workbook_part, read_relationships, rels_path_for, resolve
 use super::zipxml;
 use crate::error::{Error, Result};
 use crate::model::autofilter::{
-    AutoFilter, ColumnFilter, CustomFilter, FilterColumn, FilterOperator,
+    AutoFilter, ColumnFilter, CustomFilter, DateGroup, FilterColumn, FilterOperator,
 };
 use crate::model::{
     CellValue, ColumnRun, DefinedName, Pane, PanePosition, PaneState, RowProperties, Selection,
@@ -68,6 +68,13 @@ mod record {
     pub const BEGIN_FILTER_COLUMN: u16 = 163;
     pub const BEGIN_CUSTOM_FILTERS: u16 = 172;
     pub const CUSTOM_FILTER: u16 = 174;
+    pub const BEGIN_FILTERS: u16 = 165;
+    pub const FILTER: u16 = 167;
+    pub const COLOR_FILTER: u16 = 168;
+    pub const ICON_FILTER: u16 = 169;
+    pub const TOP10_FILTER: u16 = 170;
+    pub const DYNAMIC_FILTER: u16 = 171;
+    pub const DATE_GROUP_ITEM: u16 = 175;
     pub const MERGE_CELL: u16 = 176;
     pub const NAME: u16 = 39;
     pub const BUNDLE_SH: u16 = 156;
@@ -1064,10 +1071,9 @@ fn worksheet(
                     sheet.view.selections.push(selection);
                 }
             }
-            record::BEGIN_AFILTER
-            | record::BEGIN_FILTER_COLUMN
-            | record::BEGIN_CUSTOM_FILTERS
-            | record::CUSTOM_FILTER => filter_record(&mut sheet.auto_filter, id, body),
+            record::BEGIN_AFILTER..=record::DATE_GROUP_ITEM => {
+                filter_record(&mut sheet.auto_filter, id, body);
+            }
             record::COL_INFO => column_info(&mut sheet, body),
             record::MERGE_CELL => {
                 if let (Some(first), Some(last)) = (
@@ -1485,10 +1491,9 @@ fn table_part(data: &[u8], context: &Context) -> Option<crate::model::table::Tab
             continue;
         };
         match id {
-            record::BEGIN_AFILTER
-            | record::BEGIN_FILTER_COLUMN
-            | record::BEGIN_CUSTOM_FILTERS
-            | record::CUSTOM_FILTER => filter_record(&mut table.auto_filter, id, body),
+            record::BEGIN_AFILTER..=record::DATE_GROUP_ITEM => {
+                filter_record(&mut table.auto_filter, id, body);
+            }
             record::BEGIN_LIST_COL => {
                 let index = usize::try_from(u32_at(body, 4)?).ok()?;
                 let mut at = 24;
@@ -2009,6 +2014,14 @@ fn page_break(body: &[u8]) -> Option<crate::model::PageBreak> {
 /// One record of an auto filter, the sheet's or a table's: the range, a
 /// column, its custom conditions.
 fn filter_record(filter: &mut Option<AutoFilter>, id: u16, body: &[u8]) {
+    // As the shortest text that reads back as the same number, which is how
+    // xlsx spells the attribute.
+    let number = |at: usize| f64_at(body, at).map(|n| format!("{n}"));
+    let mut set = |criteria: ColumnFilter| {
+        if let Some(column) = filter.as_mut().and_then(|f| f.columns.last_mut()) {
+            column.filter = Some(criteria);
+        }
+    };
     match id {
         record::BEGIN_AFILTER => {
             if let Some(range) = rfx(body, 0) {
@@ -2017,7 +2030,66 @@ fn filter_record(filter: &mut Option<AutoFilter>, id: u16, body: &[u8]) {
         }
         record::BEGIN_FILTER_COLUMN => {
             if let (Some(filter), Some(col_id)) = (filter.as_mut(), u32_at(body, 0)) {
-                filter.columns.push(FilterColumn::new(col_id));
+                let mut column = FilterColumn::new(col_id);
+                column.hidden_button = u16_at(body, 4).is_some_and(|f| f & 1 != 0);
+                filter.columns.push(column);
+            }
+        }
+        record::BEGIN_FILTERS => set(ColumnFilter::Values {
+            blank: u32_at(body, 0).is_some_and(|b| b != 0),
+            values: Vec::new(),
+            date_groups: Vec::new(),
+        }),
+        record::FILTER | record::DATE_GROUP_ITEM => {
+            if let Some(ColumnFilter::Values {
+                values,
+                date_groups,
+                ..
+            }) = filter
+                .as_mut()
+                .and_then(|f| f.columns.last_mut())
+                .and_then(|c| c.filter.as_mut())
+            {
+                if id == record::FILTER {
+                    values.extend(wide_string(body, 0).map(|(v, _)| v));
+                } else {
+                    date_groups.extend(date_group(body));
+                }
+            }
+        }
+        record::TOP10_FILTER => {
+            let flags = body.first().copied().unwrap_or(0);
+            set(ColumnFilter::Top10 {
+                value: number(1),
+                percent: flags & 2 != 0,
+                top: flags & 1 != 0,
+                filter_value: number(9).filter(|_| flags & 4 != 0),
+            });
+        }
+        record::DYNAMIC_FILTER => {
+            let applied = body.get(4).is_some_and(|f| f & 1 != 0);
+            let cft = u32_at(body, 0).unwrap_or(0);
+            if let Some((_, kind)) = DYNAMIC_FILTERS.iter().find(|(c, _)| *c == cft) {
+                // The boundaries mean something only for the kinds that have
+                // them, and only once the filter was applied.
+                let bounded = applied && (1..=0x17).contains(&cft);
+                set(ColumnFilter::Dynamic {
+                    kind: (*kind).to_owned(),
+                    value: number(5).filter(|_| bounded),
+                    max_value: number(13).filter(|_| bounded && cft >= 8),
+                });
+            }
+        }
+        record::COLOR_FILTER => set(ColumnFilter::Color {
+            dxf: u32_at(body, 0).filter(|d| *d != u32::MAX),
+            cell_color: u32_at(body, 4).is_none_or(|c| c != 0),
+        }),
+        record::ICON_FILTER => {
+            if let Some(set_name) = u32_at(body, 0).and_then(|s| ICON_SETS.get(s as usize)) {
+                set(ColumnFilter::Icon {
+                    icon_set: (*set_name).to_owned(),
+                    icon_id: u32_at(body, 4).filter(|i| *i != u32::MAX),
+                });
             }
         }
         record::BEGIN_CUSTOM_FILTERS => {
@@ -2041,6 +2113,67 @@ fn filter_record(filter: &mut Option<AutoFilter>, id: u16, body: &[u8]) {
         _ => {}
     }
 }
+
+/// A `BrtAFilterDateGroupItem`: a date down to the part `dntChecked` names.
+fn date_group(body: &[u8]) -> Option<DateGroup> {
+    let depth = usize::try_from(u32_at(body, 20)?).ok()?;
+    let grouping = DATE_GROUPINGS.get(depth)?;
+    let part = |level: usize, value: Option<u32>| value.filter(|_| depth >= level);
+    let short = |at: usize| u16_at(body, at).map(u32::from);
+    Some(DateGroup {
+        year: short(0),
+        month: part(1, short(2)),
+        day: part(2, u32_at(body, 4)),
+        hour: part(3, short(8)),
+        minute: part(4, short(10)),
+        second: part(5, short(12)),
+        grouping: (*grouping).to_owned(),
+    })
+}
+
+/// The parts a date filter groups by, in the order `dntChecked` numbers
+/// them.
+pub(crate) const DATE_GROUPINGS: [&str; 6] = ["year", "month", "day", "hour", "minute", "second"];
+
+/// The criteria of a dynamic filter by their number (`cft`, MS-XLSB 2.4.362)
+/// and the name xlsx gives them.
+pub(crate) const DYNAMIC_FILTERS: [(u32, &str); 35] = [
+    (0x00, "null"),
+    (0x01, "aboveAverage"),
+    (0x02, "belowAverage"),
+    (0x08, "tomorrow"),
+    (0x09, "today"),
+    (0x0A, "yesterday"),
+    (0x0B, "nextWeek"),
+    (0x0C, "thisWeek"),
+    (0x0D, "lastWeek"),
+    (0x0E, "nextMonth"),
+    (0x0F, "thisMonth"),
+    (0x10, "lastMonth"),
+    (0x11, "nextQuarter"),
+    (0x12, "thisQuarter"),
+    (0x13, "lastQuarter"),
+    (0x14, "nextYear"),
+    (0x15, "thisYear"),
+    (0x16, "lastYear"),
+    (0x17, "yearToDate"),
+    (0x18, "Q1"),
+    (0x19, "Q2"),
+    (0x1A, "Q3"),
+    (0x1B, "Q4"),
+    (0x1C, "M1"),
+    (0x1D, "M2"),
+    (0x1E, "M3"),
+    (0x1F, "M4"),
+    (0x20, "M5"),
+    (0x21, "M6"),
+    (0x22, "M7"),
+    (0x23, "M8"),
+    (0x24, "M9"),
+    (0x25, "M10"),
+    (0x26, "M11"),
+    (0x27, "M12"),
+];
 
 /// A `BrtRowHdr`, past the row number: its height and what is done to it.
 fn row_properties(body: &[u8], default_height: u16) -> RowProperties {

@@ -8,8 +8,8 @@
 //! What is written: values, shared strings with their runs, formulas as
 //! tokens with their cached results (array formulas included), defined names,
 //! the whole cell style, column widths, row heights and outline, merges, the
-//! sheet view with panes and selections, the auto filter with its custom
-//! conditions, sheet visibility and properties, hyperlinks, sheet
+//! sheet view with panes and selections, the auto filter with every kind
+//! of column criteria, sheet visibility and properties, hyperlinks, sheet
 //! protection and protected ranges, print options, margins, page setup,
 //! headers and footers, page breaks, data validations, conditional formats
 //! with their differential styles, tables, notes, the active tab, the epoch,
@@ -39,7 +39,7 @@ use crate::formula::value::Value as FormulaValue;
 use crate::model::{
     CellValue, PanePosition, PaneState, Selection, SheetVisibility, Spreadsheet, TextRun, Worksheet,
 };
-use crate::reader::xlsb::{ICON_SETS, LINES, PATTERNS};
+use crate::reader::xlsb::{DATE_GROUPINGS, DYNAMIC_FILTERS, ICON_SETS, LINES, PATTERNS};
 use crate::shared::date::Epoch;
 use crate::style::{
     Alignment, Borders, Color, DiagonalDirection, Fill, Font, FontScheme, HorizontalAlign,
@@ -102,6 +102,14 @@ mod record {
     pub const END_FILTER_COLUMN: u16 = 164;
     pub const BEGIN_CUSTOM_FILTERS: u16 = 172;
     pub const END_CUSTOM_FILTERS: u16 = 173;
+    pub const BEGIN_FILTERS: u16 = 165;
+    pub const END_FILTERS: u16 = 166;
+    pub const FILTER: u16 = 167;
+    pub const COLOR_FILTER: u16 = 168;
+    pub const ICON_FILTER: u16 = 169;
+    pub const TOP10_FILTER: u16 = 170;
+    pub const DYNAMIC_FILTER: u16 = 171;
+    pub const DATE_GROUP_ITEM: u16 = 175;
     pub const CUSTOM_FILTER: u16 = 174;
     pub const MERGE_CELL: u16 = 176;
     pub const BEGIN_MERGE_CELLS: u16 = 177;
@@ -2598,51 +2606,147 @@ fn formula_cell(out: &mut Vec<u8>, mut body: Vec<u8>, value: &CellValue, compile
     record(out, id, &body);
 }
 
-/// The auto filter and the custom conditions of its columns.
+/// The auto filter and what each of its columns keeps.
 ///
-/// ponytail: a column filtered by a list of values, by colour, by an icon,
-/// dynamically or by top ten is written as unfiltered; only custom
-/// conditions, which the reader reads back, are carried.
+/// ponytail: an icon filter on a set Excel 2010 added (`3Stars`,
+/// `3Triangles`, `5Boxes`) needs `BrtIconFilter14` in a future record
+/// block and goes out as unfiltered, as does a colour filter with no dxf.
 fn auto_filter(out: &mut Vec<u8>, filter: &crate::model::AutoFilter) {
-    use crate::model::autofilter::{ColumnFilter, FilterOperator};
     let mut body = Vec::with_capacity(16);
     rfx(&mut body, filter.range);
     record(out, record::BEGIN_AFILTER, &body);
     for column in &filter.columns {
-        let Some(ColumnFilter::Custom { and, rules }) = &column.filter else {
+        let criteria = column.filter.as_ref().and_then(column_filter);
+        if criteria.is_none() && !column.hidden_button {
             continue;
-        };
-        let mut head = column.col_id.to_le_bytes().to_vec();
-        head.extend_from_slice(&0u16.to_le_bytes());
-        record(out, record::BEGIN_FILTER_COLUMN, &head);
-        record(
-            out,
-            record::BEGIN_CUSTOM_FILTERS,
-            &u32::from(*and).to_le_bytes(),
-        );
-        for rule in rules {
-            let operator = match rule.operator {
-                FilterOperator::LessThan => 1,
-                FilterOperator::LessThanOrEqual => 3,
-                FilterOperator::GreaterThan => 4,
-                FilterOperator::NotEqual => 5,
-                FilterOperator::GreaterThanOrEqual => 6,
-                FilterOperator::Equal => 2,
-            };
-            let mut body = Vec::new();
-            if let Ok(n) = rule.value.parse::<f64>() {
-                body.extend_from_slice(&[0x04, operator]);
-                body.extend_from_slice(&n.to_le_bytes());
-            } else {
-                body.extend_from_slice(&[0x06, operator]);
-                wide(&mut body, &rule.value);
-            }
-            record(out, record::CUSTOM_FILTER, &body);
         }
-        record(out, record::END_CUSTOM_FILTERS, &[]);
+        let mut head = column.col_id.to_le_bytes().to_vec();
+        head.extend_from_slice(&u16::from(column.hidden_button).to_le_bytes());
+        record(out, record::BEGIN_FILTER_COLUMN, &head);
+        out.extend_from_slice(&criteria.unwrap_or_default());
         record(out, record::END_FILTER_COLUMN, &[]);
     }
     record(out, record::END_AFILTER, &[]);
+}
+
+/// A list of values and dates: `BrtBeginFilters` and what it holds.
+fn values_filter(
+    out: &mut Vec<u8>,
+    blank: bool,
+    values: &[String],
+    date_groups: &[crate::model::autofilter::DateGroup],
+) {
+    let mut head = u32::from(blank).to_le_bytes().to_vec();
+    head.extend_from_slice(&0u32.to_le_bytes());
+    record(out, record::BEGIN_FILTERS, &head);
+    for value in values {
+        let mut body = Vec::new();
+        wide(&mut body, value);
+        record(out, record::FILTER, &body);
+    }
+    for group in date_groups {
+        let part = |p: Option<u32>| p.unwrap_or(0);
+        let short = |p: Option<u32>| u16::try_from(part(p)).unwrap_or(0).to_le_bytes();
+        let mut body = Vec::with_capacity(24);
+        body.extend_from_slice(&short(group.year));
+        body.extend_from_slice(&short(group.month));
+        body.extend_from_slice(&part(group.day).to_le_bytes());
+        body.extend_from_slice(&short(group.hour));
+        body.extend_from_slice(&short(group.minute));
+        body.extend_from_slice(&short(group.second));
+        body.extend_from_slice(&[0; 6]);
+        let grouping = DATE_GROUPINGS
+            .iter()
+            .position(|g| *g == group.grouping)
+            .unwrap_or(0);
+        body.extend_from_slice(&u32_of(grouping));
+        record(out, record::DATE_GROUP_ITEM, &body);
+    }
+    record(out, record::END_FILTERS, &[]);
+}
+
+/// The records of one column's criteria, `None` for what xlsb cannot say.
+fn column_filter(filter: &crate::model::autofilter::ColumnFilter) -> Option<Vec<u8>> {
+    use crate::model::autofilter::{ColumnFilter, FilterOperator};
+    // A number the model keeps as text; what does not parse counts as none.
+    let number = |text: &Option<String>| {
+        text.as_deref()
+            .and_then(|t| t.parse::<f64>().ok())
+            .unwrap_or(0.0)
+    };
+    let mut out = Vec::new();
+    match filter {
+        ColumnFilter::Values {
+            blank,
+            values,
+            date_groups,
+        } => values_filter(&mut out, *blank, values, date_groups),
+        ColumnFilter::Custom { and, rules } => {
+            record(
+                &mut out,
+                record::BEGIN_CUSTOM_FILTERS,
+                &u32::from(*and).to_le_bytes(),
+            );
+            for rule in rules {
+                let operator = match rule.operator {
+                    FilterOperator::LessThan => 1,
+                    FilterOperator::LessThanOrEqual => 3,
+                    FilterOperator::GreaterThan => 4,
+                    FilterOperator::NotEqual => 5,
+                    FilterOperator::GreaterThanOrEqual => 6,
+                    FilterOperator::Equal => 2,
+                };
+                let mut body = Vec::new();
+                if let Ok(n) = rule.value.parse::<f64>() {
+                    body.extend_from_slice(&[0x04, operator]);
+                    body.extend_from_slice(&n.to_le_bytes());
+                } else {
+                    body.extend_from_slice(&[0x06, operator]);
+                    wide(&mut body, &rule.value);
+                }
+                record(&mut out, record::CUSTOM_FILTER, &body);
+            }
+            record(&mut out, record::END_CUSTOM_FILTERS, &[]);
+        }
+        ColumnFilter::Dynamic {
+            kind,
+            value,
+            max_value,
+        } => {
+            let (cft, _) = DYNAMIC_FILTERS.iter().find(|(_, name)| name == kind)?;
+            let mut body = cft.to_le_bytes().to_vec();
+            // fApplied: the stored boundaries are the ones the filter used.
+            body.push(u8::from(value.is_some()));
+            body.extend_from_slice(&number(value).to_le_bytes());
+            body.extend_from_slice(&number(max_value).to_le_bytes());
+            record(&mut out, record::DYNAMIC_FILTER, &body);
+        }
+        ColumnFilter::Top10 {
+            value,
+            percent,
+            top,
+            filter_value,
+        } => {
+            let flags =
+                u8::from(*top) | u8::from(*percent) << 1 | u8::from(filter_value.is_some()) << 2;
+            let mut body = vec![flags];
+            body.extend_from_slice(&number(value).to_le_bytes());
+            body.extend_from_slice(&number(filter_value).to_le_bytes());
+            record(&mut out, record::TOP10_FILTER, &body);
+        }
+        ColumnFilter::Color { dxf, cell_color } => {
+            let mut body = (*dxf)?.to_le_bytes().to_vec();
+            body.extend_from_slice(&u32::from(*cell_color).to_le_bytes());
+            record(&mut out, record::COLOR_FILTER, &body);
+        }
+        ColumnFilter::Icon { icon_set, icon_id } => {
+            let set = ICON_SETS.iter().position(|s| s == icon_set)?;
+            let mut body = u32_of(set).to_vec();
+            body.extend_from_slice(&icon_id.unwrap_or(u32::MAX).to_le_bytes());
+            record(&mut out, record::ICON_FILTER, &body);
+        }
+    }
+    Some(out)
 }
 
 const XML_DECL: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;

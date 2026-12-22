@@ -4,6 +4,10 @@
 
 ### Added
 
+- xlsb: an auto filter (a sheet's or a table's) keeps every kind of column
+  criteria: a list of values and dates, top ten, dynamic, colour and icon,
+  and a hidden button. Before, only custom conditions were written, and
+  every other filtered column came back unfiltered.
 - xlsb: dynamic arrays are written and read back as dynamic. Before, the
   writer had no metadata part and the reader ignored it, so a spilling
   formula came back as a Ctrl+Shift+Enter array fixed to its last size.
