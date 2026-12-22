@@ -118,6 +118,8 @@ mod record {
     pub const RANGE_PROTECTION_ISO: u16 = 680;
     pub const DVAL: u16 = 64;
     pub const DVAL14: u16 = 1053;
+    pub const BEGIN_CONDITIONAL_FORMATTING14: u16 = 1046;
+    pub const BEGIN_CF_RULE14: u16 = 1048;
     pub const DXF: u16 = 507;
     pub const BEGIN_CONDITIONAL_FORMATTING: u16 = 461;
     pub const BEGIN_CF_RULE: u16 = 463;
@@ -1258,9 +1260,8 @@ fn conditional_formats(sheet: &mut Worksheet, data: &[u8], context: &Context) {
     let mut corner = Base { row: 0, col: 0 };
     for (id, body) in records(data) {
         match id {
-            record::BEGIN_CONDITIONAL_FORMATTING => {
-                let count = usize::try_from(u32_at(body, 8).unwrap_or(0)).unwrap_or(0);
-                let sqref: Vec<Range> = (0..count).map_while(|i| rfx(body, 12 + i * 16)).collect();
+            record::BEGIN_CONDITIONAL_FORMATTING | record::BEGIN_CONDITIONAL_FORMATTING14 => {
+                let sqref = cf_block_ranges(id, body);
                 if let Some(first) = sqref.first() {
                     corner = Base {
                         row: first.start.row.index(),
@@ -1272,11 +1273,13 @@ fn conditional_formats(sheet: &mut Worksheet, data: &[u8], context: &Context) {
                     rules: Vec::new(),
                 });
             }
-            record::BEGIN_CF_RULE => {
-                if let (Some(cf), Some(rule)) = (
-                    sheet.conditional_formats.last_mut(),
-                    cf_rule(body, corner, context),
-                ) {
+            record::BEGIN_CF_RULE | record::BEGIN_CF_RULE14 => {
+                let rule = if id == record::BEGIN_CF_RULE {
+                    cf_rule(body, corner, context)
+                } else {
+                    cf_rule14(body, corner, context)
+                };
+                if let (Some(cf), Some(rule)) = (sheet.conditional_formats.last_mut(), rule) {
                     cf.rules.push(rule);
                 }
             }
@@ -1582,6 +1585,61 @@ pub(crate) const ICON_SETS: [&str; 17] = [
 /// A `BrtBeginCFRule`: the kind, template and parameter say what the rule
 /// tests; the formulas are relative to the first cell of the block.
 fn cf_rule(body: &[u8], corner: Base, context: &Context) -> Option<crate::model::CfRule> {
+    let (text, mut at) = nullable_string(body, 42)?;
+    let mut raw = Vec::new();
+    for at_size in [30, 34, 38] {
+        if u32_at(body, at_size)? == 0 {
+            continue;
+        }
+        let (tokens, extra) = parsed_formula(body, at)?;
+        at += 8 + tokens.len() + extra.len();
+        raw.push((tokens, extra));
+    }
+    cf_rule_fields(body, text, &raw, corner, context)
+}
+
+/// The ranges a block of rules covers; the 2010 block keeps them in an
+/// `FRTHeader`.
+fn cf_block_ranges(id: u16, body: &[u8]) -> Vec<Range> {
+    if id == record::BEGIN_CONDITIONAL_FORMATTING {
+        let count = usize::try_from(u32_at(body, 8).unwrap_or(0)).unwrap_or(0);
+        (0..count).map_while(|i| rfx(body, 12 + i * 16)).collect()
+    } else {
+        frt_header(body)
+            .map(|(sqref, _, _)| sqref)
+            .unwrap_or_default()
+    }
+}
+
+/// A `BrtBeginCFRule14`: the same fields after an `FRTHeader` that holds the
+/// formulas, then a GUID and the text.
+fn cf_rule14(body: &[u8], corner: Base, context: &Context) -> Option<crate::model::CfRule> {
+    let (_, raw, at) = frt_header(body)?;
+    let fields = body.get(at..)?;
+    // Past the shared fields: unused1, the GUID and fGuid.
+    let (text, _) = nullable_string(fields, 42 + 4 + 16 + 4)?;
+    cf_rule_fields(fields, text, &raw, corner, context)
+}
+
+/// An `XLNullableWideString`: the text, or none for a count of all ones.
+fn nullable_string(body: &[u8], at: usize) -> Option<(Option<String>, usize)> {
+    if u32_at(body, at)? == u32::MAX {
+        Some((None, at + 4))
+    } else {
+        let (text, end) = wide_string(body, at)?;
+        Some((Some(text), end))
+    }
+}
+
+/// What both rule records share, from the kind to the formula sizes, with
+/// the text and the formulas read from wherever the record keeps them.
+fn cf_rule_fields(
+    body: &[u8],
+    text: Option<String>,
+    raw: &[RawFormula<'_>],
+    corner: Base,
+    context: &Context,
+) -> Option<crate::model::CfRule> {
     use crate::model::{CfRule, CfRuleType};
     let (kind, template, dxf, priority, param) = (
         u32_at(body, 0)?,
@@ -1591,23 +1649,8 @@ fn cf_rule(body: &[u8], corner: Base, context: &Context) -> Option<crate::model:
         u32_at(body, 16)?,
     );
     let flags = u16_at(body, 28)?;
-    let present = [u32_at(body, 30)?, u32_at(body, 34)?, u32_at(body, 38)?];
-    let mut at = 42;
-    let text = if u32_at(body, at)? == u32::MAX {
-        at += 4;
-        None
-    } else {
-        let (text, end) = wide_string(body, at)?;
-        at = end;
-        Some(text)
-    };
     let mut formulas = Vec::new();
-    for size in present {
-        if size == 0 {
-            continue;
-        }
-        let (tokens, extra) = parsed_formula(body, at)?;
-        at += 8 + tokens.len() + extra.len();
+    for (tokens, extra) in raw {
         formulas.push(xls_formula::decompile(tokens, extra, corner, context)?);
     }
     let mut rule = CfRule {
@@ -1766,6 +1809,18 @@ fn validation(body: &[u8], context: &Context) -> Option<crate::model::DataValida
 /// ranges and formulas sit in its `FRTHeader` (MS-XLSB 2.5.61), the flags
 /// and texts after it.
 fn validation14(body: &[u8], context: &Context) -> Option<crate::model::DataValidation> {
+    let (sqref, found, at) = frt_header(body)?;
+    let flags = u32_at(body, at)?;
+    let (texts, _) = validation_texts(body, at + 4)?;
+    // The bits say which of the two the formulas are, in order.
+    let mut found = found.into_iter();
+    let formulas = [24, 25].map(|bit| (flags & 1 << bit != 0).then(|| found.next()).flatten());
+    assemble_validation(flags, sqref, texts, formulas, context)
+}
+
+/// An `FRTHeader` (MS-XLSB 2.5.61): the ranges and formulas a future
+/// record carries, and where the record's own fields start.
+fn frt_header(body: &[u8]) -> Option<(Vec<Range>, Vec<RawFormula<'_>>, usize)> {
     let header = u32_at(body, 0)?;
     let mut at = 4;
     if header & 1 != 0 {
@@ -1782,7 +1837,7 @@ fn validation14(body: &[u8], context: &Context) -> Option<crate::model::DataVali
             at = end;
         }
     }
-    let mut found = Vec::new();
+    let mut formulas = Vec::new();
     if header & 4 != 0 {
         let count = u32_at(body, at)?;
         at += 4;
@@ -1793,19 +1848,14 @@ fn validation14(body: &[u8], context: &Context) -> Option<crate::model::DataVali
             let extra_len = usize::try_from(u32_at(body, at + 8)?).ok()?;
             let tokens = body.get(at + 12..at + 12 + tokens_len)?;
             let extra = body.get(at + 12 + tokens_len..at + 12 + tokens_len + extra_len)?;
-            found.push((tokens, extra));
+            formulas.push((tokens, extra));
             at += 12 + tokens_len + extra_len;
         }
     }
     if header & 8 != 0 {
         at = wide_string(body, at)?.1;
     }
-    let flags = u32_at(body, at)?;
-    let (texts, _) = validation_texts(body, at + 4)?;
-    // The bits say which of the two the formulas are, in order.
-    let mut found = found.into_iter();
-    let formulas = [24, 25].map(|bit| (flags & 1 << bit != 0).then(|| found.next()).flatten());
-    assemble_validation(flags, sqref, texts, formulas, context)
+    Some((sqref, formulas, at))
 }
 
 /// An `UncheckedSqRfX`: a count of ranges, then the ranges. Returns them

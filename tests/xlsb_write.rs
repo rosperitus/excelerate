@@ -894,3 +894,58 @@ fn every_kind_of_column_filter_survives_a_round_trip() {
     let back = rewrite(&book);
     assert_eq!(back.sheets()[0].auto_filter, Some(filter));
 }
+
+#[test]
+fn rules_that_need_the_record_of_2010_survive_a_round_trip() {
+    use excelerate::model::{CfOperator, CfRule, CfRuleType, ConditionalFormat};
+    let mut book = Spreadsheet::new();
+    book.add_sheet(Worksheet::new("Списки").unwrap()).unwrap();
+    book.styles
+        .differential
+        .push(excelerate::style::DifferentialStyle {
+            number_format: Some(NumberFormat::Custom("0.0%".into())),
+            ..Default::default()
+        });
+    let rule = |kind, priority| CfRule {
+        kind,
+        priority,
+        dxf: Some(0),
+        above_average: true,
+        ..CfRule::default()
+    };
+    let formats = vec![
+        // A 2007 block first, so the 2010 ones come after it either way.
+        ConditionalFormat {
+            sqref: vec![Range::parse("A1:A9").unwrap()],
+            rules: vec![CfRule {
+                formulas: vec!["A1>0".into()],
+                ..rule(CfRuleType::Expression, 1)
+            }],
+        },
+        ConditionalFormat {
+            sqref: vec![Range::parse("B2:B9").unwrap(), Range::parse("D2").unwrap()],
+            rules: vec![
+                CfRule {
+                    operator: Some(CfOperator::Between),
+                    formulas: vec!["Списки!$A$1".into(), "Списки!$A$2*2".into()],
+                    stop_if_true: true,
+                    ..rule(CfRuleType::CellIs, 2)
+                },
+                CfRule {
+                    formulas: vec!["COUNTIF(Списки!$B$1:$B$9,B2)>0".into()],
+                    ..rule(CfRuleType::Expression, 3)
+                },
+            ],
+        },
+        ConditionalFormat {
+            sqref: vec![Range::parse("E2:E5").unwrap()],
+            rules: vec![CfRule {
+                formulas: vec!["LEN(TEXTJOIN(\",\",TRUE,E2:F2))>3".into()],
+                ..rule(CfRuleType::Expression, 4)
+            }],
+        },
+    ];
+    book.sheet_mut(0).unwrap().conditional_formats = formats.clone();
+    let back = rewrite(&book);
+    assert_eq!(back.sheets()[0].conditional_formats, formats);
+}

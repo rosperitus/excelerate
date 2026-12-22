@@ -373,10 +373,11 @@ Formulas are compiled to tokens with their cached results; one the format
 cannot hold (`LET` and `LAMBDA`, which have no token, text over 255
 characters, a structured reference that leaves out its table's name outside
 the table's own calculated column) is written as its value. A data validation or a
-conditional format whose formula reaches another sheet or calls a function
-newer than the format is left out: Excel keeps those in records of 2010
-this writer does not make, and a data bar loses its 2010 look (negative
-colours, axis, solid fill) the same way. Functions newer
+conditional format rule whose formula reaches another sheet or calls a
+function newer than the format goes in the records Excel 2010 added for
+them. A colour scale, data bar or icon set whose stop needs one is left
+out, and a data bar loses its 2010 look (negative colours, axis, solid
+fill): this writer does not make those records. Functions newer
 than the format are called through hidden `_xlfn.` names, the way Excel
 stores them.
 

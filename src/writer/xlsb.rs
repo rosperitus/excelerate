@@ -204,6 +204,12 @@ mod record {
     pub const BEGIN_DVALS14: u16 = 1054;
     pub const END_DVALS14: u16 = 1154;
     pub const FRT_BEGIN: u16 = 35;
+    pub const BEGIN_CONDITIONAL_FORMATTING14: u16 = 1046;
+    pub const END_CONDITIONAL_FORMATTING14: u16 = 1047;
+    pub const BEGIN_CF_RULE14: u16 = 1048;
+    pub const END_CF_RULE14: u16 = 1049;
+    pub const BEGIN_CONDITIONAL_FORMATTINGS: u16 = 1135;
+    pub const END_CONDITIONAL_FORMATTINGS: u16 = 1136;
     pub const FRT_END: u16 = 36;
     pub const END_DVALS: u16 = 574;
 }
@@ -633,30 +639,39 @@ fn validation_formulas(
 struct RuleFormulas {
     formulas: Vec<Compiled>,
     stops: Vec<Option<Compiled>>,
+    /// Whether the rule's formulas need the record of 2010.
+    future: bool,
 }
 
-/// The formulas of a rule, or `None` when the format of 2007 cannot hold
-/// one of them.
+/// The formulas of a rule, or `None` when no record can hold them. A rule
+/// whose own formula reaches another sheet or calls a function newer than
+/// the format goes in the record of 2010 (`BrtBeginCFRule14`).
 ///
-/// ponytail: such a rule (another sheet, a newer function) and the look a
-/// data bar got in 2010 (negative colours, axis, solid fill, border) belong
-/// to the future-record block (`BrtBeginConditionalFormatting14`) and are
-/// not written; the bar comes out the 2007 way.
+/// ponytail: a scale whose stop needs it (`BrtCFVO14` and the 2010 records
+/// of the scale) and the look a data bar got in 2010 (negative colours,
+/// axis, solid fill, border) are not written; such a scale is left out, and
+/// the bar comes out the 2007 way.
 fn rule_formulas(
     rule: &crate::model::CfRule,
     sheet: usize,
     links: &mut Links,
 ) -> Option<RuleFormulas> {
     use crate::model::{CfScale, CfValueType};
-    let mut compile = |text: &str| {
+    let mut out = RuleFormulas::default();
+    // A formula of the rule's own may take the 2010 record; a scale's stop
+    // may not.
+    let mut compile = |text: &str, own: bool| {
         let expr = crate::formula::parser::parse(text).ok()?;
-        fits_rule(&expr).then_some(())?;
+        if !fits_rule(&expr) {
+            (own && rule.scale.is_none() && fits_future(&expr)).then_some(())?;
+            out.future = true;
+        }
         xls_formula::compile(&expr, Place::Cell(sheet), links)
     };
-    let mut out = RuleFormulas::default();
     // Three formulas at most; a rule from xlsx carries no more.
+    let mut own = Vec::new();
     for text in rule.formulas.iter().take(3) {
-        out.formulas.push(compile(text)?);
+        own.push(compile(text, true)?);
     }
     let values = match &rule.scale {
         Some(
@@ -666,15 +681,18 @@ fn rule_formulas(
         ) => &values[..],
         None => &[],
     };
+    let mut stops = Vec::new();
     for value in values {
         let formula = value.kind == CfValueType::Formula
             || (!value.value.is_empty() && value.value.parse::<f64>().is_err());
-        out.stops.push(if formula {
-            Some(compile(&value.value)?)
+        stops.push(if formula {
+            Some(compile(&value.value, false)?)
         } else {
             None
         });
     }
+    out.formulas = own;
+    out.stops = stops;
     Some(out)
 }
 
@@ -1509,6 +1527,7 @@ fn worksheet(sheet: &Worksheet, index: usize, plan: &Plan) -> Vec<u8> {
     page_breaks(&mut out, sheet);
     drawings(&mut out, sheet);
     list_parts(&mut out, sheet);
+    conditional_formats14(&mut out, sheet, index, plan);
     validations14(&mut out, sheet, index, plan);
     record(&mut out, record::END_SHEET, &[]);
     out
@@ -1837,6 +1856,7 @@ fn conditional_formats(out: &mut Vec<u8>, sheet: &Worksheet, index: usize, plan:
             .iter()
             .enumerate()
             .filter_map(|(at, rule)| Some((rule, plan.cf_rules.get(&(index, block, at))?)))
+            .filter(|(_, formulas)| !formulas.future)
             .collect();
         if rules.is_empty() || cf.sqref.is_empty() {
             continue;
@@ -1857,9 +1877,79 @@ fn conditional_formats(out: &mut Vec<u8>, sheet: &Worksheet, index: usize, plan:
     }
 }
 
+/// The rules that need the record of 2010, in the future-record block at
+/// the end of the sheet (`CONDITIONALFORMATTINGS`, MS-XLSB 2.1.7.62): a
+/// `BrtBeginConditionalFormatting14` for each block that has any, its
+/// ranges and each rule's formulas in the records' `FRTHeader`.
+fn conditional_formats14(out: &mut Vec<u8>, sheet: &Worksheet, index: usize, plan: &Plan) {
+    let blocks: Vec<_> = sheet
+        .conditional_formats
+        .iter()
+        .enumerate()
+        .filter(|(_, cf)| !cf.sqref.is_empty())
+        .map(|(block, cf)| {
+            let rules: Vec<_> = cf
+                .rules
+                .iter()
+                .enumerate()
+                .filter_map(|(at, rule)| Some((rule, plan.cf_rules.get(&(index, block, at))?)))
+                .filter(|(_, formulas)| formulas.future)
+                .collect();
+            (cf, rules)
+        })
+        .filter(|(_, rules)| !rules.is_empty())
+        .collect();
+    if blocks.is_empty() {
+        return;
+    }
+    record(out, record::FRT_BEGIN, &[0; 4]);
+    record(out, record::BEGIN_CONDITIONAL_FORMATTINGS, &[]);
+    for (cf, rules) in blocks {
+        let mut head = frt_header(&cf.sqref, &[]);
+        head.extend_from_slice(&u32_of(rules.len()));
+        head.extend_from_slice(&0u32.to_le_bytes()); // fPivot
+        record(out, record::BEGIN_CONDITIONAL_FORMATTING14, &head);
+        for (rule, formulas) in rules {
+            let own: Vec<&Compiled> = formulas.formulas.iter().collect();
+            let mut body = frt_header(&[], &own);
+            let (fields, text) = cf_rule_fields(rule, formulas);
+            body.extend_from_slice(&fields);
+            body.extend_from_slice(&[0; 4 + 16 + 4]); // unused1, guid, fGuid
+            nullable_text(&mut body, text);
+            record(out, record::BEGIN_CF_RULE14, &body);
+            record(out, record::END_CF_RULE14, &[]);
+        }
+        record(out, record::END_CONDITIONAL_FORMATTING14, &[]);
+    }
+    record(out, record::END_CONDITIONAL_FORMATTINGS, &[]);
+    record(out, record::FRT_END, &[]);
+}
+
+/// An `XLNullableWideString`: the text, or a count of all ones for none.
+fn nullable_text(out: &mut Vec<u8>, text: Option<&str>) {
+    match text {
+        Some(text) => wide(out, text),
+        None => out.extend_from_slice(&u32::MAX.to_le_bytes()),
+    }
+}
+
 /// A `BrtBeginCFRule`: what kind of rule, its template and parameter, its
 /// style, priority, flags, text and formulas.
 fn cf_rule(rule: &crate::model::CfRule, formulas: &RuleFormulas) -> Vec<u8> {
+    let (mut body, text) = cf_rule_fields(rule, formulas);
+    nullable_text(&mut body, text);
+    for compiled in &formulas.formulas {
+        formula(&mut body, compiled);
+    }
+    body
+}
+
+/// What both rule records share, from the kind to the sizes of the
+/// formulas, and the text a text rule searches for.
+fn cf_rule_fields<'a>(
+    rule: &'a crate::model::CfRule,
+    formulas: &RuleFormulas,
+) -> (Vec<u8>, Option<&'a str>) {
     use crate::model::{CfOperator, CfRuleType as T};
     // CFType: 1 cell value, 2 expression, 3 colour scale, 4 data bar, 5 top
     // or bottom, 6 icon set.
@@ -1947,14 +2037,7 @@ fn cf_rule(rule: &crate::model::CfRule, formulas: &RuleFormulas) -> Vec<u8> {
         let present = formulas.formulas.get(i).map_or(0, |f| f.tokens.len());
         body.extend_from_slice(&u32_of(present));
     }
-    match rule.text.as_deref() {
-        Some(text) if template == 8 => wide(&mut body, text),
-        _ => body.extend_from_slice(&u32::MAX.to_le_bytes()),
-    }
-    for compiled in &formulas.formulas {
-        formula(&mut body, compiled);
-    }
-    body
+    (body, rule.text.as_deref().filter(|_| template == 8))
 }
 
 /// The graphical half of a rule: the scale's own record, its stops, the
@@ -2106,26 +2189,7 @@ fn validations14(out: &mut Vec<u8>, sheet: &Worksheet, index: usize, plan: &Plan
     record(out, record::BEGIN_DVALS14, &begin);
     for (dv, formulas) in written {
         let present: Vec<&Compiled> = formulas.iter().flatten().collect();
-        // fSqref, and fFormula when there is a formula.
-        let header: u32 = 0b010 | if present.is_empty() { 0 } else { 0b100 };
-        let mut body = header.to_le_bytes().to_vec();
-        body.extend_from_slice(&1u32.to_le_bytes());
-        body.extend_from_slice(&2u32.to_le_bytes()); // fDoAdjust
-        body.extend_from_slice(&u32_of(dv.sqref.len()));
-        for range in &dv.sqref {
-            rfx(&mut body, *range);
-        }
-        if !present.is_empty() {
-            body.extend_from_slice(&u32_of(present.len()));
-            for compiled in present {
-                body.extend_from_slice(&2u32.to_le_bytes()); // reserved2
-                // `FRTParsedFormula`: both lengths first, unlike a cell's.
-                body.extend_from_slice(&u32_of(compiled.tokens.len()));
-                body.extend_from_slice(&u32_of(compiled.extra.len()));
-                body.extend_from_slice(&compiled.tokens);
-                body.extend_from_slice(&compiled.extra);
-            }
-        }
+        let mut body = frt_header(&dv.sqref, &present);
         let mut flags = validation_flags(dv);
         for (compiled, bit) in formulas.iter().zip([24, 25]) {
             if compiled.is_some() {
@@ -2138,6 +2202,34 @@ fn validations14(out: &mut Vec<u8>, sheet: &Worksheet, index: usize, plan: &Plan
     }
     record(out, record::END_DVALS14, &[]);
     record(out, record::FRT_END, &[]);
+}
+
+/// An `FRTHeader` (MS-XLSB 2.5.61) with the ranges a future record covers,
+/// when there are any, and its formulas, when there are any.
+fn frt_header(sqref: &[Range], formulas: &[&Compiled]) -> Vec<u8> {
+    let flags: u32 =
+        if sqref.is_empty() { 0 } else { 0b010 } | if formulas.is_empty() { 0 } else { 0b100 };
+    let mut out = flags.to_le_bytes().to_vec();
+    if !sqref.is_empty() {
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&2u32.to_le_bytes()); // fDoAdjust
+        out.extend_from_slice(&u32_of(sqref.len()));
+        for range in sqref {
+            rfx(&mut out, *range);
+        }
+    }
+    if !formulas.is_empty() {
+        out.extend_from_slice(&u32_of(formulas.len()));
+        for compiled in formulas {
+            out.extend_from_slice(&2u32.to_le_bytes()); // reserved2
+            // `FRTParsedFormula`: both lengths first, unlike a cell's.
+            out.extend_from_slice(&u32_of(compiled.tokens.len()));
+            out.extend_from_slice(&u32_of(compiled.extra.len()));
+            out.extend_from_slice(&compiled.tokens);
+            out.extend_from_slice(&compiled.extra);
+        }
+    }
+    out
 }
 
 /// A sheet's validations that have their formulas planned, of one record
