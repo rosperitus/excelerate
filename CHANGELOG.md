@@ -24,6 +24,10 @@
   structured reference.
 - xlsb: protected ranges are written and read back with either kind of
   password; their Windows security descriptor is not carried.
+- xlsb: structured references (`Sales[Amount]`, `Sales[[#Totals],[Tax]]`,
+  `[@Price]` in a calculated column) are written and read back. Before, a
+  cell formula with one was written as its value and read as its cached
+  value, and such a calculated column was dropped.
 - xlsb: pivot tables and their caches are written and read back: fields on
   their axes, hidden items, page filters, values with their function and
   format, grand totals, style. The cache goes without records and refreshes

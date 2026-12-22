@@ -352,13 +352,12 @@ Four sharp edges:
   `AVERAGEIF`). Those numbers are known; a number outside both tables leaves
   the formula unread and its cached value standing, which is true as far as
   it goes.
-- **Structured references** (`Sales[Amount]`) are a token kind of their own.
-  One whose table was deleted reads as `#REF!`, the way Excel writes it into
-  xlsx; a live one needs the table's name and columns, and the decompiler is
-  not told them yet even though the tables themselves are read - such a
-  formula keeps its cached value rather than a guess. For the same reason a
-  table's calculated column over structured references (`[@Price]*2`) is
-  neither written nor read; one without them is.
+- **Structured references** (`Sales[Amount]`) are a token kind of their own,
+  which names the table by its id and the columns by their place in it. They
+  read back the way Excel writes them into xlsx: `[@Price]` comes back as
+  `Sales[[#This Row],[Price]]`, and a calculated column gets its table's name
+  too. One whose table was deleted reads as `#REF!`; one pointing into
+  another workbook keeps its cached value.
 - A function Excel itself does not know is written `_xludf.MAXIFS` in xlsx and
   bare in xlsb. Bare is what you get here - this crate's own engine knows
   `MAXIFS` under that name.
@@ -371,8 +370,9 @@ Writing - `writer::write_xlsb` (or `.xlsb` in the `convert` example) - puts
 back what the reader takes, plus the zoom, the row's own style, print
 options, margins and page setup, the theme and the document properties.
 Formulas are compiled to tokens with their cached results; one the format
-cannot hold (a structured reference, `LET` and `LAMBDA`, which have no
-token, text over 255 characters) is written as its value. A data validation or a
+cannot hold (`LET` and `LAMBDA`, which have no token, text over 255
+characters, a structured reference that leaves out its table's name outside
+the table's own calculated column) is written as its value. A data validation or a
 conditional format whose formula reaches another sheet or calls a function
 newer than the format is left out: Excel keeps those in records of 2010
 this writer does not make, and a data bar loses its 2010 look (negative

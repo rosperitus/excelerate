@@ -160,13 +160,17 @@ pub fn read_xlsb_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> R
 
     let bytes = part(&mut zip, &workbook_path)?;
     let header = workbook(&bytes)?;
-    let context = Context {
+    let mut context = Context {
         dialect: Dialect::Biff12,
         sheets: header.sheets.iter().map(|s| s.name.clone()).collect(),
         externs: header.externs.clone(),
         books: header.books,
         names: header.names.iter().map(|n| n.name.clone()).collect(),
+        tables: Vec::new(),
     };
+    // A structured reference names a table by its id, and the table may sit
+    // on a sheet read later; every table is looked at once before any cell.
+    context.tables = table_lists(&mut zip, &header.sheets, &rels, base, &context);
 
     let mut book = Spreadsheet::empty();
     book.styles = styles;
@@ -191,15 +195,7 @@ pub fn read_xlsb_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> R
         validations(&mut sheet, &bytes, &context);
         conditional_formats(&mut sheet, &bytes, &context);
         let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
-        for (_, body) in records(&bytes).filter(|(id, _)| *id == record::LIST_PART) {
-            let target = wide_string(body, 0).and_then(|(id, _)| sheet_rels.get(&id));
-            // A table part that is missing loses the table, not the book.
-            if let Some(rel) = target.filter(|r| !r.external)
-                && let Ok(data) = part(&mut zip, &resolve(folder, &rel.target))
-            {
-                sheet.tables.extend(table_part(&data, &context));
-            }
-        }
+        sheet.tables = sheet_tables(&mut zip, &bytes, &sheet_rels, folder, &context);
         if let Some(rel) = sheet_rels
             .values()
             .find(|r| !r.external && r.kind.ends_with("/comments"))
@@ -1315,6 +1311,58 @@ fn comments_part(
 }
 
 /// A `tableN.bin`: the table, its filter, its columns, its style.
+/// Every table of the workbook as a structured reference names it, read
+/// ahead of the sheets that may refer to it.
+fn table_lists<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    sheets: &[SheetEntry],
+    rels: &HashMap<String, super::xlsx::Relationship>,
+    base: &str,
+    context: &Context,
+) -> Vec<xls_formula::List> {
+    let mut lists = Vec::new();
+    for entry in sheets {
+        let Some(rel) = rels.get(&entry.rel_id) else {
+            continue;
+        };
+        let path = resolve(base, &rel.target);
+        let Ok(bytes) = part(zip, &path) else {
+            continue;
+        };
+        let sheet_rels = read_relationships(zip, &rels_path_for(&path)).unwrap_or_default();
+        let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+        for table in sheet_tables(zip, &bytes, &sheet_rels, folder, context) {
+            lists.push(xls_formula::List {
+                id: table.id,
+                name: table.display_name,
+                columns: table.columns.into_iter().map(|c| c.name).collect(),
+            });
+        }
+    }
+    lists
+}
+
+/// The tables a sheet's `BrtListPart` records point at. A table part that is
+/// missing loses the table, not the book.
+fn sheet_tables<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    sheet: &[u8],
+    rels: &HashMap<String, super::xlsx::Relationship>,
+    folder: &str,
+    context: &Context,
+) -> Vec<crate::model::table::Table> {
+    let mut tables = Vec::new();
+    for (_, body) in records(sheet).filter(|(id, _)| *id == record::LIST_PART) {
+        let target = wide_string(body, 0).and_then(|(id, _)| rels.get(&id));
+        if let Some(rel) = target.filter(|r| !r.external)
+            && let Ok(data) = part(zip, &resolve(folder, &rel.target))
+        {
+            tables.extend(table_part(&data, context));
+        }
+    }
+    tables
+}
+
 fn table_part(data: &[u8], context: &Context) -> Option<crate::model::table::Table> {
     use crate::model::table::{Table, TableColumn, TableStyle};
     /// The aggregate functions of a total row, numbered from 1.

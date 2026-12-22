@@ -23,12 +23,13 @@
 //!   defined name through its `NAME` record; [`Links`] collects them while
 //!   formulas compile, and the writer lays them out afterwards.
 //!
-//! A formula that cannot be stored - a structured reference, a call on a
-//! computed function, a reference past row 65536 or column IV, a text longer
-//! than 255 characters - gives `None`, and the cell is written as its value.
+//! A formula that cannot be stored - a structured reference in BIFF8, a call
+//! on a computed function, a reference past row 65536 or column IV, a text
+//! longer than 255 characters - gives `None`, and the cell is written as its
+//! value.
 
 use crate::coordinate::{MAX_COL, MAX_ROW};
-use crate::formula::parser::{Anchors, BinaryOp, Expr, UnaryOp};
+use crate::formula::parser::{Anchors, BinaryOp, Expr, Structured, TablePart, UnaryOp};
 use crate::shared::biff_functions;
 use crate::{CellError, Range};
 
@@ -46,8 +47,23 @@ pub struct Links {
     /// Function names stored through the add-in book, in `EXTERNNAME` order;
     /// in xlsb, the names of the workbook that follow its defined names.
     pub add_ins: Vec<String>,
+    /// The tables a structured reference can name; xlsb only.
+    pub tables: Vec<List>,
     /// Whether the tokens are xlsb's.
     biff12: bool,
+}
+
+/// A table as a structured reference sees it.
+#[derive(Debug)]
+pub struct List {
+    /// The `idList` the table part is written with.
+    pub id: u32,
+    /// The sheet the table is on.
+    pub sheet: usize,
+    /// The name formulas use for it.
+    pub name: String,
+    /// Its column names, in order.
+    pub columns: Vec<String>,
 }
 
 /// The book index of this workbook in the `SUPBOOK` list.
@@ -66,6 +82,7 @@ impl Links {
             names,
             externs: Vec::new(),
             add_ins: Vec::new(),
+            tables: Vec::new(),
             biff12: false,
         }
     }
@@ -170,6 +187,7 @@ pub fn compile(expr: &Expr, place: Place, links: &mut Links) -> Option<Compiled>
         out: Compiled::default(),
         place,
         links,
+        table: None,
     };
     compiler.expr(expr, Class::Value)?;
     u16::try_from(compiler.out.tokens.len())
@@ -185,8 +203,25 @@ pub fn compile_reference(expr: &Expr, place: Place, links: &mut Links) -> Option
         out: Compiled::default(),
         place,
         links,
+        table: None,
     };
     compiler.expr(expr, Class::Reference)?;
+    u16::try_from(compiler.out.tokens.len())
+        .is_ok()
+        .then_some(compiler.out)
+}
+
+/// Compiles the formula of a calculated column of the table with `idList`
+/// `id`, where a structured reference may leave the table unnamed.
+pub fn compile_column(expr: &Expr, sheet: usize, id: u32, links: &mut Links) -> Option<Compiled> {
+    let table = links.tables.iter().position(|t| t.id == id);
+    let mut compiler = Compiler {
+        out: Compiled::default(),
+        place: Place::Cell(sheet),
+        links,
+        table,
+    };
+    compiler.expr(expr, Class::Value)?;
     u16::try_from(compiler.out.tokens.len())
         .is_ok()
         .then_some(compiler.out)
@@ -223,6 +258,9 @@ struct Compiler<'a> {
     out: Compiled,
     place: Place,
     links: &'a mut Links,
+    /// The table an unnamed structured reference means, by its place in
+    /// `links.tables`.
+    table: Option<usize>,
 }
 
 /// How tightly an operator binds, as the parser has it.
@@ -332,7 +370,8 @@ impl Compiler<'_> {
             }
             Expr::Call { name, args } => self.call(name, args, class)?,
             Expr::Array(rows) => self.array(rows)?,
-            Expr::Structured(_) | Expr::Apply { .. } => return None,
+            Expr::Structured(reference) => self.structured(reference, class)?,
+            Expr::Apply { .. } => return None,
         }
         Some(())
     }
@@ -425,6 +464,65 @@ impl Compiler<'_> {
             self.push(&col(col1, anchors.start_col, anchors.start_row)?.to_le_bytes());
             self.push(&col(col2, anchors.end_col, anchors.end_row)?.to_le_bytes());
         }
+        Some(())
+    }
+
+    /// A structured reference: BIFF12's `PtgList`, which names the table by
+    /// its `idList` and the columns by their place in it. BIFF8 has no such
+    /// token.
+    fn structured(&mut self, reference: &Structured, class: Class) -> Option<()> {
+        if !self.links.biff12 {
+            return None;
+        }
+        let index = match &reference.table {
+            Some(name) => self
+                .links
+                .tables
+                .iter()
+                .position(|t| t.name.eq_ignore_ascii_case(name))?,
+            None => self.table?,
+        };
+        let table = &self.links.tables[index];
+        let column = |name: &str| {
+            let at = table
+                .columns
+                .iter()
+                .position(|c| c.eq_ignore_ascii_case(name))?;
+            u16::try_from(at).ok()
+        };
+        let (columns, first, last) = match &reference.columns {
+            None => (0u16, 0, 0),
+            Some((first, None)) => {
+                let first = column(first)?;
+                (1, first, first)
+            }
+            Some((first, Some(last))) => {
+                let (first, last) = (column(first)?, column(last)?);
+                (2, first.min(last), first.max(last))
+            }
+        };
+        let (id, sheet) = (table.id, u16::try_from(table.sheet).ok()?);
+        let row_type: u16 = match reference.part {
+            TablePart::Data => 0x00,
+            TablePart::All => 0x01,
+            TablePart::Headers => 0x02,
+            TablePart::HeadersData => 0x06,
+            TablePart::Totals => 0x08,
+            TablePart::DataTotals => 0x0C,
+            TablePart::ThisRow => 0x10,
+        };
+        let data_type: u16 = match class {
+            Class::Reference => 0,
+            Class::Value => 1,
+            Class::Array => 2,
+        };
+        let ixti = self.links.extern_entry((OWN_BOOK, sheet, sheet))?;
+        self.push(&[0x18, 0x19]);
+        self.push(&ixti.to_le_bytes());
+        self.push(&(columns | row_type << 2 | data_type << 10).to_le_bytes());
+        self.push(&id.to_le_bytes());
+        self.push(&first.to_le_bytes());
+        self.push(&last.to_le_bytes());
         Some(())
     }
 

@@ -435,6 +435,7 @@ impl Plan {
             string_uses: 0,
             styles: StylePlan::default(),
         };
+        plan.links.tables = lists(book);
         let mut engine = Engine::new(book);
         for (index, sheet) in book.sheets().iter().enumerate() {
             for (at, cell) in sheet.iter() {
@@ -525,10 +526,11 @@ impl Plan {
         }
         for (t, table) in sheet.tables.iter().enumerate() {
             for (c, column) in table.columns.iter().enumerate() {
+                // `ListParsedFormula` takes what a cell formula takes, a
+                // structured reference included; it is not a rule.
                 let compiled = column.calculated_formula.as_deref().and_then(|text| {
                     let expr = crate::formula::parser::parse(text).ok()?;
-                    fits_rule(&expr).then_some(())?;
-                    xls_formula::compile(&expr, Place::Cell(index), &mut self.links)
+                    xls_formula::compile_column(&expr, index, table.id.max(1), &mut self.links)
                 });
                 if let Some(compiled) = compiled {
                     self.calculated.insert((index, t, c), compiled);
@@ -676,6 +678,23 @@ fn fits_rule(expr: &crate::formula::parser::Expr) -> bool {
         | Expr::Missing => true,
         _ => false,
     }
+}
+
+/// Every table as a structured reference names it, with the same `idList`
+/// as `table_part` gives its part.
+fn lists(book: &Spreadsheet) -> Vec<xls_formula::List> {
+    book.sheets()
+        .iter()
+        .enumerate()
+        .flat_map(|(sheet, s)| {
+            s.tables.iter().map(move |t| xls_formula::List {
+                id: t.id.max(1),
+                sheet,
+                name: t.display_name.clone(),
+                columns: t.columns.iter().map(|c| c.name.clone()).collect(),
+            })
+        })
+        .collect()
 }
 
 /// The shared string of a text value, adding the fonts of its runs to the
@@ -1673,10 +1692,8 @@ const TOTALS_FUNCTIONS: [&str; 8] = [
 /// `calculated` gives the compiled formula of a calculated column by its
 /// position.
 ///
-/// ponytail: a calculated column over structured references (`[@Price]`), a
-/// custom total (`BrtListTrFmla`) and the table's sort state are not
-/// written: the formula compiler makes no structured references. The cells
-/// keep their own formulas.
+/// ponytail: a custom total (`BrtListTrFmla`) and the table's sort state are
+/// not written; the totals cell keeps its own formula.
 fn table_part<'a>(
     table: &crate::model::table::Table,
     calculated: impl Fn(usize) -> Option<&'a Compiled>,

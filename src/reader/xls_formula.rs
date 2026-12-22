@@ -109,6 +109,20 @@ pub struct Context {
     pub books: Vec<Book>,
     /// Defined names, in `NAME` record order.
     pub names: Vec<String>,
+    /// The workbook's tables, which xlsb's structured references name by
+    /// `idList`.
+    pub tables: Vec<List>,
+}
+
+/// A table as a structured reference names it.
+#[derive(Debug)]
+pub struct List {
+    /// The `idList` of its part.
+    pub id: u32,
+    /// The name formulas use for it.
+    pub name: String,
+    /// Its column names, in order.
+    pub columns: Vec<String>,
 }
 
 /// One `SUPBOOK`: where 3D references and external names point.
@@ -168,6 +182,26 @@ struct Decompiler<'a> {
     base: Base,
     context: &'a Context,
     stack: Vec<String>,
+}
+
+/// A column name inside brackets, with the apostrophe escape Excel puts
+/// before `[`, `]`, `#` and `'`.
+fn column_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if matches!(ch, '[' | ']' | '#' | '\'') {
+            out.push('\'');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Whether a bracketed column (`[name]`) has to keep a second pair of
+/// brackets around it to be read back as one column.
+fn needs_brackets(bracketed: &str) -> bool {
+    let name = &bracketed[1..bracketed.len() - 1];
+    name.trim() != name || name.contains([',', ':', '\'', '@'])
 }
 
 fn u16_at(data: &[u8], at: usize) -> Option<u16> {
@@ -470,19 +504,27 @@ impl Decompiler<'_> {
                 data + head + self.context.dialect.area_size()
             }
             // A structured reference to a table, which BIFF12 spells with a
-            // token of its own. Only the broken kind is read: a table that was
-            // deleted, which Excel shows as `#REF!` and writes into xlsx that
-            // way. A live one names its table and column, and nothing here
-            // knows those, so the formula is left unread rather than made up.
+            // token of its own (`PtgList`): the table by its `idList`, the
+            // columns by their place in it. A deleted table is `#REF!`, as
+            // Excel writes it into xlsx; one in another workbook is left
+            // unread.
             0x18 if self.context.dialect == Dialect::Biff12 => {
-                let list = self.byte(data)?;
-                if list != 0x19 {
+                if self.byte(data)? != 0x19 {
                     return None;
                 }
-                if self.dword(data + 5)? != u32::MAX {
+                let flags = self.word(data + 3)?;
+                let id = self.dword(data + 5)?;
+                let invalid = flags & 0x1000 != 0;
+                if invalid || id == u32::MAX {
+                    self.stack.push("#REF!".to_owned());
+                } else if flags & 0x2000 != 0 {
                     return None;
+                } else {
+                    let first = usize::from(self.word(data + 9)?);
+                    let last = usize::from(self.word(data + 11)?);
+                    let text = self.list(id, flags, first, last)?;
+                    self.stack.push(text);
                 }
-                self.stack.push("#REF!".to_owned());
                 data + 13
             }
             // `Exp` and `Tbl` point at a shared, array or table formula; the
@@ -491,6 +533,43 @@ impl Decompiler<'_> {
             _ => return None,
         };
         Some(next)
+    }
+
+    /// A live `PtgList` as Excel writes it into xlsx: `Sales[Amount]`,
+    /// `Sales[[#This Row],[Amount]]`, `Sales[[Q1]:[Q4]]`, `Sales[#Totals]`.
+    fn list(&self, id: u32, flags: u16, first: usize, last: usize) -> Option<String> {
+        let table = self.context.tables.iter().find(|t| t.id == id)?;
+        let rows = match (flags >> 2) & 0x1F {
+            0x00 | 0x04 => None,
+            0x01 => Some("[#All]"),
+            0x02 => Some("[#Headers]"),
+            0x06 => Some("[#Headers],[#Data]"),
+            0x08 => Some("[#Totals]"),
+            0x0C => Some("[#Data],[#Totals]"),
+            0x10 => Some("[#This Row]"),
+            _ => return None,
+        };
+        let column = |at: usize| table.columns.get(at).map(|name| column_name(name));
+        let columns = match flags & 0x03 {
+            0 => None,
+            1 => Some(format!("[{}]", column(first)?)),
+            2 => Some(format!("[{}]:[{}]", column(first)?, column(last)?)),
+            _ => return None,
+        };
+        let inside = match (rows, columns) {
+            (None, None) => String::new(),
+            // One specifier stands alone: `Sales[#All]`, not `Sales[[#All]]`.
+            (Some(rows), None) if !rows.contains(',') => rows[1..rows.len() - 1].to_owned(),
+            (Some(rows), None) => rows.to_owned(),
+            // A lone column needs no inner brackets unless its name has a
+            // character that would end it.
+            (None, Some(columns)) if flags & 0x03 == 1 && !needs_brackets(&columns) => {
+                columns[1..columns.len() - 1].to_owned()
+            }
+            (None, Some(columns)) => columns,
+            (Some(rows), Some(columns)) => format!("{rows},{columns}"),
+        };
+        Some(format!("{}[{inside}]", table.name))
     }
 
     /// Pops a call's arguments and pushes the call.
@@ -883,6 +962,11 @@ mod tests {
                 },
             ],
             names: vec!["Rate".into()],
+            tables: vec![List {
+                id: 3,
+                name: "Sales".into(),
+                columns: vec!["Region".into(), "Unit Price".into(), "Q[1]".into()],
+            }],
         }
     }
 
@@ -1014,6 +1098,47 @@ mod tests {
     /// Excel 5 and 95 give a column one byte, put the relative flags on the
     /// row, and name the sheet of a 3D reference in the token rather than in
     /// an `EXTERNSHEET` entry. These are the bytes a real workbook holds.
+    #[test]
+    fn structured_references_are_read_by_table_and_column() {
+        // `PtgList`: the token, `eptg`, `ixti`, the flags (columns in bits
+        // 0-1, rows in 2-6, the class in 10-11), `idList`, first and last
+        // column.
+        let list = |flags: u16, id: u32, first: u16, last: u16| {
+            let mut out = vec![0x18, 0x19, 0, 0];
+            out.extend_from_slice(&flags.to_le_bytes());
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&first.to_le_bytes());
+            out.extend_from_slice(&last.to_le_bytes());
+            out
+        };
+        let context = Context {
+            dialect: Dialect::Biff12,
+            ..context()
+        };
+        let read = |tokens: &[u8]| decompile(tokens, &[], Base::default(), &context);
+        // The spec's own example: a value, this row, one column; bit 9 set
+        // as Excel sets it.
+        assert_eq!(
+            read(&list(0x0641, 3, 1, 1)).as_deref(),
+            Some("Sales[[#This Row],[Unit Price]]")
+        );
+        assert_eq!(read(&list(0x01, 3, 0, 0)).as_deref(), Some("Sales[Region]"));
+        assert_eq!(read(&list(0x11, 3, 0, 0)).as_deref(), Some("Sales[Region]"));
+        assert_eq!(read(&list(0x04, 3, 0, 0)).as_deref(), Some("Sales[#All]"));
+        assert_eq!(read(&list(0x00, 3, 0, 0)).as_deref(), Some("Sales[]"));
+        assert_eq!(
+            read(&list(0x02 | 0x0C << 2, 3, 0, 2)).as_deref(),
+            Some("Sales[[#Data],[#Totals],[Region]:[Q'[1']]]")
+        );
+        assert_eq!(
+            read(&list(0x01, 3, 2, 2)).as_deref(),
+            Some("Sales[[Q'[1']]]")
+        );
+        // A deleted table is `#REF!`; an unknown one leaves the formula unread.
+        assert_eq!(read(&list(0x1000, 0, 0, 0)).as_deref(), Some("#REF!"));
+        assert_eq!(read(&list(0x01, 4, 0, 0)), None);
+    }
+
     #[test]
     fn biff5_tokens_are_read_in_their_own_widths() {
         let context = Context {

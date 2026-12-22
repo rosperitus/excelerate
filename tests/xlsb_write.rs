@@ -587,6 +587,75 @@ fn tables_survive_a_round_trip() {
 }
 
 #[test]
+fn structured_references_survive_a_round_trip() {
+    use excelerate::model::table::Table;
+    let mut book = Spreadsheet::new();
+    book.add_sheet(Worksheet::new("Report").unwrap()).unwrap();
+    let mut sales = Table::new(
+        7,
+        "Sales",
+        Range::parse("A1:C4").unwrap(),
+        ["Item", "Unit Price", "Tax"],
+    );
+    sales.totals_row_count = Some(1);
+    // The column is written as its table names it, unnamed or not.
+    sales.columns[2].calculated_formula = Some("[@[Unit Price]]*0.08".into());
+    let sheet = book.sheet_mut(0).unwrap();
+    for (row, (item, price)) in [("a", 10.0), ("b", 20.0)].into_iter().enumerate() {
+        let row = row + 2;
+        sheet.set(at(&format!("A{row}")), CellValue::Text(item.into()));
+        sheet.set(at(&format!("B{row}")), CellValue::Number(price));
+        sheet.set(
+            at(&format!("C{row}")),
+            CellValue::formula("Sales[[#This Row],[Unit Price]]*0.08"),
+        );
+    }
+    sheet.tables = vec![sales];
+    let formulas = [
+        "SUM(Sales[Unit Price])",
+        "ROWS(Sales[#All])",
+        "COUNTA(Sales[#Headers])",
+        "SUM(Sales[[Unit Price]:[Tax]])",
+        "SUM(Sales[[#Totals],[Tax]])",
+        "ROWS(Sales[])",
+        "ROWS(Sales[[#Headers],[#Data],[Item]])",
+    ];
+    let report = book.sheet_mut(1).unwrap();
+    for (i, formula) in formulas.iter().enumerate() {
+        report.set(at(&format!("A{}", i + 1)), CellValue::formula(*formula));
+    }
+
+    let back = rewrite(&book);
+    let formula =
+        |sheet: usize, cell: &str| match back.sheets()[sheet].get(at(cell)).map(|c| &c.value) {
+            Some(CellValue::Formula { formula, .. }) => formula.clone(),
+            other => panic!("{cell}: {other:?}"),
+        };
+    assert_eq!(formula(0, "C3"), "Sales[[#This Row],[Unit Price]]*0.08");
+    for (i, expected) in [
+        "SUM(Sales[Unit Price])",
+        "ROWS(Sales[#All])",
+        "COUNTA(Sales[#Headers])",
+        "SUM(Sales[[Unit Price]:[Tax]])",
+        "SUM(Sales[[#Totals],[Tax]])",
+        "ROWS(Sales[])",
+        "ROWS(Sales[[#Headers],[#Data],[Item]])",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(formula(1, &format!("A{}", i + 1)), *expected);
+    }
+    // The calculated column comes back named, as Excel writes it to xlsx.
+    assert_eq!(
+        back.sheets()[0].tables[0].columns[2]
+            .calculated_formula
+            .as_deref(),
+        Some("Sales[[#This Row],[Unit Price]]*0.08")
+    );
+}
+
+#[test]
 fn notes_survive_a_round_trip_with_the_boxes_behind_them() {
     use excelerate::model::Comment;
     let mut book = Spreadsheet::new();
