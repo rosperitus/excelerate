@@ -232,7 +232,9 @@ does not know, such as `_xlfn.STOCKHISTORY`) stays in the text. A dynamic array 
 and `#CALC!` are kept by Excel in `xl/richData`, not in the cell: they are
 read from there, and written as a formula with no stored value, which Excel
 computes on opening. All of this was checked by opening the written files in
-Excel 365. xls and ODS have no dynamic arrays: there the area is written as an
+Excel 365. xlsb keeps the same mark in binary (`BrtCellMeta` and
+`xl/metadata.bin`), written and read back; that one has not been opened in
+Excel. xls and ODS have no dynamic arrays: there the area is written as an
 ordinary array formula of its current size.
 
 ## About that cached result

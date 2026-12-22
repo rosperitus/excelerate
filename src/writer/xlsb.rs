@@ -25,8 +25,9 @@
 //! Pivot tables are written from the model in every case, binary parts of
 //! their own (`pivot`): the cache without records, refreshed on load.
 //!
-//! ponytail: dynamic arrays go out as Ctrl+Shift+Enter arrays: their mark
-//! lives in a metadata part this writer does not make.
+//! A dynamic array is an array formula whose anchor cell carries a
+//! `BrtCellMeta` pointing at the one block of `xl/metadata.bin`, the binary
+//! form of the `XLDAPR` mark xlsx keeps in `xl/metadata.xml`.
 
 mod pivot;
 
@@ -117,6 +118,7 @@ mod record {
     pub const BEGIN_COL_INFOS: u16 = 390;
     pub const END_COL_INFOS: u16 = 391;
     pub const ARR_FMLA: u16 = 426;
+    pub const CELL_META: u16 = 49;
     pub const WS_FMT_INFO: u16 = 485;
     pub const BEGIN_DXFS: u16 = 505;
     pub const END_DXFS: u16 = 506;
@@ -295,6 +297,9 @@ pub fn write_xlsb_to<W: Write + Seek>(book: &Spreadsheet, sink: W) -> Result<()>
     }
     for part in carried_parts(book) {
         parts.push((part.path.clone(), part.data.clone()));
+    }
+    if has_dynamic_arrays(book) {
+        parts.push(("xl/metadata.bin".into(), metadata_part()));
     }
 
     let mut zip = zip::ZipWriter::new(sink);
@@ -2460,6 +2465,10 @@ fn sheet_data(
                 pointer
                     .tokens
                     .extend_from_slice(&area.start.row.index().to_le_bytes());
+                if area.start == at && sheet.dynamic_arrays.contains(&at) {
+                    // The first and only block of `metadata_part`.
+                    record(out, record::CELL_META, &1u32.to_le_bytes());
+                }
                 formula_cell(out, head, &value, &pointer);
                 if area.start == at
                     && let Some((compiled, _)) = anchor
@@ -2705,6 +2714,9 @@ fn content_types(book: &Spreadsheet) -> String {
             r#"<Override PartName="/xl/tables/table{i}.bin" ContentType="application/vnd.ms-excel.table"/>"#
         );
     }
+    if has_dynamic_arrays(book) {
+        s.push_str(r#"<Override PartName="/xl/metadata.bin" ContentType="application/vnd.ms-excel.sheetMetadata"/>"#);
+    }
     for doc in &book.doc_props {
         if let Some(kind) = book
             .parts
@@ -2925,6 +2937,68 @@ fn workbook_rels(book: &Spreadsheet) -> String {
             i + 1
         );
     }
+    if has_dynamic_arrays(book) {
+        let _ = write!(
+            s,
+            r#"<Relationship Id="rId{}" Type="{REL}/sheetMetadata" Target="metadata.bin"/>"#,
+            sheets + 4 + book.pivot_caches.len()
+        );
+    }
     s.push_str("</Relationships>");
     s
+}
+
+fn has_dynamic_arrays(book: &Spreadsheet) -> bool {
+    book.sheets().iter().any(|s| !s.dynamic_arrays.is_empty())
+}
+
+/// `xl/metadata.bin` with one cell metadata block, the dynamic array mark:
+/// the records of `metadata::PART` in the order of the `METADATA` grammar
+/// (MS-XLSB 2.1.7.34).
+fn metadata_part() -> Vec<u8> {
+    const NAME: &str = "XLDAPR";
+    // The flags Excel's `metadataType` for `XLDAPR` sets: copy, paste all,
+    // paste values, merge, split first, row and column shift, clear formats,
+    // clear comments, assign, coerce, cell metadata; the top bit is one by
+    // the spec (MS-XLSB 2.5.95).
+    const FLAGS: u32 = 1 << 4
+        | 1 << 5
+        | 1 << 7
+        | 1 << 14
+        | 1 << 15
+        | 1 << 17
+        | 1 << 19
+        | 1 << 21
+        | 1 << 22
+        | 1 << 28
+        | 1 << 30
+        | 1 << 31;
+    let mut out = Vec::new();
+    record(&mut out, 332, &[]); // BrtBeginMetadata
+    record(&mut out, 334, &1u32.to_le_bytes()); // BrtBeginEsmdtinfo
+    let mut info = FLAGS.to_le_bytes().to_vec();
+    info.extend_from_slice(&120_000u32.to_le_bytes()); // minSupportedVersion
+    wide(&mut info, NAME);
+    record(&mut out, 335, &info); // BrtMdtinfo
+    record(&mut out, 336, &[]); // BrtEndEsmdtinfo
+    let mut store = 1u32.to_le_bytes().to_vec();
+    wide(&mut store, NAME);
+    record(&mut out, 339, &store); // BrtBeginEsfmd
+    record(&mut out, 52, &[]); // BrtBeginFmd
+    record(&mut out, 35, &[0; 4]); // BrtFRTBegin, no product version
+    record(&mut out, 4096, &[0; 4]); // BrtBeginDynamicArrayPr
+    record(&mut out, 4097, &[1, 0]); // BrtEndDynamicArrayPr: fDynamic
+    record(&mut out, 36, &[]); // BrtFRTEnd
+    record(&mut out, 53, &[]); // BrtEndFmd
+    record(&mut out, 340, &[]); // BrtEndEsfmd
+    let mut blocks = 1u32.to_le_bytes().to_vec();
+    blocks.extend_from_slice(&1u32.to_le_bytes()); // fCellMeta
+    record(&mut out, 337, &blocks); // BrtBeginEsmdb
+    let mut block = 1u32.to_le_bytes().to_vec();
+    block.extend_from_slice(&1u32.to_le_bytes()); // the first type
+    block.extend_from_slice(&0u32.to_le_bytes()); // its first future block
+    record(&mut out, 51, &block); // BrtMdb
+    record(&mut out, 338, &[]); // BrtEndEsmdb
+    record(&mut out, 333, &[]); // BrtEndMetadata
+    out
 }

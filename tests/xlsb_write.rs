@@ -761,3 +761,23 @@ fn pivot_tables_survive_a_round_trip() {
     cache.definition_part.clear();
     assert_eq!(back.pivot_caches, vec![cache]);
 }
+
+#[test]
+fn dynamic_arrays_stay_dynamic() {
+    let mut book = excelerate::reader::read("tests/fixtures/dynarrays_1.xlsx").unwrap();
+    // A Ctrl+Shift+Enter array beside them must not take the mark.
+    let sheet = book.sheet_mut(1).unwrap();
+    sheet.set(at("H1"), CellValue::formula("{1,2}*2"));
+    sheet.array_formulas.push(Range::new(at("H1"), at("I1")));
+    let back = rewrite(&book);
+    for (before, after) in book.sheets().iter().zip(back.sheets()) {
+        assert_eq!(after.dynamic_arrays, before.dynamic_arrays);
+        assert!(!before.dynamic_arrays.is_empty());
+        let areas = |s: &Worksheet| {
+            let mut areas: Vec<String> = s.array_formulas.iter().map(ToString::to_string).collect();
+            areas.sort();
+            areas
+        };
+        assert_eq!(areas(after), areas(before));
+    }
+}

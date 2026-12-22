@@ -79,6 +79,15 @@ mod record {
     pub const SUP_SAME: u16 = 356;
     pub const EXTERN_SHEET: u16 = 362;
     pub const ARR_FMLA: u16 = 426;
+    pub const CELL_META: u16 = 49;
+    pub const MDB: u16 = 51;
+    pub const BEGIN_FMD: u16 = 52;
+    pub const MDTINFO: u16 = 335;
+    pub const BEGIN_ESMDB: u16 = 337;
+    pub const END_ESMDB: u16 = 338;
+    pub const BEGIN_ESFMD: u16 = 339;
+    pub const END_ESFMD: u16 = 340;
+    pub const END_DYNAMIC_ARRAY_PR: u16 = 4097;
     pub const SHR_FMLA: u16 = 427;
     pub const BEGIN_CELL_XFS: u16 = 617;
     pub const END_CELL_XFS: u16 = 618;
@@ -181,6 +190,12 @@ pub fn read_xlsb_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> R
         book.theme = zipxml::read_part(&mut zip, &resolve(base, &r.target)).ok();
     }
     let caches = pivot::caches(&mut zip, &header.caches, &rels, base);
+    let marks = rels
+        .values()
+        .find(|r| r.kind.ends_with("/sheetMetadata"))
+        .and_then(|r| part(&mut zip, &resolve(base, &r.target)).ok())
+        .map(|data| dynamic_array_marks(&data))
+        .unwrap_or_default();
     for entry in &header.sheets {
         let Some(rel) = rels.get(&entry.rel_id) else {
             continue;
@@ -189,7 +204,7 @@ pub fn read_xlsb_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> R
         let bytes = part(&mut zip, &path)?;
         // A sheet with no relationships part is an ordinary one.
         let sheet_rels = read_relationships(&mut zip, &rels_path_for(&path)).unwrap_or_default();
-        let mut sheet = worksheet(&bytes, &strings, style_count, &context);
+        let mut sheet = worksheet(&bytes, &strings, style_count, &context, &marks);
         links(&mut sheet, &bytes, &sheet_rels);
         furniture(&mut sheet, &bytes);
         validations(&mut sheet, &bytes, &context);
@@ -1003,13 +1018,19 @@ struct GroupFormula<'a> {
     last: (u32, u32),
 }
 
+/// `marks` are the cell metadata blocks that make a formula a dynamic
+/// array ([`dynamic_array_marks`]).
 fn worksheet(
     data: &[u8],
     strings: &[CellValue],
     style_count: usize,
     context: &Context,
+    marks: &[u32],
 ) -> Worksheet {
     let groups = group_formulas(data);
+    // A `BrtCellMeta` stands before the cell it marks.
+    let mut mark = None;
+    let mut marked = Vec::new();
 
     let mut sheet = Worksheet::default();
     let mut row = 0u32;
@@ -1064,11 +1085,16 @@ fn worksheet(
                     sheet.array_formulas.push(Range::new(first, last));
                 }
             }
+            record::CELL_META => mark = u32_at(body, 0),
             record::CELL_BLANK..=record::FMLA_ERROR => {
+                let cell_mark = mark.take();
                 let Some(col) = u32_at(body, 0) else { continue };
                 let Some(at) = cell_ref(row, col) else {
                     continue;
                 };
+                if cell_mark.is_some_and(|m| marks.contains(&m)) {
+                    marked.push(at);
+                }
                 let Some(value) = cell_value(id, body, row, col, strings, &groups, context) else {
                     continue;
                 };
@@ -1082,7 +1108,61 @@ fn worksheet(
             _ => {}
         }
     }
+    for area in &sheet.array_formulas {
+        if marked.contains(&area.start) {
+            sheet.dynamic_arrays.insert(area.start);
+        }
+    }
     sheet
+}
+
+/// The cell metadata blocks of a metadata part that mark a dynamic array,
+/// as the one-based numbers a `BrtCellMeta` gives: the binary twin of
+/// `xlsx::dynamic_array_marks`.
+fn dynamic_array_marks(data: &[u8]) -> Vec<u32> {
+    let mut types: Vec<String> = Vec::new();
+    // Each `XLDAPR` future block, in order: whether it is dynamic.
+    let mut future: Vec<bool> = Vec::new();
+    let mut in_future = false;
+    let mut in_cells = false;
+    let mut cells: Vec<Vec<(u32, u32)>> = Vec::new();
+    for (id, body) in records(data) {
+        match id {
+            record::MDTINFO => types.push(wide_string(body, 8).map(|(n, _)| n).unwrap_or_default()),
+            record::BEGIN_ESFMD => {
+                in_future = wide_string(body, 4).is_some_and(|(n, _)| n == "XLDAPR");
+            }
+            record::END_ESFMD => in_future = false,
+            record::BEGIN_FMD if in_future => future.push(false),
+            record::END_DYNAMIC_ARRAY_PR if in_future => {
+                if let Some(last) = future.last_mut() {
+                    *last = body.first().is_some_and(|&b| b != 0);
+                }
+            }
+            record::BEGIN_ESMDB => in_cells = u32_at(body, 4).is_some_and(|f| f & 1 != 0),
+            record::END_ESMDB => in_cells = false,
+            record::MDB if in_cells => {
+                let count = u32_at(body, 0).unwrap_or(0) as usize;
+                cells.push(
+                    (0..count.min(body.len() / 8))
+                        .filter_map(|i| Some((u32_at(body, 4 + i * 8)?, u32_at(body, 8 + i * 8)?)))
+                        .collect(),
+                );
+            }
+            _ => {}
+        }
+    }
+    let dynamic = |&(t, v): &(u32, u32)| {
+        t.checked_sub(1)
+            .and_then(|t| types.get(t as usize))
+            .is_some_and(|n| n == "XLDAPR")
+            && future.get(v as usize).copied().unwrap_or(false)
+    };
+    (1..)
+        .zip(&cells)
+        .filter(|(_, block)| block.iter().any(dynamic))
+        .map(|(cm, _)| cm)
+        .collect()
 }
 
 /// The formulas several cells share and the ones that fill an area, by the

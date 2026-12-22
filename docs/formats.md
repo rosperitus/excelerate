@@ -394,7 +394,8 @@ to refresh on load. A cache field's grouping and a calculated field are not
 written. A validation whose formula reaches another sheet
 (other than a list's lone range) or calls a function newer than the format
 needs the 2010 record and is left out.
-A dynamic array goes out as a Ctrl+Shift+Enter array. Two things the binary
+A dynamic array keeps its mark: a `BrtCellMeta` on its cell and
+`xl/metadata.bin`, the binary twin of xlsx's `xl/metadata.xml`. Two things the binary
 cannot say read back differently: a cell protection that only repeats the
 default, and a row whose height equals the sheet's default - both come back
 as unset.
