@@ -8,12 +8,11 @@
 //! Excel 2007 encrypted the same package with "standard" encryption: AES in
 //! ECB mode under a key from 50,000 rounds of SHA-1. An xls is encrypted
 //! inside its workbook stream instead, record by record, behind a
-//! `FILEPASS` record; Excel 2002 and later use RC4 with a key made the `CryptoAPI` way
-//! ([`decrypt_biff`]).
+//! `FILEPASS` record; Excel 2002 and later use RC4 with a key made the `CryptoAPI` way,
+//! Excel 97 and 2000 RC4 with a key from MD5 ([`decrypt_biff`]).
 //!
-//! ponytail: the XOR obfuscation and the plain RC4 of Excel 95 and 97 are
-//! refused with [`Error::Encrypted`]; the second needs MD5, and no file of
-//! it was at hand to check against.
+//! ponytail: the XOR obfuscation of Excel 95 is refused with
+//! [`Error::Encrypted`].
 
 use crate::error::{Error, Result};
 use crate::model::protection::unbase64;
@@ -433,8 +432,8 @@ const RC4_BLOCK: usize = 1024;
 ///
 /// # Errors
 /// [`Error::WrongPassword`] when the password does not open it, and
-/// [`Error::Encrypted`] for the XOR obfuscation and the plain RC4 of older
-/// versions, which are not read.
+/// [`Error::Encrypted`] for the XOR obfuscation of Excel 95, which is not
+/// read.
 pub fn decrypt_biff(stream: &[u8], password: &str) -> Result<Option<Vec<u8>>> {
     let record = |at: usize| {
         let id = u16::from_le_bytes(stream.get(at..at + 2)?.try_into().ok()?);
@@ -459,11 +458,14 @@ pub fn decrypt_biff(stream: &[u8], password: &str) -> Result<Option<Vec<u8>>> {
         .get(filepass.1..filepass.1 + filepass.2)
         .unwrap_or_default();
     let unread = |what: &str| Err(Error::Encrypted(format!("{what} is not read")));
-    let key_for = match (info.get(..2), info.get(2..6)) {
+    let key_for: Box<dyn Fn(u32) -> Vec<u8>> = match (info.get(..2), info.get(2..6)) {
         (Some([1, 0]), Some([2..=4, 0, 2, 0])) => {
-            cryptoapi(info.get(6..).unwrap_or_default(), password)?
+            Box::new(cryptoapi(info.get(6..).unwrap_or_default(), password)?)
         }
-        (Some([1, 0]), _) => return unread("the RC4 encryption of Excel 97"),
+        (Some([1, 0]), Some([1, 0, 1, 0])) => {
+            Box::new(plain_rc4(info.get(6..).unwrap_or_default(), password)?)
+        }
+        (Some([1, 0]), _) => return unread("this version of RC4 encryption"),
         _ => return unread("the XOR obfuscation of Excel 95"),
     };
     // Which bytes are encrypted: the data of every record but the clear
@@ -533,6 +535,48 @@ fn cryptoapi(info: &[u8], password: &str) -> Result<impl Fn(u32) -> Vec<u8>> {
         .map(|(a, b)| a ^ b)
         .collect();
     if Hash::Sha1.of(&[&plain]) != hash {
+        return Err(Error::WrongPassword);
+    }
+    Ok(key_for)
+}
+
+/// The key of each 1024-byte block of the RC4 encryption of Excel 97 and
+/// 2000 (MS-OFFCRYPTO 2.3.6.2), checked against the verifier first. `info`
+/// is the `FILEPASS` data after the encryption type and version: the salt,
+/// the encrypted verifier and its encrypted MD5, sixteen bytes each.
+fn plain_rc4(info: &[u8], password: &str) -> Result<impl Fn(u32) -> Vec<u8>> {
+    use md5::{Digest, Md5};
+    let short = || Error::Encrypted("RC4EncryptionHeader too short".to_owned());
+    let salt = info.get(..16).ok_or_else(short)?;
+    let encrypted_verifier = info.get(16..32).ok_or_else(short)?;
+    let encrypted_hash = info.get(32..48).ok_or_else(short)?;
+    // Five bytes of the password's hash, then sixteen rounds of them with
+    // the salt, cut to five bytes again.
+    let password = Md5::digest(utf16(password));
+    let mut rounds = Vec::with_capacity(16 * 21);
+    for _ in 0..16 {
+        rounds.extend_from_slice(&password[..5]);
+        rounds.extend_from_slice(salt);
+    }
+    let base = Md5::digest(&rounds)[..5].to_vec();
+    let key_for = move |block: u32| {
+        let mut hasher = Md5::new();
+        hasher.update(&base);
+        hasher.update(block.to_le_bytes());
+        hasher.finalize().to_vec()
+    };
+    let stream = rc4(&key_for(0), 32);
+    let plain: Vec<u8> = encrypted_verifier
+        .iter()
+        .zip(&stream)
+        .map(|(a, b)| a ^ b)
+        .collect();
+    let hash: Vec<u8> = encrypted_hash
+        .iter()
+        .zip(&stream[16..])
+        .map(|(a, b)| a ^ b)
+        .collect();
+    if Md5::digest(&plain)[..] != hash[..] {
         return Err(Error::WrongPassword);
     }
     Ok(key_for)

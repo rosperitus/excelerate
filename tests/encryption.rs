@@ -2,6 +2,9 @@
 //! encrypted by msoffcrypto-tool, which writes the agile encryption Excel
 //! 2010 and later write: one with the password `пароль`, one with the
 //! password Excel uses for a workbook encrypted only to be opened read-only.
+//! `encrypted-rc4.xls` is `sample.xls` under the RC4 of Excel 97 and 2000
+//! with the password `пароль`; msoffcrypto-tool decrypts it back to the
+//! stream it was made from.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -124,6 +127,42 @@ fn an_xls_encrypted_with_rc4_cryptoapi_reads_as_its_plain_copy() {
         read_bytes(&encrypted, Some("a.xls")),
         Err(Error::WrongPassword)
     ));
+}
+
+#[test]
+fn an_xls_encrypted_with_the_rc4_of_excel_97_reads_as_its_plain_copy() {
+    let encrypted = fixture("encrypted-rc4.xls");
+    let options = Options::default().password("пароль");
+    let ours = read_bytes_limited_with(&encrypted, Some("a.xls"), LIMIT, &options).unwrap();
+    let theirs = read_bytes(&fixture("sample.xls"), Some("a.xls")).unwrap();
+    assert_ne!(cells(&theirs).concat().len(), 0);
+    assert_eq!(cells(&ours), cells(&theirs));
+    let wrong = Options::default().password("парол");
+    assert!(matches!(
+        read_bytes_limited_with(&encrypted, Some("a.xls"), LIMIT, &wrong),
+        Err(Error::WrongPassword)
+    ));
+    assert!(matches!(
+        read_bytes(&encrypted, Some("a.xls")),
+        Err(Error::WrongPassword)
+    ));
+}
+
+/// An empty workbook Excel encrypted with RC4 only to be opened read-only
+/// (calamine's `issue_385.xls`): it opens without a password, and its
+/// stream decrypts byte for byte as msoffcrypto-tool decrypts it.
+#[test]
+fn an_excel_97_workbook_encrypted_only_to_be_opened_read_only_opens() {
+    let Ok(encrypted) = std::fs::read(format!(
+        "{}/tests/corpus/foreign/issue_385.xls",
+        env!("CARGO_MANIFEST_DIR")
+    )) else {
+        return;
+    };
+    let book = read_bytes(&encrypted, Some("a.xls")).unwrap();
+    let titles: Vec<_> = book.sheets().iter().map(|s| s.title().to_owned()).collect();
+    assert_eq!(titles, ["Sheet1"]);
+    assert_eq!(cells(&book), [Vec::<String>::new()]);
 }
 
 #[test]

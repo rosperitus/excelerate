@@ -34,6 +34,9 @@ flate2 = "1.1.9"
 # With `sha1` and `sha2`: the password hash of a protected sheet or workbook
 # (SHA-512, SHA-1 for older files) and its random salt.
 getrandom = "0.4"
+# The key of an xls encrypted with the plain RC4 of Excel 97 and 2000
+# (`reader::encryption`); the same `digest` as `sha1` and `sha2`.
+md-5 = "0.11"
 quick-xml = "0.42.0"
 # `REGEXTEST`, `REGEXEXTRACT`, `REGEXREPLACE`: a pattern engine is not twenty
 # lines. Without lookaround or backreferences, which Excel's PCRE2 has. The

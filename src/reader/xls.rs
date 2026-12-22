@@ -27,8 +27,9 @@
 //!
 //! What is not read, and why:
 //!
-//! - **BIFF4 and older, and encrypted files.** Both are refused rather than
-//!   half-read.
+//! - **BIFF4 and older, and the XOR obfuscation of Excel 95.** Both are
+//!   refused rather than half-read; RC4 encryption is decrypted first
+//!   ([`super::encryption::decrypt_biff`]).
 //! - **A code page this crate holds no table for.** BIFF5 names its page in a
 //!   `CODEPAGE` record and [`crate::shared::codepage`] knows the ones such
 //!   files carry - Windows Latin and Cyrillic, Mac Roman, DOS 866 - and reads

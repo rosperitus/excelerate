@@ -4,6 +4,11 @@
 
 ### Added
 
+- xls: a workbook encrypted with the plain RC4 of Excel 97 and 2000 is read,
+  with the password given or, without one, the one Excel uses for a workbook
+  encrypted only to be opened read-only. Before, it was refused with
+  `Error::Encrypted`.
+
 - xlsb: hyperlinks, sheet protection (the old verifier and the ISO hash),
   headers and footers, page breaks, the tab colour and the outline and
   fit-to-page flags are written and read back.
