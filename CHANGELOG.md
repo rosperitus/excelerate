@@ -20,9 +20,10 @@
 - xlsb: hyperlinks, sheet protection (the old verifier and the ISO hash),
   headers and footers, page breaks, the tab colour and the outline and
   fit-to-page flags are written and read back.
-- xlsb: data validations are written and read back, except one whose
-  formula reaches another sheet (a list's lone range aside) or calls a
-  function newer than the format.
+- xlsb: data validations are written and read back, those whose formula
+  reaches another sheet or calls a function newer than the format in the
+  record Excel 2010 added for them. A formula with LAMBDA in it is still
+  left out.
 - xlsb: conditional formats (every rule kind, colour scales, data bars,
   icon sets) and the differential styles they point at are written and read
   back. A data bar keeps its 2007 look; a rule reaching another sheet is

@@ -117,6 +117,7 @@ mod record {
     pub const COMMENT_TEXT: u16 = 637;
     pub const RANGE_PROTECTION_ISO: u16 = 680;
     pub const DVAL: u16 = 64;
+    pub const DVAL14: u16 = 1053;
     pub const DXF: u16 = 507;
     pub const BEGIN_CONDITIONAL_FORMATTING: u16 = 461;
     pub const BEGIN_CF_RULE: u16 = 463;
@@ -1734,23 +1735,95 @@ fn cf_value(body: &[u8], context: &Context) -> Option<crate::model::CfValue> {
 /// The data validations: each a `BrtDVal` with its flags, ranges, four
 /// strings and two formulas.
 fn validations(sheet: &mut Worksheet, data: &[u8], context: &Context) {
-    for (_, body) in records(data).filter(|(id, _)| *id == record::DVAL) {
-        if let Some(dv) = validation(body, context) {
-            sheet.data_validations.push(dv);
-        }
+    for (id, body) in records(data) {
+        let dv = match id {
+            record::DVAL => validation(body, context),
+            record::DVAL14 => validation14(body, context),
+            _ => continue,
+        };
+        sheet.data_validations.extend(dv);
     }
 }
 
+/// A formula's tokens and the data some of them keep past it.
+type RawFormula<'a> = (&'a [u8], &'a [u8]);
+
+/// A `BrtDVal`: flags, ranges, texts, then both formulas.
 fn validation(body: &[u8], context: &Context) -> Option<crate::model::DataValidation> {
-    use crate::model::{DataValidation, ValidationErrorStyle, ValidationOperator, ValidationType};
     let flags = u32_at(body, 0)?;
-    let count = usize::try_from(u32_at(body, 4)?).ok()?;
+    let (sqref, at) = ranges(body, 4)?;
+    let (texts, mut at) = validation_texts(body, at)?;
+    let mut formulas = [None, None];
+    for slot in &mut formulas {
+        let (tokens, extra) = parsed_formula(body, at)?;
+        at += 8 + tokens.len() + extra.len();
+        *slot = Some((tokens, extra)).filter(|(t, _)| !t.is_empty());
+    }
+    assemble_validation(flags, sqref, texts, formulas, context)
+}
+
+/// A `BrtDVal14`, the record of 2010 for what `BrtDVal` cannot hold: the
+/// ranges and formulas sit in its `FRTHeader` (MS-XLSB 2.5.61), the flags
+/// and texts after it.
+fn validation14(body: &[u8], context: &Context) -> Option<crate::model::DataValidation> {
+    let header = u32_at(body, 0)?;
+    let mut at = 4;
+    if header & 1 != 0 {
+        // FRTRefs: each an FRTRef of flags and a range.
+        at += 4 + usize::try_from(u32_at(body, at)?).ok()? * 20;
+    }
     let mut sqref = Vec::new();
-    let mut at = 8;
+    if header & 2 != 0 {
+        let count = u32_at(body, at)?;
+        at += 4;
+        for _ in 0..count {
+            let (mut more, end) = ranges(body, at + 4)?;
+            sqref.append(&mut more);
+            at = end;
+        }
+    }
+    let mut found = Vec::new();
+    if header & 4 != 0 {
+        let count = u32_at(body, at)?;
+        at += 4;
+        for _ in 0..count {
+            // `FRTFormula`: flags, then an `FRTParsedFormula`, whose two
+            // lengths both come before the tokens, unlike a cell's.
+            let tokens_len = usize::try_from(u32_at(body, at + 4)?).ok()?;
+            let extra_len = usize::try_from(u32_at(body, at + 8)?).ok()?;
+            let tokens = body.get(at + 12..at + 12 + tokens_len)?;
+            let extra = body.get(at + 12 + tokens_len..at + 12 + tokens_len + extra_len)?;
+            found.push((tokens, extra));
+            at += 12 + tokens_len + extra_len;
+        }
+    }
+    if header & 8 != 0 {
+        at = wide_string(body, at)?.1;
+    }
+    let flags = u32_at(body, at)?;
+    let (texts, _) = validation_texts(body, at + 4)?;
+    // The bits say which of the two the formulas are, in order.
+    let mut found = found.into_iter();
+    let formulas = [24, 25].map(|bit| (flags & 1 << bit != 0).then(|| found.next()).flatten());
+    assemble_validation(flags, sqref, texts, formulas, context)
+}
+
+/// An `UncheckedSqRfX`: a count of ranges, then the ranges. Returns them
+/// and where they end.
+fn ranges(body: &[u8], at: usize) -> Option<(Vec<Range>, usize)> {
+    let count = usize::try_from(u32_at(body, at)?).ok()?;
+    let mut out = Vec::new();
+    let mut at = at + 4;
     for _ in 0..count {
-        sqref.push(rfx(body, at)?);
+        out.push(rfx(body, at)?);
         at += 16;
     }
+    Some((out, at))
+}
+
+/// `DValStrings`: the error title and text, then the prompt's, each absent
+/// as a count of all ones.
+fn validation_texts(body: &[u8], mut at: usize) -> Option<([String; 4], usize)> {
     let mut texts = [const { String::new() }; 4];
     for text in &mut texts {
         if u32_at(body, at)? == u32::MAX {
@@ -1761,6 +1834,18 @@ fn validation(body: &[u8], context: &Context) -> Option<crate::model::DataValida
             at = end;
         }
     }
+    Some((texts, at))
+}
+
+/// What both validation records hold, as the model's validation.
+fn assemble_validation(
+    flags: u32,
+    sqref: Vec<Range>,
+    texts: [String; 4],
+    raw: [Option<RawFormula<'_>>; 2],
+    context: &Context,
+) -> Option<crate::model::DataValidation> {
+    use crate::model::{DataValidation, ValidationErrorStyle, ValidationOperator, ValidationType};
     let kind = match flags & 0x0F {
         1 => ValidationType::Whole,
         2 => ValidationType::Decimal,
@@ -1778,12 +1863,10 @@ fn validation(body: &[u8], context: &Context) -> Option<crate::model::DataValida
         col: r.start.col.index(),
     });
     let mut bounds = [String::new(), String::new()];
-    for text in &mut bounds {
-        let (tokens, extra) = parsed_formula(body, at)?;
-        at += 8 + tokens.len() + extra.len();
-        if tokens.is_empty() {
+    for (text, raw) in bounds.iter_mut().zip(raw) {
+        let Some((tokens, extra)) = raw else {
             continue;
-        }
+        };
         let mut decompiled = xls_formula::decompile(tokens, extra, corner, context)?;
         // A list's own items are apart by U+0000, as in BIFF8.
         if kind == ValidationType::List {

@@ -391,9 +391,9 @@ write_xlsb(&book, "report.xlsb")?;
 A pivot table is always written from the model, as a report Excel lays out
 again when it opens the file: its cache goes without records and is marked
 to refresh on load. A cache field's grouping and a calculated field are not
-written. A validation whose formula reaches another sheet
-(other than a list's lone range) or calls a function newer than the format
-needs the 2010 record and is left out.
+written. A validation whose formula reaches another sheet or calls a function newer
+than the format goes in the record Excel 2010 added for it; one with
+`LAMBDA` in its formula is left out.
 A dynamic array keeps its mark: a `BrtCellMeta` on its cell and
 `xl/metadata.bin`, the binary twin of xlsx's `xl/metadata.xml`. Two things the binary
 cannot say read back differently: a cell protection that only repeats the

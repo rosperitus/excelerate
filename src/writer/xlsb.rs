@@ -200,6 +200,11 @@ mod record {
     pub const CFVO: u16 = 471;
     pub const COLOR: u16 = 564;
     pub const BEGIN_DVALS: u16 = 573;
+    pub const DVAL14: u16 = 1053;
+    pub const BEGIN_DVALS14: u16 = 1054;
+    pub const END_DVALS14: u16 = 1154;
+    pub const FRT_BEGIN: u16 = 35;
+    pub const FRT_END: u16 = 36;
     pub const END_DVALS: u16 = 574;
 }
 
@@ -401,7 +406,8 @@ struct Plan {
     names: Vec<Option<Compiled>>,
     /// The two formulas of each validation the format can hold, by sheet
     /// and position; one it cannot is not written.
-    validations: HashMap<(usize, usize), [Option<Compiled>; 2]>,
+    /// A validation's formulas, and whether it needs the 2010 record.
+    validations: HashMap<(usize, usize), ValidationFormulas>,
     /// The formulas of each conditional format rule the format can hold, by
     /// sheet, block and rule.
     cf_rules: HashMap<(usize, usize, usize), RuleFormulas>,
@@ -533,8 +539,8 @@ impl Plan {
     /// conditional formats, compiled where the format can hold them.
     fn sheet_rules(&mut self, index: usize, sheet: &Worksheet) {
         for (at, dv) in sheet.data_validations.iter().enumerate() {
-            if let Some(pair) = validation_formulas(dv, index, &mut self.links) {
-                self.validations.insert((index, at), pair);
+            if let Some(compiled) = validation_formulas(dv, index, &mut self.links) {
+                self.validations.insert((index, at), compiled);
             }
         }
         for (t, table) in sheet.tables.iter().enumerate() {
@@ -573,26 +579,29 @@ impl Plan {
     }
 }
 
-/// The formulas of a validation, or `None` when the format cannot hold one
-/// of them.
+/// A validation's two formulas, and whether they need the record of 2010.
+type ValidationFormulas = ([Option<Compiled>; 2], bool);
+
+/// The formulas of a validation and whether they need the record of 2010
+/// (`BrtDVal14`): one reaching another sheet (but for a list's lone range)
+/// or calling a function newer than the format does. `None` when neither
+/// record can hold them.
 ///
 /// A list's own items are a string with the items apart by U+0000, as BIFF8
 /// stores them.
 ///
-/// ponytail: a formula reaching another sheet (but for a list's lone range)
-/// or calling a function newer than the format needs the 2010 record
-/// (`BrtDVal14`, in a future-record block) and is not written; the
-/// separator of a list's items is BIFF8's, not checked against an Excel
-/// xlsb, which none at hand has.
+/// ponytail: the separator of a list's items is BIFF8's, not checked against
+/// an Excel xlsb, which none at hand has.
 fn validation_formulas(
     dv: &crate::model::DataValidation,
     sheet: usize,
     links: &mut Links,
-) -> Option<[Option<Compiled>; 2]> {
+) -> Option<ValidationFormulas> {
     use crate::formula::parser::Expr;
     use crate::model::ValidationType;
     let list = dv.kind == ValidationType::List;
     let mut out = [None, None];
+    let mut future = false;
     for (slot, (text, first)) in out
         .iter_mut()
         .zip([(&dv.formula1, true), (&dv.formula2, false)])
@@ -603,7 +612,8 @@ fn validation_formulas(
         let mut expr = crate::formula::parser::parse(text).ok()?;
         let lone_range = list && first && matches!(expr, Expr::Range { .. });
         if !lone_range && !fits_rule(&expr) {
-            return None;
+            fits_future(&expr).then_some(())?;
+            future = true;
         }
         if list && let Expr::Text(items) = &mut expr {
             *items = items.replace(',', "\0");
@@ -614,7 +624,7 @@ fn validation_formulas(
             xls_formula::compile(&expr, Place::Cell(sheet), links)?
         });
     }
-    Some(out)
+    Some((out, future))
 }
 
 /// The compiled formulas of a conditional format rule: its own, and the
@@ -689,6 +699,28 @@ fn fits_rule(expr: &crate::formula::parser::Expr) -> bool {
         | Expr::Error(_)
         | Expr::Name(_)
         | Expr::Missing => true,
+        _ => false,
+    }
+}
+
+/// Whether a validation's formula keeps to what the record of 2010 allows
+/// (`FRTDVParsedFormula14`): any sheet and any function, LAMBDA aside, but
+/// still nothing that only a cell formula may hold.
+fn fits_future(expr: &crate::formula::parser::Expr) -> bool {
+    use crate::formula::parser::Expr;
+    match expr {
+        Expr::Range { .. }
+        | Expr::Number(_)
+        | Expr::Text(_)
+        | Expr::Bool(_)
+        | Expr::Error(_)
+        | Expr::Name(_)
+        | Expr::Missing => true,
+        Expr::Unary(_, inner) => fits_future(inner),
+        Expr::Binary(_, left, right) => fits_future(left) && fits_future(right),
+        Expr::Call { name, args } => {
+            !name.eq_ignore_ascii_case("LAMBDA") && args.iter().all(fits_future)
+        }
         _ => false,
     }
 }
@@ -1477,6 +1509,7 @@ fn worksheet(sheet: &Worksheet, index: usize, plan: &Plan) -> Vec<u8> {
     page_breaks(&mut out, sheet);
     drawings(&mut out, sheet);
     list_parts(&mut out, sheet);
+    validations14(&mut out, sheet, index, plan);
     record(&mut out, record::END_SHEET, &[]);
     out
 }
@@ -2031,16 +2064,9 @@ fn cf_value(value: &crate::model::CfValue, compiled: Option<&Compiled>, icons: b
     body
 }
 
-/// The data validations the format can hold.
+/// The data validations the records of 2007 can hold.
 fn validations(out: &mut Vec<u8>, sheet: &Worksheet, index: usize, plan: &Plan) {
-    use crate::model::{ValidationErrorStyle, ValidationOperator, ValidationType};
-    let written: Vec<_> = sheet
-        .data_validations
-        .iter()
-        .enumerate()
-        .filter_map(|(at, dv)| Some((dv, plan.validations.get(&(index, at))?)))
-        .filter(|(dv, _)| !dv.sqref.is_empty())
-        .collect();
+    let written = planned_validations(sheet, index, plan, false);
     if written.is_empty() {
         return;
     }
@@ -2049,32 +2075,121 @@ fn validations(out: &mut Vec<u8>, sheet: &Worksheet, index: usize, plan: &Plan) 
     head.extend_from_slice(&u32_of(written.len()));
     record(out, record::BEGIN_DVALS, &head);
     for (dv, formulas) in written {
-        let mut flags: u32 = match dv.kind {
-            ValidationType::Whole => 1,
-            ValidationType::Decimal => 2,
-            ValidationType::List => 3,
-            ValidationType::Date => 4,
-            ValidationType::Time => 5,
-            ValidationType::TextLength => 6,
-            ValidationType::Custom => 7,
-            ValidationType::None => 0,
-        };
-        flags |= match dv.error_style {
-            ValidationErrorStyle::Warning => 1,
-            ValidationErrorStyle::Information => 2,
-            ValidationErrorStyle::Stop => 0,
-        } << 4;
-        for (on, bit) in [
-            (dv.allow_blank, 8),
-            (dv.hide_drop_down, 9),
-            (dv.show_input_message, 18),
-            (dv.show_error_message, 19),
-        ] {
-            if on {
+        let mut body = validation_flags(dv).to_le_bytes().to_vec();
+        body.extend_from_slice(&u32_of(dv.sqref.len()));
+        for range in &dv.sqref {
+            rfx(&mut body, *range);
+        }
+        validation_texts(&mut body, dv);
+        let empty = Compiled::default();
+        for compiled in formulas {
+            formula(&mut body, compiled.as_ref().unwrap_or(&empty));
+        }
+        record(out, record::DVAL, &body);
+    }
+    record(out, record::END_DVALS, &[]);
+}
+
+/// The data validations that need the record of 2010, in the future-record
+/// block at the end of the sheet (`DVALS14`, MS-XLSB 2.1.7.62): the ranges
+/// and formulas go in the record's `FRTHeader`, the rest as in `BrtDVal`.
+fn validations14(out: &mut Vec<u8>, sheet: &Worksheet, index: usize, plan: &Plan) {
+    let written = planned_validations(sheet, index, plan, true);
+    if written.is_empty() {
+        return;
+    }
+    record(out, record::FRT_BEGIN, &[0; 4]);
+    let mut head = vec![0u8; 18];
+    head[14..].copy_from_slice(&u32_of(written.len()));
+    let mut begin = vec![0u8; 4];
+    begin.extend_from_slice(&head);
+    record(out, record::BEGIN_DVALS14, &begin);
+    for (dv, formulas) in written {
+        let present: Vec<&Compiled> = formulas.iter().flatten().collect();
+        // fSqref, and fFormula when there is a formula.
+        let header: u32 = 0b010 | if present.is_empty() { 0 } else { 0b100 };
+        let mut body = header.to_le_bytes().to_vec();
+        body.extend_from_slice(&1u32.to_le_bytes());
+        body.extend_from_slice(&2u32.to_le_bytes()); // fDoAdjust
+        body.extend_from_slice(&u32_of(dv.sqref.len()));
+        for range in &dv.sqref {
+            rfx(&mut body, *range);
+        }
+        if !present.is_empty() {
+            body.extend_from_slice(&u32_of(present.len()));
+            for compiled in present {
+                body.extend_from_slice(&2u32.to_le_bytes()); // reserved2
+                // `FRTParsedFormula`: both lengths first, unlike a cell's.
+                body.extend_from_slice(&u32_of(compiled.tokens.len()));
+                body.extend_from_slice(&u32_of(compiled.extra.len()));
+                body.extend_from_slice(&compiled.tokens);
+                body.extend_from_slice(&compiled.extra);
+            }
+        }
+        let mut flags = validation_flags(dv);
+        for (compiled, bit) in formulas.iter().zip([24, 25]) {
+            if compiled.is_some() {
                 flags |= 1 << bit;
             }
         }
-        flags |= match dv.operator {
+        body.extend_from_slice(&flags.to_le_bytes());
+        validation_texts(&mut body, dv);
+        record(out, record::DVAL14, &body);
+    }
+    record(out, record::END_DVALS14, &[]);
+    record(out, record::FRT_END, &[]);
+}
+
+/// A sheet's validations that have their formulas planned, of one record
+/// kind: those of 2010 when `future`.
+fn planned_validations<'a>(
+    sheet: &'a Worksheet,
+    index: usize,
+    plan: &'a Plan,
+    future: bool,
+) -> Vec<(&'a crate::model::DataValidation, &'a [Option<Compiled>; 2])> {
+    sheet
+        .data_validations
+        .iter()
+        .enumerate()
+        .filter_map(|(at, dv)| {
+            let (formulas, needs) = plan.validations.get(&(index, at))?;
+            (*needs == future && !dv.sqref.is_empty()).then_some((dv, formulas))
+        })
+        .collect()
+}
+
+/// The flags both validation records share: type, error style, the
+/// switches and the operator.
+fn validation_flags(dv: &crate::model::DataValidation) -> u32 {
+    use crate::model::{ValidationErrorStyle, ValidationOperator, ValidationType};
+    let mut flags: u32 = match dv.kind {
+        ValidationType::Whole => 1,
+        ValidationType::Decimal => 2,
+        ValidationType::List => 3,
+        ValidationType::Date => 4,
+        ValidationType::Time => 5,
+        ValidationType::TextLength => 6,
+        ValidationType::Custom => 7,
+        ValidationType::None => 0,
+    };
+    flags |= match dv.error_style {
+        ValidationErrorStyle::Warning => 1,
+        ValidationErrorStyle::Information => 2,
+        ValidationErrorStyle::Stop => 0,
+    } << 4;
+    for (on, bit) in [
+        (dv.allow_blank, 8),
+        (dv.hide_drop_down, 9),
+        (dv.show_input_message, 18),
+        (dv.show_error_message, 19),
+    ] {
+        if on {
+            flags |= 1 << bit;
+        }
+    }
+    flags
+        | match dv.operator {
             ValidationOperator::Between => 0,
             ValidationOperator::NotBetween => 1,
             ValidationOperator::Equal => 2,
@@ -2083,22 +2198,14 @@ fn validations(out: &mut Vec<u8>, sheet: &Worksheet, index: usize, plan: &Plan) 
             ValidationOperator::LessThan => 5,
             ValidationOperator::GreaterThanOrEqual => 6,
             ValidationOperator::LessThanOrEqual => 7,
-        } << 20;
-        let mut body = flags.to_le_bytes().to_vec();
-        body.extend_from_slice(&u32_of(dv.sqref.len()));
-        for range in &dv.sqref {
-            rfx(&mut body, *range);
-        }
-        for text in [&dv.error_title, &dv.error, &dv.prompt_title, &dv.prompt] {
-            nullable(&mut body, text);
-        }
-        let empty = Compiled::default();
-        for compiled in formulas {
-            formula(&mut body, compiled.as_ref().unwrap_or(&empty));
-        }
-        record(out, record::DVAL, &body);
+        } << 20
+}
+
+/// `DValStrings`: the error title and text, then the prompt's.
+fn validation_texts(out: &mut Vec<u8>, dv: &crate::model::DataValidation) {
+    for text in [&dv.error_title, &dv.error, &dv.prompt_title, &dv.prompt] {
+        nullable(out, text);
     }
-    record(out, record::END_DVALS, &[]);
 }
 
 /// The hyperlinks: an address outside the workbook lives in the sheet's

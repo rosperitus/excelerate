@@ -361,19 +361,43 @@ fn data_validations_survive_a_round_trip() {
             formula1: "LEN(F2)<=MAX(3,$A$1)".into(),
             ..DataValidation::default()
         },
-        // Another sheet's single cell needs the 2010 record: not written.
+        // Another sheet's single cell, another sheet in a formula and a
+        // function newer than the format need the 2010 record.
         DataValidation {
             sqref: vec![Range::parse("G2").unwrap()],
             kind: ValidationType::Decimal,
-            operator: ValidationOperator::GreaterThan,
+            operator: ValidationOperator::Between,
             formula1: "Lists!$B$1".into(),
+            formula2: "Lists!$B$2*2".into(),
+            prompt_title: "Диапазон".into(),
+            show_input_message: true,
+            ..DataValidation::default()
+        },
+        DataValidation {
+            sqref: vec![Range::parse("H2:H9").unwrap(), Range::parse("J2").unwrap()],
+            kind: ValidationType::Custom,
+            formula1: "COUNTIF(Lists!$A$1:$A$3,H2)>0".into(),
+            error: "Нет в списке".into(),
+            ..DataValidation::default()
+        },
+        DataValidation {
+            sqref: vec![Range::parse("K2").unwrap()],
+            kind: ValidationType::Custom,
+            formula1: "LEN(TEXTJOIN(\",\",TRUE,K3:K5))<20".into(),
+            ..DataValidation::default()
+        },
+        // LAMBDA is out of bounds even there.
+        DataValidation {
+            sqref: vec![Range::parse("L2").unwrap()],
+            kind: ValidationType::Custom,
+            formula1: "LAMBDA(x,x>0)(L2)".into(),
             ..DataValidation::default()
         },
     ];
 
     let back = rewrite(&book);
     let ours = &back.sheets()[0].data_validations;
-    assert_eq!(ours[..], book.sheets()[0].data_validations[..4]);
+    assert_eq!(ours[..], book.sheets()[0].data_validations[..7]);
 }
 
 #[test]
