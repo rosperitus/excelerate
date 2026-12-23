@@ -2615,11 +2615,13 @@ fn print_setup(out: &mut Vec<u8>, sheet: &Worksheet) {
     record(out, record::MARGINS, &body);
     let setup = &sheet.page_setup;
     let mut body = Vec::with_capacity(38);
+    // What is unset takes the default of `<pageSetup>` in the schema, so
+    // that it means the same in both formats and reads back as unset.
     for value in [
-        setup.paper_size.unwrap_or(9),
+        setup.paper_size.unwrap_or(1),
         setup.scale.unwrap_or(100),
-        setup.horizontal_dpi.unwrap_or(300),
-        setup.vertical_dpi.unwrap_or(300),
+        setup.horizontal_dpi.unwrap_or(600),
+        setup.vertical_dpi.unwrap_or(600),
         1,
         setup.first_page_number.unwrap_or(1),
         setup.fit_to_width.unwrap_or(1),
@@ -2647,7 +2649,17 @@ fn print_setup(out: &mut Vec<u8>, sheet: &Worksheet) {
         }
     }
     body.extend_from_slice(&flags.to_le_bytes());
-    body.extend_from_slice(&u32::MAX.to_le_bytes());
+    // The printer settings by the relationship `sheet_rels` gives the part,
+    // or none.
+    let printer = setup.printer_settings.as_ref().and_then(|part| {
+        carried_of(sheet)
+            .position(|a| &a.target == part)
+            .map(|i| format!("rId{}", RelIds::of(sheet).carried + i))
+    });
+    match printer {
+        Some(id) => wide(&mut body, &id),
+        None => body.extend_from_slice(&u32::MAX.to_le_bytes()),
+    }
     record(out, record::PAGE_SETUP, &body);
 }
 
@@ -3304,17 +3316,18 @@ impl RelIds {
     }
 }
 
-/// The parts of a sheet that xlsb keeps as XML, as xlsx does: its drawing
-/// and the VML that places its notes. Everything they point at comes along.
+/// The parts of a sheet that xlsb keeps as xlsx does: its drawing, the VML
+/// that places its notes, and the printer's own settings, which are bytes
+/// of the printer driver in both. Everything they point at comes along.
 ///
 /// ponytail: the rest of what a sheet carries (a slicer, a threaded comment,
-/// printer settings, a pivot table) is binary in xlsb or hangs off a record
-/// this writer does not make, and is left out.
+/// a pivot table) is binary in xlsb or hangs off a record this writer does
+/// not make, and is left out.
 fn carried_of(sheet: &Worksheet) -> impl Iterator<Item = &crate::model::Attachment> {
     sheet
         .attachments
         .iter()
-        .filter(|a| matches!(a.role(), "drawing" | "vmlDrawing"))
+        .filter(|a| matches!(a.role(), "drawing" | "vmlDrawing" | "printerSettings"))
 }
 
 /// Every carried part the sheets reach, their relationship parts included,

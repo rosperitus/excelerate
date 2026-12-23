@@ -1127,3 +1127,67 @@ fn scales_that_need_the_records_of_2010_survive_a_round_trip() {
     let back = rewrite(&book);
     assert_eq!(back.sheets()[0].conditional_formats, formats);
 }
+
+/// Margins, the page setup, the print options and the printer's own
+/// settings part come back as they went out; an unset number stays unset.
+#[test]
+fn printing_survives_a_round_trip() {
+    use excelerate::model::{
+        Attachment, OpaquePart, Orientation, PageMargins, PageSetup, PrintOptions,
+    };
+
+    let mut book = Spreadsheet::empty();
+    let mut sheet = Worksheet::new("Print").unwrap();
+    sheet.set(at("A1"), 1.0);
+    sheet.margins = PageMargins {
+        left: 0.25,
+        right: 0.5,
+        top: 1.0,
+        ..PageMargins::default()
+    };
+    let settings = "xl/printerSettings/printerSettings1.bin";
+    sheet.page_setup = PageSetup {
+        paper_size: Some(9),
+        orientation: Orientation::Landscape,
+        scale: Some(21),
+        fit_to_height: Some(0),
+        first_page_number: Some(3),
+        use_first_page_number: true,
+        black_and_white: true,
+        printer_settings: Some(settings.into()),
+        ..PageSetup::default()
+    };
+    sheet.print_options = PrintOptions {
+        horizontal_centered: true,
+        grid_lines: true,
+        ..PrintOptions::default()
+    };
+    sheet.attachments.push(Attachment {
+        kind: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/printerSettings"
+            .into(),
+        target: settings.into(),
+    });
+    book.add_sheet(sheet).unwrap();
+    book.parts.push(OpaquePart {
+        path: settings.into(),
+        content_type: Some(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings".into(),
+        ),
+        data: b"DEVMODE bytes".to_vec(),
+    });
+
+    let back = rewrite(&book);
+    let (a, b) = (&book.sheets()[0], &back.sheets()[0]);
+    assert_eq!(a.margins, b.margins);
+    assert_eq!(a.page_setup, b.page_setup);
+    assert_eq!(a.print_options, b.print_options);
+    let part = back.parts.iter().find(|p| p.path == settings).unwrap();
+    assert_eq!(part.data, b"DEVMODE bytes");
+
+    // A sheet that sets nothing reads back with nothing set.
+    let mut plain = Spreadsheet::empty();
+    plain.add_sheet(Worksheet::new("Plain").unwrap()).unwrap();
+    let back = rewrite(&plain);
+    assert_eq!(back.sheets()[0].page_setup, PageSetup::default());
+    assert_eq!(back.sheets()[0].margins, PageMargins::default());
+}

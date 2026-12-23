@@ -104,6 +104,9 @@ mod record {
     pub const BEGIN_COL_BRK: u16 = 394;
     pub const BRK: u16 = 396;
     pub const BEGIN_HEADER_FOOTER: u16 = 479;
+    pub const MARGINS: u16 = 476;
+    pub const PRINT_OPTIONS: u16 = 477;
+    pub const PAGE_SETUP: u16 = 478;
     pub const HLINK: u16 = 494;
     pub const SHEET_PROTECTION: u16 = 535;
     pub const SHEET_PROTECTION_ISO: u16 = 678;
@@ -247,12 +250,7 @@ pub fn read_xlsb_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> R
         (sheet.charts, sheet.extended_charts) = super::xlsx::read_sheet_charts(&mut zip, &drawings);
         sheet.images = super::xlsx::read_sheet_images(&mut zip, &drawings);
         sheet.shapes = super::xlsx::read_sheet_shapes(&drawings, book.theme.as_deref());
-        // Only the drawing and the VML travel: what else a sheet points at
-        // is binary here and means nothing to an xlsx.
-        sheet.attachments = super::xlsx::attachments(&sheet_rels, folder, &[])
-            .into_iter()
-            .filter(|a| matches!(a.role(), "drawing" | "vmlDrawing"))
-            .collect();
+        carry_parts(&mut sheet, &sheet_rels, folder);
         sheet.pivot_tables = pivot::reports(&mut zip, &sheet_rels, folder, &caches);
         sheet.set_title(&entry.name)?;
         sheet.visibility = entry.visibility;
@@ -276,6 +274,83 @@ pub fn read_xlsb_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> R
         super::xlsx::carry(&mut zip, &roots, &types, &mut book.parts);
     }
     Ok(book)
+}
+
+/// The parts a sheet carries: the drawing, the VML and the printer's own
+/// settings, which are the same bytes in xlsx. What else a sheet points at
+/// is binary here and means nothing to an xlsx. The page setup's printer
+/// settings, read as a relationship id, become the part's path.
+fn carry_parts(
+    sheet: &mut Worksheet,
+    rels: &HashMap<String, super::xlsx::Relationship>,
+    folder: &str,
+) {
+    sheet.attachments = super::xlsx::attachments(rels, folder, &[])
+        .into_iter()
+        .filter(|a| matches!(a.role(), "drawing" | "vmlDrawing" | "printerSettings"))
+        .collect();
+    sheet.page_setup.printer_settings = sheet
+        .page_setup
+        .printer_settings
+        .take()
+        .and_then(|id| rels.get(&id))
+        .filter(|rel| !rel.external)
+        .map(|rel| super::xlsx::resolve(folder, &rel.target));
+}
+
+/// A `BrtPrintOptions`: centring, headings and grid lines on paper.
+fn print_options(body: &[u8]) -> crate::model::PrintOptions {
+    let flags = u16_at(body, 0).unwrap_or(0);
+    crate::model::PrintOptions {
+        horizontal_centered: flags & 0x01 != 0,
+        vertical_centered: flags & 0x02 != 0,
+        headings: flags & 0x04 != 0,
+        grid_lines: flags & 0x08 != 0,
+    }
+}
+
+/// A `BrtMargins`: six inches, left, right, top, bottom, header, footer.
+fn margins(body: &[u8]) -> Option<crate::model::PageMargins> {
+    let at = |i: usize| f64_at(body, i * 8);
+    Some(crate::model::PageMargins {
+        left: at(0)?,
+        right: at(1)?,
+        top: at(2)?,
+        bottom: at(3)?,
+        header: at(4)?,
+        footer: at(5)?,
+    })
+}
+
+/// A `BrtPageSetup` (MS-XLSB 2.4.722): eight numbers, the flags, and the
+/// relationship id of the printer settings, which the caller turns into the
+/// part's path. A number equal to the default of `<pageSetup>` in the
+/// schema reads as unset, as an absent attribute does in xlsx.
+fn page_setup(body: &[u8]) -> crate::model::PageSetup {
+    use crate::model::Orientation;
+    let number = |i: usize, unset: u32| u32_at(body, i * 4).filter(|&v| v != unset);
+    let flags = u16_at(body, 32).unwrap_or(0x40);
+    crate::model::PageSetup {
+        paper_size: number(0, 1),
+        scale: number(1, 100),
+        horizontal_dpi: number(2, 600),
+        vertical_dpi: number(3, 600),
+        first_page_number: number(5, 1),
+        fit_to_width: number(6, 1),
+        fit_to_height: number(7, 1),
+        over_then_down: flags & 0x01 != 0,
+        orientation: if flags & 0x40 != 0 {
+            Orientation::Default
+        } else if flags & 0x02 != 0 {
+            Orientation::Landscape
+        } else {
+            Orientation::Portrait
+        },
+        black_and_white: flags & 0x08 != 0,
+        draft: flags & 0x10 != 0,
+        use_first_page_number: flags & 0x80 != 0,
+        printer_settings: wide_string(body, 34).map(|(id, _)| id),
+    }
 }
 
 /// One part as bytes.
@@ -1256,6 +1331,13 @@ fn furniture(sheet: &mut Worksheet, data: &[u8]) {
                 }
             }
             record::BEGIN_HEADER_FOOTER => sheet.header_footer = header_footer(body),
+            record::PRINT_OPTIONS => sheet.print_options = print_options(body),
+            record::MARGINS => {
+                if let Some(margins) = margins(body) {
+                    sheet.margins = margins;
+                }
+            }
+            record::PAGE_SETUP => sheet.page_setup = page_setup(body),
             record::BEGIN_RW_BRK => breaks_of_rows = true,
             record::BEGIN_COL_BRK => breaks_of_rows = false,
             record::BRK => {

@@ -16,6 +16,12 @@
   writer had no metadata part and the reader ignored it, so a spilling
   formula came back as a Ctrl+Shift+Enter array fixed to its last size.
 
+- xlsb: margins, the page setup and the print options are read back; they
+  were written and then lost on reading, in Excel's own files too. The
+  printer settings part travels with them. An unset number of the page
+  setup is written as the schema's default (Letter, 600 dpi) rather than
+  A4 at 300 dpi, so that it means the same as in xlsx.
+
 - xlsb: a pivot cache field's grouping is written and read back: a date
   grouping by days, months, quarters and years (several parts get a level
   field each, as in xlsx), spans of numbers and groups of chosen items.
