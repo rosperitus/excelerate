@@ -1024,3 +1024,106 @@ fn sort_states_survive_a_round_trip() {
     );
     assert_eq!(sheet.tables[0].sort_state, Some(by_look));
 }
+
+#[test]
+fn scales_that_need_the_records_of_2010_survive_a_round_trip() {
+    use excelerate::model::{
+        CfRule, CfRuleType, CfScale, CfValue, CfValueType, ConditionalFormat, DataBarAxis,
+    };
+    let mut book = Spreadsheet::new();
+    book.add_sheet(Worksheet::new("Пороги").unwrap()).unwrap();
+    let argb = |s: &str| Color::from_argb_str(s).unwrap();
+    let stop = |kind, value: &str| CfValue {
+        kind,
+        value: value.into(),
+        ..CfValue::default()
+    };
+    let rule = |kind, priority, scale| CfRule {
+        kind,
+        priority,
+        above_average: true,
+        scale: Some(scale),
+        ..CfRule::default()
+    };
+    let formats = vec![
+        ConditionalFormat {
+            sqref: vec![Range::parse("A1:A9").unwrap()],
+            rules: vec![rule(
+                CfRuleType::ColorScale,
+                1,
+                CfScale::Color {
+                    values: vec![
+                        stop(CfValueType::Formula, "Пороги!$A$1"),
+                        stop(CfValueType::Percentile, "50"),
+                        stop(CfValueType::Max, ""),
+                    ],
+                    colors: vec![argb("FFF8696B"), argb("FFFFEB84"), argb("FF63BE7B")],
+                },
+            )],
+        },
+        ConditionalFormat {
+            sqref: vec![Range::parse("B1:B9").unwrap()],
+            rules: vec![rule(
+                CfRuleType::DataBar,
+                2,
+                CfScale::DataBar {
+                    values: vec![stop(CfValueType::Min, ""), stop(CfValueType::Number, "100")],
+                    color: argb("FF638EC6"),
+                    min_length: Some(0),
+                    max_length: Some(100),
+                    show_value: false,
+                    gradient: false,
+                    border_color: Some(argb("FF2F5597")),
+                    negative_fill_color: Some(argb("FFFF0000")),
+                    negative_border_color: Some(argb("FFC00000")),
+                    axis_position: DataBarAxis::Middle,
+                    axis_color: Some(argb("FF000000")),
+                },
+            )],
+        },
+        ConditionalFormat {
+            sqref: vec![Range::parse("C1:C9").unwrap()],
+            rules: vec![rule(
+                CfRuleType::DataBar,
+                3,
+                CfScale::DataBar {
+                    values: vec![stop(CfValueType::Min, ""), stop(CfValueType::Max, "")],
+                    color: argb("FF63BE7B"),
+                    min_length: None,
+                    max_length: None,
+                    show_value: true,
+                    gradient: true,
+                    border_color: None,
+                    negative_fill_color: None,
+                    negative_border_color: None,
+                    axis_position: DataBarAxis::None,
+                    axis_color: None,
+                },
+            )],
+        },
+        ConditionalFormat {
+            sqref: vec![Range::parse("D1:D9").unwrap()],
+            rules: vec![rule(
+                CfRuleType::IconSet,
+                4,
+                CfScale::IconSet {
+                    values: vec![
+                        stop(CfValueType::Percent, "0"),
+                        stop(CfValueType::Percent, "33"),
+                        CfValue {
+                            greater_or_equal: false,
+                            ..stop(CfValueType::Formula, "SUM(Пороги!$B$1:$B$3)")
+                        },
+                    ],
+                    set: Some("3Stars".into()),
+                    show_value: true,
+                    percent: true,
+                    reverse: true,
+                },
+            )],
+        },
+    ];
+    book.sheet_mut(0).unwrap().conditional_formats = formats.clone();
+    let back = rewrite(&book);
+    assert_eq!(back.sheets()[0].conditional_formats, formats);
+}

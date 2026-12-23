@@ -39,7 +39,9 @@ use crate::formula::value::Value as FormulaValue;
 use crate::model::{
     CellValue, PanePosition, PaneState, Selection, SheetVisibility, Spreadsheet, TextRun, Worksheet,
 };
-use crate::reader::xlsb::{DATE_GROUPINGS, DYNAMIC_FILTERS, ICON_SETS, LINES, PATTERNS};
+use crate::reader::xlsb::{
+    DATE_GROUPINGS, DYNAMIC_FILTERS, ICON_SETS, ICON_SETS14, LINES, PATTERNS,
+};
 use crate::shared::date::Epoch;
 use crate::style::{
     Alignment, Borders, Color, DiagonalDirection, Fill, Font, FontScheme, HorizontalAlign,
@@ -211,6 +213,14 @@ mod record {
     pub const BEGIN_CONDITIONAL_FORMATTING14: u16 = 1046;
     pub const END_CONDITIONAL_FORMATTING14: u16 = 1047;
     pub const BEGIN_CF_RULE14: u16 = 1048;
+    pub const CFVO14: u16 = 1050;
+    pub const BEGIN_DATABAR14: u16 = 1051;
+    pub const BEGIN_ICON_SET14: u16 = 1052;
+    pub const COLOR14: u16 = 1055;
+    pub const END_ICON_SET14: u16 = 1155;
+    pub const END_DATABAR14: u16 = 1156;
+    pub const BEGIN_COLOR_SCALE14: u16 = 1157;
+    pub const END_COLOR_SCALE14: u16 = 1158;
     pub const END_CF_RULE14: u16 = 1049;
     pub const BEGIN_CONDITIONAL_FORMATTINGS: u16 = 1135;
     pub const END_CONDITIONAL_FORMATTINGS: u16 = 1136;
@@ -648,26 +658,48 @@ struct RuleFormulas {
 }
 
 /// The formulas of a rule, or `None` when no record can hold them. A rule
-/// whose own formula reaches another sheet or calls a function newer than
-/// the format goes in the record of 2010 (`BrtBeginCFRule14`).
+/// goes in the records of 2010 (`BrtBeginCFRule14` and the scale's own)
+/// when a formula of it reaches another sheet or calls a function newer
+/// than the format, when its icons are a set Excel 2010 added, and when its
+/// data bar has the look Excel 2010 gave them.
 ///
-/// ponytail: a scale whose stop needs it (`BrtCFVO14` and the 2010 records
-/// of the scale) and the look a data bar got in 2010 (negative colours,
-/// axis, solid fill, border) are not written; such a scale is left out, and
-/// the bar comes out the 2007 way.
+/// ponytail: the icons of a set picked one by one (`BrtCFIcon`) are not in
+/// the model, so they are neither read nor written.
 fn rule_formulas(
     rule: &crate::model::CfRule,
     sheet: usize,
     links: &mut Links,
 ) -> Option<RuleFormulas> {
     use crate::model::{CfScale, CfValueType};
-    let mut out = RuleFormulas::default();
-    // A formula of the rule's own may take the 2010 record; a scale's stop
-    // may not.
-    let mut compile = |text: &str, own: bool| {
+    let mut out = RuleFormulas {
+        future: match &rule.scale {
+            Some(CfScale::IconSet { set, .. }) => set
+                .as_deref()
+                .is_some_and(|name| ICON_SETS14.contains(&name)),
+            Some(CfScale::DataBar {
+                gradient,
+                border_color,
+                negative_fill_color,
+                negative_border_color,
+                axis_position,
+                axis_color,
+                ..
+            }) => {
+                !gradient
+                    || border_color.is_some()
+                    || negative_fill_color.is_some()
+                    || negative_border_color.is_some()
+                    || *axis_position != crate::model::DataBarAxis::Automatic
+                    || axis_color.is_some()
+            }
+            _ => false,
+        },
+        ..RuleFormulas::default()
+    };
+    let mut compile = |text: &str| {
         let expr = crate::formula::parser::parse(text).ok()?;
         if !fits_rule(&expr) {
-            (own && rule.scale.is_none() && fits_future(&expr)).then_some(())?;
+            fits_future(&expr).then_some(())?;
             out.future = true;
         }
         xls_formula::compile(&expr, Place::Cell(sheet), links)
@@ -675,7 +707,7 @@ fn rule_formulas(
     // Three formulas at most; a rule from xlsx carries no more.
     let mut own = Vec::new();
     for text in rule.formulas.iter().take(3) {
-        own.push(compile(text, true)?);
+        own.push(compile(text)?);
     }
     let values = match &rule.scale {
         Some(
@@ -690,7 +722,7 @@ fn rule_formulas(
         let formula = value.kind == CfValueType::Formula
             || (!value.value.is_empty() && value.value.parse::<f64>().is_err());
         stops.push(if formula {
-            Some(compile(&value.value, false)?)
+            Some(compile(&value.value)?)
         } else {
             None
         });
@@ -1927,6 +1959,7 @@ fn conditional_formats14(out: &mut Vec<u8>, sheet: &Worksheet, index: usize, pla
             body.extend_from_slice(&[0; 4 + 16 + 4]); // unused1, guid, fGuid
             nullable_text(&mut body, text);
             record(out, record::BEGIN_CF_RULE14, &body);
+            cf_scale14(out, rule, formulas);
             record(out, record::END_CF_RULE14, &[]);
         }
         record(out, record::END_CONDITIONAL_FORMATTING14, &[]);
@@ -2122,6 +2155,130 @@ fn cf_scale(out: &mut Vec<u8>, rule: &crate::model::CfRule, formulas: &RuleFormu
         CfScale::IconSet { .. } => {}
     }
     record(out, end, &[]);
+}
+
+/// The graphical half of a rule in the records of 2010: like `cf_scale`,
+/// with each record behind an `FRTBlank` or an `FRTHeader`, the icon sets
+/// Excel 2010 added, and the whole look of a data bar.
+fn cf_scale14(out: &mut Vec<u8>, rule: &crate::model::CfRule, formulas: &RuleFormulas) {
+    use crate::model::{CfScale, DataBarAxis};
+    let Some(scale) = &rule.scale else { return };
+    let (end, values, icons) = match scale {
+        CfScale::Color { values, .. } => {
+            record(out, record::BEGIN_COLOR_SCALE14, &[]);
+            (record::END_COLOR_SCALE14, values, false)
+        }
+        CfScale::DataBar {
+            values,
+            min_length,
+            max_length,
+            show_value,
+            gradient,
+            border_color,
+            negative_fill_color,
+            negative_border_color,
+            axis_position,
+            ..
+        } => {
+            let length = |l: Option<u32>, default: u8| {
+                l.and_then(|l| u8::try_from(l).ok()).unwrap_or(default)
+            };
+            let axis = match axis_position {
+                DataBarAxis::Automatic => 0,
+                DataBarAxis::Middle => 1,
+                DataBarAxis::None => 2,
+            };
+            let flags = u16::from(border_color.is_some())
+                | u16::from(*gradient) << 1
+                | u16::from(negative_fill_color.is_some()) << 2
+                | u16::from(negative_border_color.is_some() && border_color.is_some()) << 3;
+            let mut body = vec![0; 4];
+            body.extend_from_slice(&[
+                length(*min_length, 10),
+                length(*max_length, 90),
+                u8::from(*show_value),
+                0, // bDirection: from the context
+                axis,
+            ]);
+            body.extend_from_slice(&flags.to_le_bytes());
+            record(out, record::BEGIN_DATABAR14, &body);
+            (record::END_DATABAR14, values, false)
+        }
+        CfScale::IconSet {
+            values,
+            set,
+            show_value,
+            reverse,
+            ..
+        } => {
+            let index = set
+                .as_deref()
+                .and_then(|name| {
+                    ICON_SETS
+                        .iter()
+                        .chain(&ICON_SETS14)
+                        .position(|s| *s == name)
+                })
+                .unwrap_or(3);
+            let mut body = vec![0; 4];
+            body.extend_from_slice(&u32_of(index));
+            let flags = u16::from(!show_value) << 1 | u16::from(*reverse) << 2;
+            body.extend_from_slice(&flags.to_le_bytes());
+            record(out, record::BEGIN_ICON_SET14, &body);
+            (record::END_ICON_SET14, values, true)
+        }
+    };
+    for (i, value) in values.iter().enumerate() {
+        let compiled = formulas.stops.get(i).and_then(Option::as_ref);
+        // The same fields as `BrtCFVO`, the formula moved to the header.
+        let full = cf_value(value, None, icons);
+        let mut body = frt_header(&[], &compiled.into_iter().collect::<Vec<_>>());
+        body.extend_from_slice(&full[..20]);
+        body.extend_from_slice(&u32_of(compiled.map_or(0, |c| c.tokens.len())));
+        record(out, record::CFVO14, &body);
+    }
+    scale_colours14(out, scale);
+    record(out, end, &[]);
+}
+
+/// The colours of a scale in the records of 2010, each a `BrtColor14`: a
+/// colour scale's, or a data bar's in their order, each only when its
+/// flag says so.
+fn scale_colours14(out: &mut Vec<u8>, scale: &crate::model::CfScale) {
+    use crate::model::{CfScale, DataBarAxis};
+    let colour = |out: &mut Vec<u8>, c: &crate::style::Color| {
+        let mut body = vec![0; 4];
+        color(&mut body, c);
+        record(out, record::COLOR14, &body);
+    };
+    match scale {
+        CfScale::Color { colors, .. } => colors.iter().for_each(|c| colour(out, c)),
+        CfScale::DataBar {
+            color: bar,
+            border_color,
+            negative_fill_color,
+            negative_border_color,
+            axis_position,
+            axis_color,
+            ..
+        } => {
+            // The axis colour is there whenever there is an axis.
+            let black = crate::style::Color::from_argb_str("FF000000").unwrap_or_default();
+            let axis = (*axis_position != DataBarAxis::None)
+                .then(|| axis_color.as_ref().unwrap_or(&black));
+            [
+                Some(bar),
+                border_color.as_ref(),
+                negative_fill_color.as_ref(),
+                border_color.as_ref().and(negative_border_color.as_ref()),
+                axis,
+            ]
+            .into_iter()
+            .flatten()
+            .for_each(|c| colour(out, c));
+        }
+        CfScale::IconSet { .. } => {}
+    }
 }
 
 /// A `BrtCFVO`: what a stop is measured in, its number, whether an icon's

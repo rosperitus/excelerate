@@ -375,9 +375,10 @@ characters, a structured reference that leaves out its table's name outside
 the table's own calculated column) is written as its value. A data validation or a
 conditional format rule whose formula reaches another sheet or calls a
 function newer than the format goes in the records Excel 2010 added for
-them. A colour scale, data bar or icon set whose stop needs one is left
-out, and a data bar loses its 2010 look (negative colours, axis, solid
-fill): this writer does not make those records. Functions newer
+them, and so does a colour scale, data bar or icon set whose stop needs
+one, an icon set Excel 2010 added (`3Stars`, `3Triangles`, `5Boxes`) and a
+data bar with the 2010 look (negative colours, axis, solid fill, border).
+Such a rule shows in Excel 2010 and later only. Functions newer
 than the format are called through hidden `_xlfn.` names, the way Excel
 stores them.
 

@@ -31,8 +31,10 @@
 - xlsb: conditional formats (every rule kind, colour scales, data bars,
   icon sets) and the differential styles they point at are written and read
   back. A rule whose formula reaches another sheet or calls a function newer
-  than the format goes in the record Excel 2010 added for it; a scale whose
-  stop needs that record is left out, and a data bar keeps its 2007 look.
+  than the format goes in the records Excel 2010 added for it, as does a
+  scale whose stop needs them, an icon set of 2010 (`3Stars`, `3Triangles`,
+  `5Boxes`) and a data bar with the 2010 look (negative colours, axis,
+  solid fill, border).
 - xlsb: notes are written and read back, with the VML boxes behind them;
   charts, pictures and shapes travel as the drawing XML they are in both
   formats, and are read into the model as from xlsx.

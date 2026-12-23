@@ -119,6 +119,11 @@ mod record {
     pub const RANGE_PROTECTION_ISO: u16 = 680;
     pub const DVAL: u16 = 64;
     pub const DVAL14: u16 = 1053;
+    pub const CFVO14: u16 = 1050;
+    pub const BEGIN_DATABAR14: u16 = 1051;
+    pub const BEGIN_ICON_SET14: u16 = 1052;
+    pub const COLOR14: u16 = 1055;
+    pub const BEGIN_COLOR_SCALE14: u16 = 1157;
     pub const BEGIN_SORT_STATE: u16 = 530;
     pub const BEGIN_SORT_COND: u16 = 532;
     pub const END_AFILTER: u16 = 162;
@@ -1272,6 +1277,8 @@ fn furniture(sheet: &mut Worksheet, data: &[u8]) {
 fn conditional_formats(sheet: &mut Worksheet, data: &[u8], context: &Context) {
     use crate::model::{CfScale, ConditionalFormat};
     let mut corner = Base { row: 0, col: 0 };
+    // Which colours of a 2010 data bar are still to come, in their order.
+    let mut bar_colours = Vec::new();
     for (id, body) in records(data) {
         match id {
             record::BEGIN_CONDITIONAL_FORMATTING | record::BEGIN_CONDITIONAL_FORMATTING14 => {
@@ -1342,15 +1349,14 @@ fn conditional_formats(sheet: &mut Worksheet, data: &[u8], context: &Context) {
                     });
                 }
             }
-            record::CFVO => {
-                if let Some(value) = cf_value(body, context)
-                    && let Some(Some(
-                        CfScale::Color { values, .. }
-                        | CfScale::DataBar { values, .. }
-                        | CfScale::IconSet { values, .. },
-                    )) = last_rule(sheet).map(|r| r.scale.as_mut())
-                {
-                    values.push(value);
+            record::BEGIN_COLOR_SCALE14
+            | record::BEGIN_DATABAR14
+            | record::BEGIN_ICON_SET14
+            | record::CFVO
+            | record::CFVO14
+            | record::COLOR14 => {
+                if let Some(rule) = last_rule(sheet) {
+                    scale14_record(rule, id, body, &mut bar_colours, context);
                 }
             }
             record::COLOR => match last_rule(sheet).and_then(|r| r.scale.as_mut()) {
@@ -1584,6 +1590,125 @@ fn table_part(data: &[u8], context: &Context) -> Option<crate::model::table::Tab
     table
 }
 
+/// A record of a scale in the records of 2010, or a stop of either year.
+/// `bar_colours` keeps which
+/// colours of a data bar are still to come: the bar, then its outline, the
+/// negative fill and outline and the axis, each only when its flag says so.
+fn scale14_record(
+    rule: &mut crate::model::CfRule,
+    id: u16,
+    body: &[u8],
+    bar_colours: &mut Vec<u8>,
+    context: &Context,
+) {
+    use crate::model::CfScale;
+    match id {
+        record::BEGIN_COLOR_SCALE14 => {
+            rule.scale = Some(CfScale::Color {
+                values: Vec::new(),
+                colors: Vec::new(),
+            });
+        }
+        record::BEGIN_DATABAR14 => rule.scale = Some(data_bar14(body, bar_colours)),
+        record::BEGIN_ICON_SET14 => {
+            let flags = u16_at(body, 8).unwrap_or(0);
+            rule.scale = Some(CfScale::IconSet {
+                values: Vec::new(),
+                set: u32_at(body, 4)
+                    .and_then(|i| {
+                        ICON_SETS
+                            .iter()
+                            .chain(&ICON_SETS14)
+                            .nth(usize::try_from(i).ok()?)
+                    })
+                    .map(|s| (*s).to_owned()),
+                show_value: flags & 0x02 == 0,
+                percent: true,
+                reverse: flags & 0x04 != 0,
+            });
+        }
+        record::CFVO | record::CFVO14 => {
+            let value = if id == record::CFVO {
+                cf_value(body, context)
+            } else {
+                cf_value14(body, context)
+            };
+            if let (
+                Some(value),
+                Some(
+                    CfScale::Color { values, .. }
+                    | CfScale::DataBar { values, .. }
+                    | CfScale::IconSet { values, .. },
+                ),
+            ) = (value, rule.scale.as_mut())
+            {
+                values.push(value);
+            }
+        }
+        _ => match (rule.scale.as_mut(), color(body, 4)) {
+            (Some(CfScale::Color { colors, .. }), Some(c)) => colors.push(c),
+            (
+                Some(CfScale::DataBar {
+                    color: bar,
+                    border_color,
+                    negative_fill_color,
+                    negative_border_color,
+                    axis_color,
+                    ..
+                }),
+                Some(c),
+            ) => match bar_colours.pop() {
+                Some(0) => *bar = c,
+                Some(1) => *border_color = Some(c),
+                Some(2) => *negative_fill_color = Some(c),
+                Some(3) => *negative_border_color = Some(c),
+                Some(4) => *axis_color = Some(c),
+                _ => {}
+            },
+            _ => {}
+        },
+    }
+}
+
+/// A `BrtBeginDatabar14`: the bar's look, and which of its colours follow.
+fn data_bar14(body: &[u8], bar_colours: &mut Vec<u8>) -> crate::model::CfScale {
+    use crate::model::{CfScale, DataBarAxis};
+    let byte = |at: usize| body.get(at).copied().unwrap_or(0);
+    let length =
+        |at: usize, default: u8| Some(u32::from(byte(at))).filter(|l| *l != u32::from(default));
+    let flags = u16_at(body, 9).unwrap_or(0);
+    let axis = match byte(8) {
+        1 => DataBarAxis::Middle,
+        2 => DataBarAxis::None,
+        _ => DataBarAxis::Automatic,
+    };
+    let border = flags & 1 != 0;
+    *bar_colours = [
+        (true, 0),
+        (border, 1),
+        (flags & 4 != 0, 2),
+        (border && flags & 8 != 0, 3),
+        (axis != DataBarAxis::None, 4),
+    ]
+    .into_iter()
+    .filter_map(|(on, slot)| on.then_some(slot))
+    .rev()
+    .collect();
+    CfScale::DataBar {
+        values: Vec::new(),
+        color: crate::style::Color::default(),
+        min_length: length(4, 10),
+        max_length: length(5, 90),
+        show_value: byte(6) != 0,
+        gradient: flags & 2 != 0,
+        border_color: None,
+        negative_fill_color: None,
+        negative_border_color: None,
+        axis_position: axis,
+        axis_color: None,
+    }
+}
+
 /// The rule the records that follow it fill in: the last one read.
 fn last_rule(sheet: &mut Worksheet) -> Option<&mut crate::model::CfRule> {
     sheet.conditional_formats.last_mut()?.rules.last_mut()
@@ -1609,6 +1734,10 @@ pub(crate) const ICON_SETS: [&str; 17] = [
     "5Rating",
     "5Quarters",
 ];
+
+/// The icon sets Excel 2010 added, numbered on from `ICON_SETS` in the
+/// records of 2010 (`KPISets14`).
+pub(crate) const ICON_SETS14: [&str; 3] = ["3Stars", "3Triangles", "5Boxes"];
 
 /// A `BrtBeginCFRule`: the kind, template and parameter say what the rule
 /// tests; the formulas are relative to the first cell of the block.
@@ -1779,17 +1908,44 @@ fn classify(
 /// A `BrtCFVO`: what a stop is measured in, its number, whether it is
 /// inclusive, and its formula when it has one.
 fn cf_value(body: &[u8], context: &Context) -> Option<crate::model::CfValue> {
+    let raw = if u32_at(body, 20)? == 0 {
+        None
+    } else {
+        Some(parsed_formula(body, 24)?)
+    };
+    cf_value_fields(body, raw, context)
+}
+
+/// A `BrtCFVO14`: the fields of `BrtCFVO` behind an `FRTHeader` that holds
+/// the formula.
+fn cf_value14(body: &[u8], context: &Context) -> Option<crate::model::CfValue> {
+    let (_, formulas, at) = frt_header(body)?;
+    let fields = body.get(at..)?;
+    let raw = formulas
+        .first()
+        .copied()
+        .filter(|_| u32_at(fields, 20) != Some(0));
+    cf_value_fields(fields, raw, context)
+}
+
+/// What both stop records share: the kind, the number, whether the stop is
+/// inclusive; the formula, when there is one, stands for the number.
+fn cf_value_fields(
+    body: &[u8],
+    raw: Option<RawFormula>,
+    context: &Context,
+) -> Option<crate::model::CfValue> {
     use crate::model::{CfValue, CfValueType};
     let kind = match u32_at(body, 0)? {
-        2 => CfValueType::Min,
-        3 => CfValueType::Max,
+        // Excel 2010's automatic ends (8 and 9) are the model's min and max.
+        2 | 8 => CfValueType::Min,
+        3 | 9 => CfValueType::Max,
         4 => CfValueType::Percent,
         5 => CfValueType::Percentile,
         7 => CfValueType::Formula,
         _ => CfValueType::Number,
     };
-    let value = if u32_at(body, 20)? != 0 {
-        let (tokens, extra) = parsed_formula(body, 24)?;
+    let value = if let Some((tokens, extra)) = raw {
         xls_formula::decompile(tokens, extra, Base { row: 0, col: 0 }, context)?
     } else if matches!(kind, CfValueType::Min | CfValueType::Max) {
         String::new()
