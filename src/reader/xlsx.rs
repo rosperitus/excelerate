@@ -1349,7 +1349,7 @@ fn read_pivot_cache<R: Read + Seek>(
 /// field's `groupItems`, become the base's items beside the label of their
 /// group. A group of one item, labelled with the item, is no group, and the
 /// model leaves it out.
-fn discrete_groupings(
+pub(crate) fn discrete_groupings(
     out: &mut PivotCache,
     raw: &[Vec<Option<String>>],
     discrete: Vec<(usize, usize, Vec<usize>)>,

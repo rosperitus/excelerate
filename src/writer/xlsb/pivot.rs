@@ -8,14 +8,21 @@
 //! application that opens the file lays the report out from the source.
 //! The fixed parts of the records follow a report Excel itself wrote.
 //!
-//! ponytail: a cache field's grouping (dates, ranges, discrete groups), a
-//! calculated field's formula and the `hideValuesRow` of Excel 2010 are not
-//! written: each is a block of records of its own. The report still opens,
-//! with the field ungrouped.
+//! A grouped field is laid out over the same cache fields as in xlsx
+//! (`writer::pivot::expand_fields`): a date grouping of several parts gets
+//! a level field per coarser part, and the report's axes list the levels.
+//!
+//! ponytail: a calculated field's formula and the `hideValuesRow` of Excel
+//! 2010 are not written. The formula's tokens name cache fields in a way no
+//! file at hand shows, and ONLYOFFICE writes none; the report still opens,
+//! with the field's values blank.
 
 use super::{REL, XML_DECL, record, rfx, u32_of, wide};
-use crate::model::pivot::{PivotCache, PivotForm, PivotTable};
+use crate::model::pivot::{
+    CacheField, DatePart, Grouping, PivotCache, PivotField, PivotForm, PivotTable,
+};
 use crate::model::{Spreadsheet, Worksheet};
+use crate::writer::pivot::{CacheFields, discrete_layout, expand_fields};
 
 mod id {
     pub const BEGIN_PIVOT_CACHE_DEF: u16 = 179;
@@ -30,8 +37,17 @@ mod id {
     pub const END_PCD_SRANGE: u16 = 188;
     pub const BEGIN_PCD_FATBL: u16 = 189;
     pub const END_PCD_FATBL: u16 = 190;
+    pub const BEGIN_PCD_FGROUP: u16 = 219;
+    pub const END_PCD_FGROUP: u16 = 220;
+    pub const BEGIN_PCD_FG_ITEMS: u16 = 221;
+    pub const END_PCD_FG_ITEMS: u16 = 222;
+    pub const BEGIN_PCD_FG_RANGE: u16 = 223;
+    pub const END_PCD_FG_RANGE: u16 = 224;
+    pub const BEGIN_PCD_FG_DISCRETE: u16 = 225;
+    pub const END_PCD_FG_DISCRETE: u16 = 226;
     pub const PCDI_MISSING: u16 = 20;
     pub const PCDI_STRING: u16 = 24;
+    pub const PCDI_INDEX: u16 = 26;
     pub const BEGIN_SX_VIEW: u16 = 280;
     pub const END_SX_VI: u16 = 281;
     pub const BEGIN_SX_VI: u16 = 282;
@@ -146,38 +162,109 @@ pub(super) fn cache_part(cache: &PivotCache) -> Vec<u8> {
     record(&mut out, id::END_PCD_SRANGE, &[]);
     record(&mut out, id::END_PCD_SOURCE, &[]);
 
-    record(&mut out, id::BEGIN_PCD_FIELDS, &u32_of(cache.fields.len()));
-    for field in &cache.fields {
-        // fSrcField: every field written is a column of the source.
-        let mut body = 0x0004u16.to_le_bytes().to_vec();
+    let fields = expand_fields(cache);
+    record(&mut out, id::BEGIN_PCD_FIELDS, &u32_of(fields.fields.len()));
+    for (at, field) in fields.fields.iter().enumerate() {
+        // fSrcField: a column of the source, which a level field is not.
+        let level = fields.is_level(at);
+        let mut body = if level { 0u16 } else { 0x0004 }.to_le_bytes().to_vec();
         body.extend_from_slice(&field.number_format.unwrap_or(0).to_le_bytes());
         // wTypeSql, ihdb, isxtl, cIsxtmps.
         body.extend_from_slice(&[0; 14]);
         wide(&mut body, &field.name);
         record(&mut out, id::BEGIN_PCD_FIELD, &body);
-        // No items is written as one blank, the way excelize does.
-        let (flags, count): (u16, usize) = if field.shared_items.is_empty() {
-            (0x01 | 0x10, 1)
-        } else {
-            (0x01 | 0x08, field.shared_items.len())
-        };
-        let mut body = flags.to_le_bytes().to_vec();
-        body.extend_from_slice(&u32_of(count));
-        record(&mut out, id::BEGIN_PCD_FATBL, &body);
-        if field.shared_items.is_empty() {
-            record(&mut out, id::PCDI_MISSING, &[]);
+        // A level field has no values of its own, so no table of items,
+        // as Excel writes no `sharedItems` for it in xlsx.
+        if !level {
+            items(&mut out, field);
         }
-        for item in &field.shared_items {
-            let mut body = Vec::new();
-            wide(&mut body, item);
-            record(&mut out, id::PCDI_STRING, &body);
+        if let Some(grouping) = &field.grouping {
+            group(&mut out, &fields, at, grouping);
         }
-        record(&mut out, id::END_PCD_FATBL, &[]);
         record(&mut out, id::END_PCD_FIELD, &[]);
     }
     record(&mut out, id::END_PCD_FIELDS, &[]);
     record(&mut out, id::END_PIVOT_CACHE_DEF, &[]);
     out
+}
+
+/// A field's table of items: its shared items as text.
+fn items(out: &mut Vec<u8>, field: &CacheField) {
+    // No items is written as one blank, the way excelize does.
+    let (flags, count): (u16, usize) = if field.shared_items.is_empty() {
+        (0x01 | 0x10, 1)
+    } else {
+        (0x01 | 0x08, field.shared_items.len())
+    };
+    let mut body = flags.to_le_bytes().to_vec();
+    body.extend_from_slice(&u32_of(count));
+    record(out, id::BEGIN_PCD_FATBL, &body);
+    if field.shared_items.is_empty() {
+        record(out, id::PCDI_MISSING, &[]);
+    }
+    for item in &field.shared_items {
+        let mut body = Vec::new();
+        wide(&mut body, item);
+        record(out, id::PCDI_STRING, &body);
+    }
+    record(out, id::END_PCD_FATBL, &[]);
+}
+
+/// A field's grouping, as the xlsx writer spells it in `<fieldGroup>`:
+/// `BrtBeginPCDFGroup` with the senior-most level field and the base, then
+/// the date part or the spans (`BrtBeginPCDFGRange`), or for a grouping of
+/// chosen items the group of each of the base's items and the groups'
+/// labels. The layout follows ONLYOFFICE's `CFieldGroupProperties::toBin`.
+fn group(out: &mut Vec<u8>, fields: &CacheFields<'_>, at: usize, grouping: &Grouping) {
+    let base = grouping.parent.map_or_else(
+        || i32::try_from(at).unwrap_or(-1),
+        |p| i32::try_from(p).unwrap_or(-1),
+    );
+    let mut body = fields.par_of(at).unwrap_or(-1).to_le_bytes().to_vec();
+    body.extend_from_slice(&base.to_le_bytes());
+    record(out, id::BEGIN_PCD_FGROUP, &body);
+    let range = |by: u8, flags: u8, (start, end, step): (f64, f64, f64)| {
+        let mut body = vec![by, flags];
+        for n in [start, end, step] {
+            body.extend_from_slice(&n.to_le_bytes());
+        }
+        body
+    };
+    if let Some(spans) = &grouping.range {
+        let body = range(0, 0, (spans.start, spans.end, spans.interval));
+        record(out, id::BEGIN_PCD_FG_RANGE, &body);
+        record(out, id::END_PCD_FG_RANGE, &[]);
+    } else if let Some(finest) = grouping.parts.iter().copied().max() {
+        let by = match finest {
+            DatePart::Days => 4,
+            DatePart::Months => 5,
+            DatePart::Quarters => 6,
+            DatePart::Years => 7,
+        };
+        // fAutoStart, fAutoEnd and fDates, as `<rangePr groupBy>` leaves
+        // the bounds to the data.
+        record(
+            out,
+            id::BEGIN_PCD_FG_RANGE,
+            &range(by, 0x07, (0.0, 0.0, 1.0)),
+        );
+        record(out, id::END_PCD_FG_RANGE, &[]);
+    } else if !grouping.discrete.is_empty() {
+        let (index, labels) = discrete_layout(fields, grouping);
+        record(out, id::BEGIN_PCD_FG_DISCRETE, &u32_of(index.len()));
+        for x in index {
+            record(out, id::PCDI_INDEX, &u32_of(x));
+        }
+        record(out, id::END_PCD_FG_DISCRETE, &[]);
+        record(out, id::BEGIN_PCD_FG_ITEMS, &u32_of(labels.len()));
+        for label in labels {
+            let mut body = Vec::new();
+            wide(&mut body, label);
+            record(out, id::PCDI_STRING, &body);
+        }
+        record(out, id::END_PCD_FG_ITEMS, &[]);
+    }
+    record(out, id::END_PCD_FGROUP, &[]);
 }
 
 /// A `pivotTableN.bin`: the report's flags and names, where it sits, its
@@ -206,7 +293,8 @@ pub(super) fn table_part(table: &PivotTable, cache: &PivotCache) -> Option<Vec<u
     record(&mut out, id::BEGIN_SX_LOCATION, &body);
     record(&mut out, id::END_SX_LOCATION, &[]);
 
-    fields(&mut out, table, cache);
+    let expanded = expand_fields(cache);
+    fields(&mut out, table, &expanded);
 
     for (list, begin, end, lines) in [
         (
@@ -222,11 +310,16 @@ pub(super) fn table_part(table: &PivotTable, cache: &PivotCache) -> Option<Vec<u
             [id::BEGIN_SX_LI_COLS, id::END_SX_LI_COLS],
         ),
     ] {
+        // A grouped field stands as its levels, senior first.
+        let list: Vec<i32> = list
+            .iter()
+            .flat_map(|&x| expanded.slots_of(x).into_owned())
+            .collect();
         if list.is_empty() {
             continue;
         }
         let mut body = u32_of(list.len()).to_vec();
-        for x in list {
+        for x in &list {
             body.extend_from_slice(&x.to_le_bytes());
         }
         record(&mut out, begin, &body);
@@ -238,7 +331,7 @@ pub(super) fn table_part(table: &PivotTable, cache: &PivotCache) -> Option<Vec<u
         record(&mut out, lines[1], &[]);
     }
 
-    filters_and_values(&mut out, table, cache);
+    filters_and_values(&mut out, table, cache, &expanded);
 
     let style = &table.style;
     let mut flags = 0x02u16; // fLastColumn, as the xlsx writer has it.
@@ -263,7 +356,12 @@ pub(super) fn table_part(table: &PivotTable, cache: &PivotCache) -> Option<Vec<u
 }
 
 /// The page filters, each with its chosen item, then the values area.
-fn filters_and_values(out: &mut Vec<u8>, table: &PivotTable, cache: &PivotCache) {
+fn filters_and_values(
+    out: &mut Vec<u8>,
+    table: &PivotTable,
+    cache: &PivotCache,
+    expanded: &CacheFields<'_>,
+) {
     if !table.page_fields.is_empty() {
         record(out, id::BEGIN_SX_PIS, &u32_of(table.page_fields.len()));
         for &field in &table.page_fields {
@@ -282,7 +380,9 @@ fn filters_and_values(out: &mut Vec<u8>, table: &PivotTable, cache: &PivotCache)
                     u32::try_from(at).ok()
                 })
                 .unwrap_or(0x0010_00FE);
-            let mut body = field.to_le_bytes().to_vec();
+            // A grouped field's filter sits on its senior-most level.
+            let written = expanded.slots_of(field).first().copied().unwrap_or(field);
+            let mut body = written.to_le_bytes().to_vec();
             body.extend_from_slice(&item.to_le_bytes());
             body.extend_from_slice(&(-1i32).to_le_bytes());
             body.push(0);
@@ -342,20 +442,38 @@ fn view(table: &PivotTable) -> Vec<u8> {
 
 /// The pivot fields, one per cache field: the axis, the subtotal, the
 /// layout, and on an axis the items with the hidden ones marked.
-fn fields(out: &mut Vec<u8>, table: &PivotTable, cache: &PivotCache) {
-    let count = cache.fields.len().max(table.fields.len());
+fn fields(out: &mut Vec<u8>, table: &PivotTable, expanded: &CacheFields<'_>) {
+    let count = expanded.fields.len().max(table.fields.len());
     if count == 0 {
         return;
     }
-    let on = |list: &[i32], at: usize| list.iter().any(|&x| usize::try_from(x).ok() == Some(at));
+    let on = |list: &[i32], at: usize| {
+        list.iter().any(|&x| {
+            expanded
+                .slots_of(x)
+                .iter()
+                .any(|&s| usize::try_from(s).ok() == Some(at))
+        })
+    };
     record(out, id::BEGIN_SX_VDS, &u32_of(count));
     for at in 0..count {
-        let model = table.fields.get(at).cloned().unwrap_or_default();
+        let generated = expanded.generated.get(at).copied().unwrap_or(false);
+        // A level field the writer made has no field in the model: it
+        // takes the defaults of `<pivotField>`, a subtotal among them.
+        let model = if generated {
+            PivotField {
+                default_subtotal: true,
+                ..PivotField::default()
+            }
+        } else {
+            table.fields.get(at).cloned().unwrap_or_default()
+        };
         let data = model.data_field
-            || table
-                .data_fields
-                .iter()
-                .any(|d| usize::try_from(d.field).is_ok_and(|f| f == at));
+            || !generated
+                && table
+                    .data_fields
+                    .iter()
+                    .any(|d| usize::try_from(d.field).is_ok_and(|f| f == at));
         let axis = [
             on(&table.row_fields, at),
             on(&table.column_fields, at),
@@ -393,7 +511,7 @@ fn fields(out: &mut Vec<u8>, table: &PivotTable, cache: &PivotCache) {
         body.extend_from_slice(&(-1i32).to_le_bytes());
         record(out, id::BEGIN_SX_VD, &body);
 
-        let shared = cache
+        let shared = expanded
             .fields
             .get(at)
             .map_or(&[][..], |f| &f.shared_items[..]);

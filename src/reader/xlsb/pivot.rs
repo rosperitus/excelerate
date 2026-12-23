@@ -1,17 +1,20 @@
 //! Pivot tables in xlsb: the cache definition and the report, read from
 //! their binary parts into the same model the xlsx reader fills.
 //!
-//! ponytail: a cache field's grouping and a calculated field's formula are
-//! not read, so a grouped field reads as plain and its report's items count
-//! the shared items rather than the groups. Records of the cache are not
-//! read either: the model has no place for them.
+//! A cache field's grouping reads as the xlsx reader reads `<fieldGroup>`:
+//! a date part or spans from `BrtBeginPCDFGRange`, chosen items from the
+//! group indexes and the groups' labels, which the report's items count.
+//!
+//! ponytail: a calculated field's formula is not read, nor written: its
+//! tokens name cache fields in a way no file at hand shows. Records of the
+//! cache are not read either: the model has no place for them.
 
 use super::{f64_at, part, records, rfx, u16_at, u32_at, wide_string};
 use crate::model::pivot::{
-    CacheField, CacheSource, DataField, PivotAxis, PivotCache, PivotField, PivotForm,
-    PivotStyleInfo, PivotTable, Subtotal,
+    CacheField, CacheSource, DataField, DatePart, Grouping, PivotAxis, PivotCache, PivotField,
+    PivotForm, PivotStyleInfo, PivotTable, RangeGroup, Subtotal,
 };
-use crate::reader::xlsx::{ReadPivot, Relationship, resolve};
+use crate::reader::xlsx::{ReadPivot, Relationship, discrete_groupings, resolve};
 use std::collections::HashMap;
 use std::io::{Read, Seek};
 
@@ -69,6 +72,13 @@ mod id {
     pub const PCDI_ERROR: u16 = 23;
     pub const PCDI_STRING: u16 = 24;
     pub const PCDI_DATETIME: u16 = 25;
+    pub const PCDI_INDEX: u16 = 26;
+    pub const BEGIN_PCD_FGROUP: u16 = 219;
+    pub const BEGIN_PCD_FG_ITEMS: u16 = 221;
+    pub const END_PCD_FG_ITEMS: u16 = 222;
+    pub const BEGIN_PCD_FG_RANGE: u16 = 223;
+    pub const BEGIN_PCD_FG_DISCRETE: u16 = 225;
+    pub const END_PCD_FG_DISCRETE: u16 = 226;
     pub const BEGIN_SX_VIEW: u16 = 280;
     pub const BEGIN_SX_VI: u16 = 282;
     pub const BEGIN_SX_VD: u16 = 285;
@@ -102,12 +112,19 @@ fn cache_part(data: &[u8]) -> Cache {
     let mut cache = PivotCache::default();
     let mut raw: Vec<Vec<Option<String>>> = Vec::new();
     // Items count only inside a field's table of items: a grouping lists
-    // its own after it.
+    // its own after it, and those are what the report's indexes count.
     let mut in_items = false;
+    let mut in_group = false;
+    // The base of the grouping being read, and per field grouped by chosen
+    // items, its base and the group of each of the base's items.
+    let mut group_base = None;
+    let mut in_discrete = false;
+    let mut discrete: Vec<(usize, usize, Vec<usize>)> = Vec::new();
     for (record, body) in records(data) {
         match record {
             id::BEGIN_PCD_SRANGE => cache.source = source(body).unwrap_or_default(),
             id::BEGIN_PCD_FIELD => {
+                group_base = None;
                 raw.push(Vec::new());
                 cache.fields.push(CacheField {
                     name: wide_string(body, 20).map(|(n, _)| n).unwrap_or_default(),
@@ -119,6 +136,49 @@ fn cache_part(data: &[u8]) -> Cache {
             }
             id::BEGIN_PCD_FATBL => in_items = true,
             id::END_PCD_FATBL => in_items = false,
+            id::BEGIN_PCD_FGROUP => {
+                group_base = u32_at(body, 4).and_then(|b| usize::try_from(b).ok());
+            }
+            id::BEGIN_PCD_FG_RANGE => {
+                let own = cache.fields.len().saturating_sub(1);
+                if let Some(field) = cache.fields.last_mut() {
+                    field.grouping = range_group(body, group_base, own);
+                }
+            }
+            id::BEGIN_PCD_FG_DISCRETE => {
+                in_discrete = true;
+                if let (Some(base), Some(own)) = (group_base, cache.fields.len().checked_sub(1)) {
+                    discrete.push((own, base, Vec::new()));
+                }
+            }
+            id::END_PCD_FG_DISCRETE => in_discrete = false,
+            id::PCDI_INDEX if in_discrete => {
+                if let (Some((_, _, groups)), Some(x)) = (
+                    discrete.last_mut(),
+                    u32_at(body, 0).and_then(|x| usize::try_from(x).ok()),
+                ) {
+                    groups.push(x);
+                }
+            }
+            id::BEGIN_PCD_FG_ITEMS => {
+                in_group = true;
+                if let Some(list) = raw.last_mut() {
+                    list.clear();
+                }
+            }
+            id::END_PCD_FG_ITEMS => in_group = false,
+            id::PCDI_MISSING
+            | id::PCDI_NUMBER
+            | id::PCDI_BOOLEAN
+            | id::PCDI_ERROR
+            | id::PCDI_STRING
+            | id::PCDI_DATETIME
+                if in_group =>
+            {
+                if let Some(list) = raw.last_mut() {
+                    list.push(item(record, body));
+                }
+            }
             id::PCDI_MISSING
             | id::PCDI_NUMBER
             | id::PCDI_BOOLEAN
@@ -138,7 +198,49 @@ fn cache_part(data: &[u8]) -> Cache {
             _ => {}
         }
     }
+    discrete_groupings(&mut cache, &raw, discrete);
     (cache, raw)
+}
+
+/// The grouping a `BrtBeginPCDFGRange` spells, as `range_group` of the xlsx
+/// reader reads `<rangePr>`: a part of a date by `iByType` (4 days, 5
+/// months, 6 quarters, 7 years), or spans of numbers (0). Seconds, minutes
+/// and hours, and days in steps above one, read as no grouping.
+fn range_group(body: &[u8], base: Option<usize>, own: usize) -> Option<Grouping> {
+    let parent = base
+        .filter(|&b| b != own)
+        .and_then(|b| u32::try_from(b).ok());
+    let (start, end, interval) = (f64_at(body, 2)?, f64_at(body, 10)?, f64_at(body, 18)?);
+    let part = |p| {
+        Some(Grouping {
+            parts: vec![p],
+            range: None,
+            parent,
+            discrete: Vec::new(),
+        })
+    };
+    match body.first()? {
+        4 if (interval - 1.0).abs() < f64::EPSILON => part(DatePart::Days),
+        5 => part(DatePart::Months),
+        6 => part(DatePart::Quarters),
+        7 => part(DatePart::Years),
+        0 => (interval.is_finite()
+            && interval > 0.0
+            && start.is_finite()
+            && end.is_finite()
+            && start <= end)
+            .then_some(Grouping {
+                parts: Vec::new(),
+                range: Some(RangeGroup {
+                    start,
+                    end,
+                    interval,
+                }),
+                parent,
+                discrete: Vec::new(),
+            }),
+        _ => None,
+    }
 }
 
 /// A `BrtBeginPCDSRange`: a range on a sheet, or a defined name.

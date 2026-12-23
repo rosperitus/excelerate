@@ -1083,6 +1083,17 @@ fn hidden_items_and_a_group_of_chosen_items_lay_out_and_survive_a_cycle() {
     );
     let again = refresh_pivot(&mut back, 1, 0, &PivotCaptions::default()).unwrap();
     assert_eq!(grid(&back, 1, again), laid);
+
+    // The same through xlsb: the group of each item and the groups' labels.
+    let mut bytes = Vec::new();
+    excelerate::writer::write_xlsb_to(&book, std::io::Cursor::new(&mut bytes)).unwrap();
+    let mut back = excelerate::reader::xlsb::read_xlsb_from(std::io::Cursor::new(bytes)).unwrap();
+    assert_eq!(
+        back.pivot_caches[0].fields[4].grouping,
+        book.pivot_caches[0].fields[4].grouping
+    );
+    let again = refresh_pivot(&mut back, 1, 0, &PivotCaptions::default()).unwrap();
+    assert_eq!(grid(&back, 1, again), laid);
 }
 
 /// A workbook of another reader's test set with five reports: a page filter

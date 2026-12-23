@@ -16,6 +16,12 @@
   writer had no metadata part and the reader ignored it, so a spilling
   formula came back as a Ctrl+Shift+Enter array fixed to its last size.
 
+- xlsb: a pivot cache field's grouping is written and read back: a date
+  grouping by days, months, quarters and years (several parts get a level
+  field each, as in xlsx), spans of numbers and groups of chosen items.
+  Before, a grouped field went out and came back ungrouped. A calculated
+  field's formula is still left out.
+
 - xls: a sheet keeps every picture and form control it draws, up to the
   65 535 the object id allows. Before, the writer gave a drawing one cluster
   of shape ids and dropped every object past the 1022nd without a word.
