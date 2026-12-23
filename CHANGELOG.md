@@ -16,6 +16,10 @@
   writer had no metadata part and the reader ignored it, so a spilling
   formula came back as a Ctrl+Shift+Enter array fixed to its last size.
 
+- xls: a sheet keeps every picture and form control it draws, up to the
+  65 535 the object id allows. Before, the writer gave a drawing one cluster
+  of shape ids and dropped every object past the 1022nd without a word.
+
 - xls: a workbook encrypted with the plain RC4 of Excel 97 and 2000 is read,
   with the password given or, without one, the one Excel uses for a workbook
   encrypted only to be opened read-only. Before, it was refused with
