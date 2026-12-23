@@ -204,6 +204,10 @@ mod record {
     pub const BEGIN_DVALS14: u16 = 1054;
     pub const END_DVALS14: u16 = 1154;
     pub const FRT_BEGIN: u16 = 35;
+    pub const BEGIN_SORT_STATE: u16 = 530;
+    pub const END_SORT_STATE: u16 = 531;
+    pub const BEGIN_SORT_COND: u16 = 532;
+    pub const END_SORT_COND: u16 = 533;
     pub const BEGIN_CONDITIONAL_FORMATTING14: u16 = 1046;
     pub const END_CONDITIONAL_FORMATTING14: u16 = 1047;
     pub const BEGIN_CF_RULE14: u16 = 1048;
@@ -1506,6 +1510,9 @@ fn worksheet(sheet: &Worksheet, index: usize, plan: &Plan) -> Vec<u8> {
     if let Some(filter) = &sheet.auto_filter {
         auto_filter(&mut out, filter);
     }
+    if let Some(sort) = &sheet.sort_state {
+        sort_state(&mut out, sort);
+    }
     if !sheet.merges.is_empty() {
         record(
             &mut out,
@@ -1757,8 +1764,8 @@ const TOTALS_FUNCTIONS: [&str; 8] = [
 /// `calculated` gives the compiled formula of a calculated column by its
 /// position.
 ///
-/// ponytail: a custom total (`BrtListTrFmla`) and the table's sort state are
-/// not written; the totals cell keeps its own formula.
+/// A custom total keeps its formula in the totals cell, as in xlsx; the
+/// model has no `BrtListTrFmla` to write.
 fn table_part<'a>(
     table: &crate::model::table::Table,
     calculated: impl Fn(usize) -> Option<&'a Compiled>,
@@ -1789,6 +1796,9 @@ fn table_part<'a>(
     record(&mut out, record::BEGIN_LIST, &body);
     if let Some(filter) = &table.auto_filter {
         auto_filter(&mut out, filter);
+    }
+    if let Some(sort) = &table.sort_state {
+        sort_state(&mut out, sort);
     }
     record(
         &mut out,
@@ -2825,7 +2835,56 @@ fn auto_filter(out: &mut Vec<u8>, filter: &crate::model::AutoFilter) {
         out.extend_from_slice(&criteria.unwrap_or_default());
         record(out, record::END_FILTER_COLUMN, &[]);
     }
+    if let Some(sort) = &filter.sort_state {
+        sort_state(out, sort);
+    }
     record(out, record::END_AFILTER, &[]);
+}
+
+/// A sort and its keys (`SORTSTATE`, MS-XLSB 2.4.227 and 2.4.225).
+///
+/// ponytail: a key sorting by an icon of a set Excel 2010 added needs
+/// `BrtBeginSortCond14` and is left out, and any East Asian method reads
+/// back as `stroke`: the record keeps one bit for "not character order".
+fn sort_state(out: &mut Vec<u8>, sort: &crate::model::autofilter::SortState) {
+    let flags = u16::from(sort.column_sort)
+        | u16::from(sort.case_sensitive) << 1
+        | u16::from(sort.sort_method.is_some()) << 2;
+    let mut body = flags.to_le_bytes().to_vec();
+    rfx(&mut body, sort.range);
+    record(out, record::BEGIN_SORT_STATE, &body);
+    for key in &sort.conditions {
+        let (on, union): (u16, [u32; 2]) = match key.sort_by.as_deref() {
+            Some("cellColor") => (1, [key.dxf.unwrap_or(0), 0]),
+            Some("fontColor") => (2, [key.dxf.unwrap_or(0), 0]),
+            Some("icon") => {
+                let Some(set) = key
+                    .icon_set
+                    .as_deref()
+                    .and_then(|name| ICON_SETS.iter().position(|s| *s == name))
+                else {
+                    continue;
+                };
+                (
+                    3,
+                    [
+                        u32::try_from(set).unwrap_or(0),
+                        key.icon_id.unwrap_or(u32::MAX),
+                    ],
+                )
+            }
+            _ => (0, [0, 0]),
+        };
+        let mut body = (u16::from(key.descending) | on << 1).to_le_bytes().to_vec();
+        rfx(&mut body, key.range);
+        for value in union {
+            body.extend_from_slice(&value.to_le_bytes());
+        }
+        nullable_text(&mut body, key.custom_list.as_deref());
+        record(out, record::BEGIN_SORT_COND, &body);
+        record(out, record::END_SORT_COND, &[]);
+    }
+    record(out, record::END_SORT_STATE, &[]);
 }
 
 /// A list of values and dates: `BrtBeginFilters` and what it holds.

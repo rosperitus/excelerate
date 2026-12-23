@@ -8,6 +8,10 @@
   criteria: a list of values and dates, top ten, dynamic, colour and icon,
   and a hidden button. Before, only custom conditions were written, and
   every other filtered column came back unfiltered.
+- xlsb: the saved sort (`sort_state`) of a sheet, an auto filter and a
+  table is written and read back, its keys by value, custom list, cell or
+  font colour and icon. An East Asian sort method reads back as `stroke`:
+  the record keeps one bit for it.
 - xlsb: dynamic arrays are written and read back as dynamic. Before, the
   writer had no metadata part and the reader ignored it, so a spilling
   formula came back as a Ctrl+Shift+Enter array fixed to its last size.

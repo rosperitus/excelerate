@@ -949,3 +949,78 @@ fn rules_that_need_the_record_of_2010_survive_a_round_trip() {
     let back = rewrite(&book);
     assert_eq!(back.sheets()[0].conditional_formats, formats);
 }
+
+#[test]
+fn sort_states_survive_a_round_trip() {
+    use excelerate::model::AutoFilter;
+    use excelerate::model::autofilter::{SortCondition, SortState};
+    use excelerate::model::table::Table;
+    let key = |range: &str| SortCondition::new(Range::parse(range).unwrap());
+    let mut by_value = SortState::new(Range::parse("A2:C9").unwrap());
+    by_value.case_sensitive = true;
+    by_value.conditions = vec![
+        SortCondition {
+            descending: true,
+            ..key("B2:B9")
+        },
+        SortCondition {
+            custom_list: Some("Пн,Вт,Ср".into()),
+            ..key("A2:A9")
+        },
+    ];
+    let mut by_look = SortState::new(Range::parse("E2:G9").unwrap());
+    by_look.conditions = vec![
+        SortCondition {
+            sort_by: Some("cellColor".into()),
+            dxf: Some(0),
+            ..key("E2:E9")
+        },
+        SortCondition {
+            sort_by: Some("fontColor".into()),
+            dxf: Some(0),
+            descending: true,
+            ..key("F2:F9")
+        },
+        SortCondition {
+            sort_by: Some("icon".into()),
+            icon_set: Some("3TrafficLights1".into()),
+            icon_id: Some(2),
+            ..key("G2:G9")
+        },
+    ];
+    let mut across = SortState::new(Range::parse("J1:M3").unwrap());
+    across.column_sort = true;
+    across.sort_method = Some("stroke".into());
+    across.conditions = vec![key("J2:M2")];
+
+    let mut book = Spreadsheet::new();
+    book.styles
+        .differential
+        .push(excelerate::style::DifferentialStyle::default());
+    let sheet = book.sheet_mut(0).unwrap();
+    let mut filter = AutoFilter::new(Range::parse("A1:C9").unwrap());
+    filter.sort_state = Some(by_value.clone());
+    sheet.auto_filter = Some(filter);
+    sheet.sort_state = Some(across.clone());
+    for (i, name) in ["E", "F", "G"].iter().enumerate() {
+        let at = CellRef::parse(&format!("{name}1")).unwrap();
+        sheet.set(at, format!("H{i}"));
+    }
+    let mut table = Table::new(
+        1,
+        "Отсортировано",
+        Range::parse("E1:G9").unwrap(),
+        ["H0", "H1", "H2"],
+    );
+    table.sort_state = Some(by_look.clone());
+    sheet.tables.push(table);
+
+    let back = rewrite(&book);
+    let sheet = &back.sheets()[0];
+    assert_eq!(sheet.sort_state, Some(across));
+    assert_eq!(
+        sheet.auto_filter.as_ref().unwrap().sort_state,
+        Some(by_value)
+    );
+    assert_eq!(sheet.tables[0].sort_state, Some(by_look));
+}

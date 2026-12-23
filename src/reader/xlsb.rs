@@ -27,7 +27,8 @@ use super::xlsx::{find_workbook_part, read_relationships, rels_path_for, resolve
 use super::zipxml;
 use crate::error::{Error, Result};
 use crate::model::autofilter::{
-    AutoFilter, ColumnFilter, CustomFilter, DateGroup, FilterColumn, FilterOperator,
+    AutoFilter, ColumnFilter, CustomFilter, DateGroup, FilterColumn, FilterOperator, SortCondition,
+    SortState,
 };
 use crate::model::{
     CellValue, ColumnRun, DefinedName, Pane, PanePosition, PaneState, RowProperties, Selection,
@@ -118,6 +119,9 @@ mod record {
     pub const RANGE_PROTECTION_ISO: u16 = 680;
     pub const DVAL: u16 = 64;
     pub const DVAL14: u16 = 1053;
+    pub const BEGIN_SORT_STATE: u16 = 530;
+    pub const BEGIN_SORT_COND: u16 = 532;
+    pub const END_AFILTER: u16 = 162;
     pub const BEGIN_CONDITIONAL_FORMATTING14: u16 = 1046;
     pub const BEGIN_CF_RULE14: u16 = 1048;
     pub const DXF: u16 = 507;
@@ -1040,6 +1044,8 @@ fn worksheet(
     let groups = group_formulas(data);
     // A `BrtCellMeta` stands before the cell it marks.
     let mut mark = None;
+    // A sort inside the filter's records is the filter's.
+    let mut in_filter = false;
     let mut marked = Vec::new();
 
     let mut sheet = Worksheet::default();
@@ -1074,8 +1080,16 @@ fn worksheet(
                     sheet.view.selections.push(selection);
                 }
             }
-            record::BEGIN_AFILTER..=record::DATE_GROUP_ITEM => {
-                filter_record(&mut sheet.auto_filter, id, body);
+            record::BEGIN_AFILTER..=record::DATE_GROUP_ITEM
+            | record::BEGIN_SORT_STATE
+            | record::BEGIN_SORT_COND => {
+                filter_or_sort(
+                    &mut sheet.auto_filter,
+                    &mut sheet.sort_state,
+                    &mut in_filter,
+                    id,
+                    body,
+                );
             }
             record::COL_INFO => column_info(&mut sheet, body),
             record::MERGE_CELL => {
@@ -1453,8 +1467,9 @@ fn sheet_tables<R: Read + Seek>(
     tables
 }
 
-fn table_part(data: &[u8], context: &Context) -> Option<crate::model::table::Table> {
-    use crate::model::table::{Table, TableColumn, TableStyle};
+/// A `BrtBeginListCol`: the column's id, its total and its three texts
+/// (name, caption, the total row's label).
+fn list_column(body: &[u8]) -> Option<crate::model::table::TableColumn> {
     /// The aggregate functions of a total row, numbered from 1.
     const TOTALS: [&str; 9] = [
         "average",
@@ -1467,7 +1482,36 @@ fn table_part(data: &[u8], context: &Context) -> Option<crate::model::table::Tab
         "var",
         "custom",
     ];
+    let index = usize::try_from(u32_at(body, 4)?).ok()?;
+    let mut at = 24;
+    let mut texts = [None, None, None];
+    for text in &mut texts {
+        if u32_at(body, at)? == u32::MAX {
+            at += 4;
+        } else {
+            let (value, end) = wide_string(body, at)?;
+            *text = Some(value);
+            at = end;
+        }
+    }
+    let [name, caption, total] = texts;
+    Some(crate::model::table::TableColumn {
+        id: u32_at(body, 0)?,
+        name: caption.or(name).unwrap_or_default(),
+        totals_row_function: index
+            .checked_sub(1)
+            .and_then(|i| TOTALS.get(i))
+            .map(|f| (*f).to_owned()),
+        totals_row_label: total.filter(|_| index == 0),
+        calculated_formula: None,
+    })
+}
+
+fn table_part(data: &[u8], context: &Context) -> Option<crate::model::table::Table> {
+    use crate::model::table::{Table, TableStyle};
     let mut table: Option<Table> = None;
+    // A sort inside the filter's records is the filter's.
+    let mut in_filter = false;
     for (id, body) in records(data) {
         if id == record::BEGIN_LIST {
             let range = rfx(body, 0)?;
@@ -1495,34 +1539,18 @@ fn table_part(data: &[u8], context: &Context) -> Option<crate::model::table::Tab
             continue;
         };
         match id {
-            record::BEGIN_AFILTER..=record::DATE_GROUP_ITEM => {
-                filter_record(&mut table.auto_filter, id, body);
+            record::BEGIN_AFILTER..=record::DATE_GROUP_ITEM
+            | record::BEGIN_SORT_STATE
+            | record::BEGIN_SORT_COND => {
+                filter_or_sort(
+                    &mut table.auto_filter,
+                    &mut table.sort_state,
+                    &mut in_filter,
+                    id,
+                    body,
+                );
             }
-            record::BEGIN_LIST_COL => {
-                let index = usize::try_from(u32_at(body, 4)?).ok()?;
-                let mut at = 24;
-                let mut texts = [None, None, None];
-                for text in &mut texts {
-                    if u32_at(body, at)? == u32::MAX {
-                        at += 4;
-                    } else {
-                        let (value, end) = wide_string(body, at)?;
-                        *text = Some(value);
-                        at = end;
-                    }
-                }
-                let [name, caption, total] = texts;
-                table.columns.push(TableColumn {
-                    id: u32_at(body, 0)?,
-                    name: caption.or(name).unwrap_or_default(),
-                    totals_row_function: index
-                        .checked_sub(1)
-                        .and_then(|i| TOTALS.get(i))
-                        .map(|f| (*f).to_owned()),
-                    totals_row_label: total.filter(|_| index == 0),
-                    calculated_formula: None,
-                });
-            }
+            record::BEGIN_LIST_COL => table.columns.push(list_column(body)?),
             record::LIST_CC_FMLA => {
                 // A flag byte, then the formula; its references carry their
                 // own coordinates, so the base is only a formality.
@@ -2245,6 +2273,72 @@ fn filter_record(filter: &mut Option<AutoFilter>, id: u16, body: &[u8]) {
         }
         _ => {}
     }
+}
+
+/// A record of an auto filter or a sort. A sort belongs to the filter
+/// while the filter's records are open, else to the sheet or the table.
+fn filter_or_sort(
+    filter: &mut Option<AutoFilter>,
+    own: &mut Option<SortState>,
+    in_filter: &mut bool,
+    id: u16,
+    body: &[u8],
+) {
+    if id != record::BEGIN_SORT_STATE && id != record::BEGIN_SORT_COND {
+        *in_filter = id != record::END_AFILTER;
+        filter_record(filter, id, body);
+        return;
+    }
+    let sort = match filter {
+        Some(filter) if *in_filter => &mut filter.sort_state,
+        _ => own,
+    };
+    sort_record(sort, id, body);
+}
+
+/// A `BrtBeginSortState` opens a sort; each `BrtBeginSortCond` adds a key.
+fn sort_record(sort: &mut Option<SortState>, id: u16, body: &[u8]) {
+    if id == record::BEGIN_SORT_STATE {
+        let (Some(flags), Some(range)) = (u16_at(body, 0), rfx(body, 2)) else {
+            return;
+        };
+        let mut state = SortState::new(range);
+        state.column_sort = flags & 1 != 0;
+        state.case_sensitive = flags & 2 != 0;
+        state.sort_method = (flags & 4 != 0).then(|| "stroke".to_owned());
+        *sort = Some(state);
+        return;
+    }
+    let (Some(state), Some(flags), Some(range)) = (sort.as_mut(), u16_at(body, 0), rfx(body, 2))
+    else {
+        return;
+    };
+    let mut key = SortCondition::new(range);
+    key.descending = flags & 1 != 0;
+    let (first, second) = (u32_at(body, 18), u32_at(body, 22));
+    match (flags >> 1) & 0x0F {
+        1 | 2 => {
+            key.sort_by = Some(
+                if flags >> 1 & 0x0F == 1 {
+                    "cellColor"
+                } else {
+                    "fontColor"
+                }
+                .to_owned(),
+            );
+            key.dxf = first;
+        }
+        3 => {
+            key.sort_by = Some("icon".to_owned());
+            key.icon_set = first
+                .and_then(|s| ICON_SETS.get(s as usize))
+                .map(|s| (*s).to_owned());
+            key.icon_id = second.filter(|i| *i != u32::MAX);
+        }
+        _ => {}
+    }
+    key.custom_list = nullable_string(body, 26).and_then(|(text, _)| text);
+    state.conditions.push(key);
 }
 
 /// A `BrtAFilterDateGroupItem`: a date down to the part `dntChecked` names.

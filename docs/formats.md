@@ -336,7 +336,7 @@ from their tokens, shared and array formulas expanded onto every cell that
 uses them), defined names, the full cell style - number format, font, fill,
 borders, alignment, protection - row heights and hidden rows, column widths,
 merges, the saved view (frozen panes, scroll position, selection), the auto
-filter, sheet visibility, hyperlinks, sheet protection and protected ranges
+filter, the saved sort of a sheet, a filter or a table, sheet visibility, hyperlinks, sheet protection and protected ranges
 with either kind of password (a range's list of Windows accounts aside), headers and footers, page breaks, the tab colour and the outline
 and fit-to-page flags, data validation, conditional formatting with its
 styles, tables, notes, pivot tables and their caches, the theme, and the
