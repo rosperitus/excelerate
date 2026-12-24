@@ -1,7 +1,8 @@
 //! Builds the xlsb workbooks that ask Excel whether it takes what this
 //! crate writes into BIFF12 without a sample saved by Excel to check
-//! against: pivot field grouping, the page setup, threaded comments. One
-//! question per file, so a refusal names its cause.
+//! against: pivot field grouping, the page setup, threaded comments, and
+//! the iteration settings (in xls too). One question per file, so a refusal
+//! names its cause.
 //!
 //! `cargo run --release --example probe_xlsb -- /tmp/probe-xlsb`
 //!
@@ -20,7 +21,7 @@ use excelerate::model::{
     Spreadsheet, TextRun, Worksheet,
 };
 use excelerate::shared::date::{DateTime, Epoch, to_serial};
-use excelerate::writer::{write_xlsb, write_xlsx};
+use excelerate::writer::{write_xls, write_xlsb, write_xlsx};
 use excelerate::{CellRef, Col, Range, Row};
 
 type Fallible = Result<(), Box<dyn std::error::Error>>;
@@ -60,6 +61,7 @@ fn main() -> Fallible {
     grouped(&dir, "xlsb-group-items.xlsb", 3, items)?;
     printing(&dir)?;
     threaded(&dir)?;
+    iteration(&dir)?;
     println!("Файлы лежат в {dir}");
     Ok(())
 }
@@ -279,5 +281,22 @@ fn threaded(dir: &str) -> Fallible {
     });
     write_xlsb(&book, format!("{dir}/xlsb-threaded.xlsb"))?;
     write_xlsx(&book, format!("{dir}/xlsx-threaded.xlsx"))?;
+    Ok(())
+}
+
+/// Iterative calculation on, at most 50 steps or a change under 0.01, with
+/// a loop that converges: `A1 = (A1 + 10) / 2` reaches 10. As xls and xlsb.
+fn iteration(dir: &str) -> Fallible {
+    let mut book = Spreadsheet::empty();
+    let mut sheet = Worksheet::new("Loop")?;
+    sheet.set(at("A1"), CellValue::formula("(A1+10)/2"));
+    book.add_sheet(sheet)?;
+    book.calculation_properties = vec![
+        ("iterate".into(), "1".into()),
+        ("iterateCount".into(), "50".into()),
+        ("iterateDelta".into(), "0.01".into()),
+    ];
+    write_xls(&book, format!("{dir}/xls-iteration.xls"))?;
+    write_xlsb(&book, format!("{dir}/xlsb-iteration.xlsb"))?;
     Ok(())
 }
