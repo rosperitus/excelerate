@@ -83,6 +83,7 @@ mod record {
     pub const BEGIN_PIVOT_CACHE_ID: u16 = 386;
     pub const END_BOOK: u16 = 132;
     pub const WB_PROP: u16 = 153;
+    pub const CALC_PROP: u16 = 157;
     pub const SUP_SELF: u16 = 357;
     pub const SUP_BOOK_SRC: u16 = 355;
     pub const SUP_SAME: u16 = 356;
@@ -207,6 +208,7 @@ pub fn read_xlsb_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> R
     let mut book = Spreadsheet::empty();
     book.styles = styles;
     book.epoch = header.epoch;
+    book.calculation_properties.clone_from(&header.calc);
     // The theme is the same XML part as in xlsx; without it a theme colour
     // would be read against Office's and written back against it too.
     if let Some(r) = rels.values().find(|r| r.kind.ends_with("/theme")) {
@@ -987,6 +989,50 @@ impl NameRecord {
 }
 
 /// What `workbook.bin` says.
+/// A `BrtCalcProp`: the calculation mode, iteration and the flags, as the
+/// `<calcPr>` attributes that say the same, each only where it is not the
+/// schema's default. The engine id is left out: it names the program that
+/// last calculated, and a writer states its own.
+fn calc_properties(body: &[u8]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut put = |key: &str, value: String| out.push((key.to_owned(), value));
+    match u32_at(body, 4) {
+        Some(0) => put("calcMode", "manual".into()),
+        Some(2) => put("calcMode", "autoNoTable".into()),
+        _ => {}
+    }
+    let flags = u16_at(body, 24).unwrap_or(0x006A);
+    if flags & 0x01 != 0 {
+        put("fullCalcOnLoad", "1".into());
+    }
+    if flags & 0x02 == 0 {
+        put("refMode", "R1C1".into());
+    }
+    if flags & 0x04 != 0 {
+        put("iterate", "1".into());
+        if let Some(n) = u32_at(body, 8).filter(|&n| n > 0 && n != 100) {
+            put("iterateCount", n.to_string());
+        }
+        if let Some(d) = f64_at(body, 12)
+            .filter(|d| d.is_finite() && *d > 0.0 && (*d - 0.001).abs() > f64::EPSILON)
+        {
+            put("iterateDelta", d.to_string());
+        }
+    }
+    if flags & 0x08 == 0 {
+        put("fullPrecision", "0".into());
+    }
+    if flags & 0x40 == 0 {
+        put("concurrentCalc", "0".into());
+    }
+    if flags & 0x80 != 0
+        && let Some(n) = u32_at(body, 20)
+    {
+        put("concurrentManualCount", n.to_string());
+    }
+    out
+}
+
 struct WorkbookHeader {
     epoch: Epoch,
     sheets: Vec<SheetEntry>,
@@ -995,6 +1041,8 @@ struct WorkbookHeader {
     books: Vec<Book>,
     /// Each pivot cache's id and the relationship to its definition.
     caches: Vec<(u32, String)>,
+    /// `BrtCalcProp` as the attributes of `<calcPr>` it means.
+    calc: Vec<(String, String)>,
 }
 
 fn workbook(data: &[u8]) -> Result<WorkbookHeader> {
@@ -1005,6 +1053,7 @@ fn workbook(data: &[u8]) -> Result<WorkbookHeader> {
         externs: Vec::new(),
         books: Vec::new(),
         caches: Vec::new(),
+        calc: Vec::new(),
     };
     for (id, body) in records(data) {
         match id {
@@ -1019,6 +1068,7 @@ fn workbook(data: &[u8]) -> Result<WorkbookHeader> {
                     header.epoch = Epoch::Mac1904;
                 }
             }
+            record::CALC_PROP => header.calc = calc_properties(body),
             record::BEGIN_PIVOT_CACHE_ID => {
                 if let (Some(id), Some((rel_id, _))) = (u32_at(body, 0), wide_string(body, 4)) {
                     header.caches.push((id, rel_id));

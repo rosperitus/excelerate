@@ -1252,3 +1252,28 @@ fn threaded_comments_travel_through_xlsb() {
     excelerate::writer::xlsx::write_xlsx_to(&back, &mut bytes).unwrap();
     check(&excelerate::reader::xlsx::read_xlsx_from(Cursor::new(bytes.into_inner())).unwrap());
 }
+
+/// The calculation settings: iteration, the mode and the flags of
+/// `BrtCalcProp` read back as the `<calcPr>` attributes they were; a book
+/// that sets none reads back with none.
+#[test]
+fn calculation_settings_survive_a_round_trip() {
+    let mut book = Spreadsheet::new();
+    book.calculation_properties = [
+        ("calcMode", "manual"),
+        ("fullCalcOnLoad", "1"),
+        ("refMode", "R1C1"),
+        ("iterate", "1"),
+        ("iterateCount", "50"),
+        ("iterateDelta", "0.01"),
+        ("fullPrecision", "0"),
+        ("concurrentCalc", "0"),
+        ("concurrentManualCount", "4"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect();
+    let back = rewrite(&book);
+    assert_eq!(back.calculation_properties, book.calculation_properties);
+    assert_eq!(rewrite(&Spreadsheet::new()).calculation_properties, []);
+}

@@ -32,6 +32,12 @@
   an xlsb, written and read as the XML parts they are in xlsx. Before,
   only the legacy note beside each thread survived.
 
+- xlsb: the calculation settings are written and read back: manual mode,
+  iteration with its limits, recalculation on opening, R1C1 references,
+  precision as displayed, the thread count. Before, the writer always
+  wrote Excel's defaults and the reader ignored the record, so an
+  iterating workbook stopped iterating on the way through xlsb.
+
 - xls: a sheet keeps every picture and form control it draws, up to the
   65 535 the object id allows. Before, the writer gave a drawing one cluster
   of shape ids and dropped every object past the 1022nd without a word.

@@ -1391,16 +1391,7 @@ fn workbook(book: &Spreadsheet, plan: &Plan) -> Vec<u8> {
     for function in &plan.links.add_ins {
         record(&mut out, record::NAME, &function_name(function));
     }
-    // Recalculation as Excel sets it: automatic, a hundred iterations of
-    // 0.001 when they are on, one thread more than none.
-    let mut calc = Vec::with_capacity(26);
-    calc.extend_from_slice(&0u32.to_le_bytes());
-    calc.extend_from_slice(&1u32.to_le_bytes());
-    calc.extend_from_slice(&100u32.to_le_bytes());
-    calc.extend_from_slice(&0.001f64.to_le_bytes());
-    calc.extend_from_slice(&1i32.to_le_bytes());
-    calc.extend_from_slice(&0x006Au16.to_le_bytes());
-    record(&mut out, record::CALC_PROP, &calc);
+    record(&mut out, record::CALC_PROP, &calc_prop(book));
     // Each pivot cache by its id and the relationship `workbook_rels` gives
     // it: after the sheets and the three fixed parts.
     if !book.pivot_caches.is_empty() {
@@ -3500,6 +3491,56 @@ fn workbook_rels(book: &Spreadsheet) -> String {
     }
     s.push_str("</Relationships>");
     s
+}
+
+/// `BrtCalcProp` from the `<calcPr>` attributes, Excel's own where the
+/// book states none: automatic, a hundred iterations of 0.001 when they
+/// are on, A1 references, full precision, calculation on every processor.
+/// The engine id stays 0, so Excel recalculates the book when it opens it.
+fn calc_prop(book: &Spreadsheet) -> Vec<u8> {
+    let get = |key: &str| {
+        book.calculation_properties
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    };
+    let on = |key: &str| matches!(get(key), Some("1" | "true"));
+    let off = |key: &str| matches!(get(key), Some("0" | "false"));
+    let mode: u32 = match get("calcMode") {
+        Some("manual") => 0,
+        Some("autoNoTable") => 2,
+        _ => 1,
+    };
+    let iteration = super::iteration(book);
+    let (count, delta) = iteration.unwrap_or((100, 0.001));
+    let threads = get("concurrentManualCount").and_then(|v| v.parse::<u32>().ok());
+    let mut flags: u16 = 0x02 | 0x08 | 0x20 | 0x40;
+    for (set, bit) in [
+        (on("fullCalcOnLoad"), 0x01),
+        (iteration.is_some(), 0x04),
+        (threads.is_some(), 0x80),
+    ] {
+        if set {
+            flags |= bit;
+        }
+    }
+    for (clear, bit) in [
+        (get("refMode") == Some("R1C1"), 0x02),
+        (off("fullPrecision"), 0x08),
+        (off("concurrentCalc"), 0x40),
+    ] {
+        if clear {
+            flags &= !bit;
+        }
+    }
+    let mut calc = Vec::with_capacity(26);
+    calc.extend_from_slice(&0u32.to_le_bytes());
+    calc.extend_from_slice(&mode.to_le_bytes());
+    calc.extend_from_slice(&u32::from(count).to_le_bytes());
+    calc.extend_from_slice(&delta.to_le_bytes());
+    calc.extend_from_slice(&threads.unwrap_or(1).to_le_bytes());
+    calc.extend_from_slice(&flags.to_le_bytes());
+    calc
 }
 
 fn has_dynamic_arrays(book: &Spreadsheet) -> bool {
