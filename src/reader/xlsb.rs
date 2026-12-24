@@ -12,13 +12,14 @@
 //!
 //! Read-only, and only what a reader is asked for most: values, formulas,
 //! shared strings, number formats, column widths, merges, sheet visibility,
-//! defined names, hyperlinks, protection and protected ranges, headers and footers, page breaks,
-//! data validations, conditional formats and their differential styles,
-//! tables, notes, pivot tables and their caches, the theme. Drawings and
-//! the VML behind notes are the XML parts xlsx has: charts, pictures and
-//! shapes are read from them as the xlsx reader reads them, and the parts
-//! are carried. Everything else a package carries - slicers, threaded
-//! comments - is left behind.
+//! defined names, hyperlinks, protection and protected ranges, headers and
+//! footers, page breaks, margins, page and print setup, data validations,
+//! conditional formats and their differential styles, tables, notes, pivot
+//! tables and their caches, the theme. Drawings, the VML behind notes,
+//! printer settings and threaded comments with their authors are the XML
+//! parts xlsx has: charts, pictures and shapes are read from them as the
+//! xlsx reader reads them, and the parts are carried. Slicers, which are
+//! binary parts here, are left behind.
 
 mod pivot;
 
@@ -264,20 +265,37 @@ pub fn read_xlsb_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> R
         .collect();
     book.pivot_caches = caches.into_iter().map(|(cache, _)| cache).collect();
     book.properties = super::xlsx::package_properties(&mut zip);
-    let roots: Vec<String> = book
-        .sheets()
-        .iter()
-        .flat_map(|s| s.attachments.iter().map(|a| a.target.clone()))
-        .collect();
-    if !roots.is_empty() {
-        let types = super::xlsx::read_content_types(&mut zip);
-        super::xlsx::carry(&mut zip, &roots, &types, &mut book.parts);
-    }
+    carry_book_parts(&mut zip, &rels, base, &mut book);
     Ok(book)
 }
 
-/// The parts a sheet carries: the drawing, the VML and the printer's own
-/// settings, which are the same bytes in xlsx. What else a sheet points at
+/// Carries the XML parts the sheets attach, and the authors of threaded
+/// comments, which hang off the workbook: the same parts as in xlsx.
+fn carry_book_parts<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    rels: &HashMap<String, super::xlsx::Relationship>,
+    base: &str,
+    book: &mut Spreadsheet,
+) {
+    book.attachments = super::xlsx::attachments(rels, base, &[])
+        .into_iter()
+        .filter(|a| a.role() == "person")
+        .collect();
+    let roots: Vec<String> = book
+        .sheets()
+        .iter()
+        .flat_map(|s| s.attachments.iter())
+        .chain(&book.attachments)
+        .map(|a| a.target.clone())
+        .collect();
+    if !roots.is_empty() {
+        let types = super::xlsx::read_content_types(zip);
+        super::xlsx::carry(zip, &roots, &types, &mut book.parts);
+    }
+}
+
+/// The parts a sheet carries: the drawing, the VML, the printer's own
+/// settings and the threaded comments, which are the same bytes in xlsx. What else a sheet points at
 /// is binary here and means nothing to an xlsx. The page setup's printer
 /// settings, read as a relationship id, become the part's path.
 fn carry_parts(
@@ -287,7 +305,12 @@ fn carry_parts(
 ) {
     sheet.attachments = super::xlsx::attachments(rels, folder, &[])
         .into_iter()
-        .filter(|a| matches!(a.role(), "drawing" | "vmlDrawing" | "printerSettings"))
+        .filter(|a| {
+            matches!(
+                a.role(),
+                "drawing" | "vmlDrawing" | "printerSettings" | "threadedComment"
+            )
+        })
         .collect();
     sheet.page_setup.printer_settings = sheet
         .page_setup

@@ -28,6 +28,10 @@
   Before, a grouped field went out and came back ungrouped. A calculated
   field's formula is still left out.
 
+- xlsb: threaded comments and the list of their authors travel through
+  an xlsb, written and read as the XML parts they are in xlsx. Before,
+  only the legacy note beside each thread survived.
+
 - xls: a sheet keeps every picture and form control it draws, up to the
   65 535 the object id allows. Before, the writer gave a drawing one cluster
   of shape ids and dropped every object past the 1022nd without a word.

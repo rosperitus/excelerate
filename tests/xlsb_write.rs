@@ -1191,3 +1191,64 @@ fn printing_survives_a_round_trip() {
     assert_eq!(back.sheets()[0].page_setup, PageSetup::default());
     assert_eq!(back.sheets()[0].margins, PageMargins::default());
 }
+
+/// Threaded comments and their authors are XML parts in xlsb as in xlsx:
+/// they travel through an xlsb, and on into an xlsx, as they came.
+#[test]
+fn threaded_comments_travel_through_xlsb() {
+    use excelerate::model::{Attachment, Comment, OpaquePart};
+    const THREADS: &str = "xl/threadedComments/threadedComment1.xml";
+    const PERSONS: &str = "xl/persons/person.xml";
+    const NS: &str = "http://schemas.microsoft.com/office/2017/10/relationships/";
+    let mut book = Spreadsheet::empty();
+    let mut sheet = Worksheet::new("Notes").unwrap();
+    // The legacy note Excel keeps beside a thread, authored by its id.
+    sheet.comments.insert(
+        at("A1"),
+        Comment {
+            author: "tc={00000000-0001-0000-0000-000000000000}".into(),
+            text: vec![TextRun {
+                text: "Looks wrong".into(),
+                font: None,
+            }],
+            visible: false,
+            size: None,
+        },
+    );
+    sheet.attachments.push(Attachment {
+        kind: format!("{NS}threadedComment"),
+        target: THREADS.into(),
+    });
+    book.add_sheet(sheet).unwrap();
+    book.attachments.push(Attachment {
+        kind: format!("{NS}person"),
+        target: PERSONS.into(),
+    });
+    book.parts.push(OpaquePart {
+        path: THREADS.into(),
+        content_type: Some("application/vnd.ms-excel.threadedcomments+xml".into()),
+        data: b"<ThreadedComments/>".to_vec(),
+    });
+    book.parts.push(OpaquePart {
+        path: PERSONS.into(),
+        content_type: Some("application/vnd.ms-excel.person+xml".into()),
+        data: b"<personList/>".to_vec(),
+    });
+
+    let check = |back: &Spreadsheet| {
+        let sheet = &back.sheets()[0];
+        assert!(sheet.attachments.iter().any(|a| a.target == THREADS));
+        assert!(back.attachments.iter().any(|a| a.target == PERSONS));
+        for (path, data) in [(THREADS, "<ThreadedComments/>"), (PERSONS, "<personList/>")] {
+            let part = back.parts.iter().find(|p| p.path == path).unwrap();
+            assert_eq!(part.data, data.as_bytes());
+            assert!(part.content_type.is_some(), "{path}");
+        }
+        assert_eq!(sheet.comments.len(), 1);
+    };
+    let back = rewrite(&book);
+    check(&back);
+    let mut bytes = Cursor::new(Vec::new());
+    excelerate::writer::xlsx::write_xlsx_to(&back, &mut bytes).unwrap();
+    check(&excelerate::reader::xlsx::read_xlsx_from(Cursor::new(bytes.into_inner())).unwrap());
+}

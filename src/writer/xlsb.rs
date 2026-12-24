@@ -3317,17 +3317,27 @@ impl RelIds {
 }
 
 /// The parts of a sheet that xlsb keeps as xlsx does: its drawing, the VML
-/// that places its notes, and the printer's own settings, which are bytes
-/// of the printer driver in both. Everything they point at comes along.
+/// that places its notes, the printer's own settings, which are bytes of
+/// the printer driver in both, and the threaded comments, which xlsb keeps
+/// as XML (their legacy notes are the comments part this writer makes).
+/// Everything they point at comes along.
 ///
-/// ponytail: the rest of what a sheet carries (a slicer, a threaded comment,
-/// a pivot table) is binary in xlsb or hangs off a record this writer does
-/// not make, and is left out.
+/// ponytail: the rest of what a sheet carries (a slicer, a timeline) is
+/// binary in xlsb and hangs off records this writer does not make, and is
+/// left out; translating Excel 2010's slicer records takes a sample saved
+/// by Excel to check against.
 fn carried_of(sheet: &Worksheet) -> impl Iterator<Item = &crate::model::Attachment> {
-    sheet
-        .attachments
-        .iter()
-        .filter(|a| matches!(a.role(), "drawing" | "vmlDrawing" | "printerSettings"))
+    sheet.attachments.iter().filter(|a| {
+        matches!(
+            a.role(),
+            "drawing" | "vmlDrawing" | "printerSettings" | "threadedComment"
+        )
+    })
+}
+
+/// The workbook's carried attachments: the authors of threaded comments.
+fn carried_of_book(book: &Spreadsheet) -> impl Iterator<Item = &crate::model::Attachment> {
+    book.attachments.iter().filter(|a| a.role() == "person")
 }
 
 /// Every carried part the sheets reach, their relationship parts included,
@@ -3336,7 +3346,9 @@ fn carried_parts(book: &Spreadsheet) -> Vec<&crate::model::OpaquePart> {
     let mut queue: Vec<String> = book
         .sheets()
         .iter()
-        .flat_map(|sheet| carried_of(sheet).map(|a| a.target.clone()))
+        .flat_map(carried_of)
+        .chain(carried_of_book(book))
+        .map(|a| a.target.clone())
         .collect();
     let mut out: Vec<&crate::model::OpaquePart> = Vec::new();
     while let Some(path) = queue.pop() {
@@ -3474,6 +3486,16 @@ fn workbook_rels(book: &Spreadsheet) -> String {
             s,
             r#"<Relationship Id="rId{}" Type="{REL}/sheetMetadata" Target="metadata.bin"/>"#,
             sheets + 4 + book.pivot_caches.len()
+        );
+    }
+    let next = sheets + 4 + book.pivot_caches.len() + usize::from(has_dynamic_arrays(book));
+    for (i, attached) in carried_of_book(book).enumerate() {
+        let _ = write!(
+            s,
+            r#"<Relationship Id="rId{}" Type="{}" Target="{}"/>"#,
+            next + i,
+            escape(&attached.kind),
+            escape(&super::xlsx::relative_target("xl", &attached.target))
         );
     }
     s.push_str("</Relationships>");
