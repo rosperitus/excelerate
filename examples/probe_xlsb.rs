@@ -1,8 +1,8 @@
 //! Builds the xlsb workbooks that ask Excel whether it takes what this
 //! crate writes into BIFF12 without a sample saved by Excel to check
 //! against: pivot field grouping, the page setup, threaded comments, and
-//! the iteration settings (in xls too). One question per file, so a refusal
-//! names its cause.
+//! the iteration settings (in xls and ODS too). One question per file, so a
+//! refusal names its cause.
 //!
 //! `cargo run --release --example probe_xlsb -- /tmp/probe-xlsb`
 //!
@@ -21,7 +21,7 @@ use excelerate::model::{
     Spreadsheet, TextRun, Worksheet,
 };
 use excelerate::shared::date::{DateTime, Epoch, to_serial};
-use excelerate::writer::{write_xls, write_xlsb, write_xlsx};
+use excelerate::writer::{write_ods, write_xls, write_xlsb, write_xlsx};
 use excelerate::{CellRef, Col, Range, Row};
 
 type Fallible = Result<(), Box<dyn std::error::Error>>;
@@ -285,7 +285,8 @@ fn threaded(dir: &str) -> Fallible {
 }
 
 /// Iterative calculation on, at most 50 steps or a change under 0.01, with
-/// a loop that converges: `A1 = (A1 + 10) / 2` reaches 10. As xls and xlsb.
+/// a loop that converges: `A1 = (A1 + 10) / 2` reaches 10. As xls, xlsb and
+/// ODS.
 fn iteration(dir: &str) -> Fallible {
     let mut book = Spreadsheet::empty();
     let mut sheet = Worksheet::new("Loop")?;
@@ -298,5 +299,6 @@ fn iteration(dir: &str) -> Fallible {
     ];
     write_xls(&book, format!("{dir}/xls-iteration.xls"))?;
     write_xlsb(&book, format!("{dir}/xlsb-iteration.xlsb"))?;
+    write_ods(&book, format!("{dir}/ods-iteration.ods"))?;
     Ok(())
 }
