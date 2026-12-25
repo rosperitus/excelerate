@@ -2976,8 +2976,9 @@ fn link_for(book: &Spreadsheet, file: &str) -> Option<usize> {
 /// formula.
 ///
 /// Only what the formula spells out is seen: a reference `OFFSET` or
-/// `INDIRECT` builds at evaluation time is not, except `INDIRECT` of literal
-/// text, whose target is known before anything is computed. A reference to
+/// `INDIRECT` builds at evaluation time is not, except where its text can be
+/// told before the pass: a literal, a cell's stored text, or an expression
+/// over stored values such as `"Data"&B1`. A reference to
 /// another workbook is left out. The other direction, the formulas reading a
 /// cell, is [`Dependencies::readers`].
 #[must_use]
@@ -3082,7 +3083,8 @@ pub fn recalculate_from_with(
 /// describe it.
 ///
 /// A name that stands for ranges is read like those ranges. `INDIRECT` handed
-/// a literal text adds what it points at as well: the formula stays `always`
+/// a text known before the pass (see [`Refs::text_of`]) adds what it points
+/// at as well: the formula stays `always`
 /// (the function is volatile), but the order of a pass knows to compute those
 /// cells first; without it every engine of a parallel pass computed them
 /// again for itself.
@@ -3178,6 +3180,9 @@ pub(crate) struct Refs<'b> {
     at: Option<CellRef>,
     names: HashMap<(usize, String), NameReads>,
     depth: usize,
+    /// Computes an `INDIRECT` argument put together from pieces, on the
+    /// results stored in the book; made on first need.
+    engine: Option<Engine<'b>>,
 }
 
 impl<'b> Refs<'b> {
@@ -3187,14 +3192,15 @@ impl<'b> Refs<'b> {
             at: None,
             names: HashMap::new(),
             depth: 0,
+            engine: None,
         }
     }
 
-    /// The text an argument spells before anything is computed: a literal, or
-    /// what a single cell holds - its cached result, if it is a formula. Only
-    /// the order of a pass rests on it, so a stale cache costs work, never a
-    /// wrong answer.
-    fn text_of(&self, own_sheet: usize, arg: &Expr) -> Option<String> {
+    /// The text an argument spells before anything is computed: a literal,
+    /// what a single cell holds - its cached result, if it is a formula - or
+    /// an expression worked out on those stored results. Only the order of a
+    /// pass rests on it, so a stale cache costs work, never a wrong answer.
+    fn text_of(&mut self, own_sheet: usize, arg: &Expr) -> Option<String> {
         match arg {
             Expr::Text(text) => Some(text.clone()),
             Expr::Range { sheet, range, .. } if range.start == range.end => {
@@ -3212,6 +3218,20 @@ impl<'b> Refs<'b> {
                         CellValue::Text(text) => Some(text.to_string()),
                         _ => None,
                     },
+                    _ => None,
+                }
+            }
+            // `"aws."&B12`: computed the way the cell itself is computed, but
+            // reading the stored results of other formulas rather than
+            // recomputing them.
+            Expr::Binary(..) | Expr::Call { .. } => {
+                let at = self.at?;
+                let book = self.book;
+                let engine = self
+                    .engine
+                    .get_or_insert_with(|| Engine::new(book).on_stored_results());
+                match engine.eval_tree(Origin::new(own_sheet, at), arg) {
+                    Value::Text(text) => Some(text),
                     _ => None,
                 }
             }
@@ -3235,8 +3255,9 @@ impl<'b> Refs<'b> {
             .book
             .defined_names
             .iter()
+            .filter(|n| n.sheet.is_none_or(|own| own == sheet))
             .filter(|n| n.name.eq_ignore_ascii_case(name) || n.name.to_lowercase() == key.1)
-            .min_by_key(|n| n.sheet != Some(sheet));
+            .min_by_key(|n| n.sheet.is_none());
         let mut out = Vec::new();
         let mut dynamic = defined.is_none();
         if let Some(expr) = defined.and_then(|n| parse(&n.formula).ok()) {

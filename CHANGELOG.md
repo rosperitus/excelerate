@@ -80,6 +80,17 @@
   format, grand totals, style. The cache goes without records and refreshes
   on load; a field's grouping is neither written nor read.
 
+### Fixed
+
+- Recalculation orders the formulas behind `INDIRECT` of a text put together
+  from pieces, `INDIRECT("data."&B1)`, working the text out on stored values,
+  and a defined name scoped to one sheet no longer hides the workbook's name
+  of the same spelling from the dependency index on other sheets. Either gap
+  let every thread of a parallel pass compute the same chain for itself: a
+  full recalculation of a 650 000-formula workbook went from 6.9 to 3.7 s, an
+  edit from 6.5 to 3.7 s, with the same values. `precedents` follows such an
+  `INDIRECT` too.
+
 ## 0.22.0
 
 ### Added
