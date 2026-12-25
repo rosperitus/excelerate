@@ -10,6 +10,15 @@
   0.66 s instead of 1.08, another with 53 MB of strings in 0.48 s instead
   of 0.63; the peak memory is the same. Smaller tables, and every table
   under wasm, are read as before.
+- A workbook with two or more sheet parts of a megabyte or more reads its
+  sheets on several threads, each through its own view of the package,
+  which is read into memory whole for that (its compressed size). The
+  threads are shared out: sheets read side by side cut their rows into
+  pieces only with the cores left over. Progress is reported in sheet
+  order as before, and the first sheet in order that fails is the error.
+  The 650 000-formula workbook of 23 sheets reads in 0.17 s instead of
+  0.64, its peak memory 15 MB higher. Streamed reads (`row_sink`) and wasm
+  read one sheet at a time.
 
 ## 0.23.0
 

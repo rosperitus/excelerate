@@ -215,11 +215,7 @@ pub fn read_bytes_limited_with(
 
     let mut book = match format {
         Format::Xlsx => {
-            return super::xlsx::read_xlsx_from_with(
-                std::io::Cursor::new(bytes),
-                max_expanded,
-                options,
-            );
+            return super::xlsx::read_xlsx_slice(bytes, max_expanded, options);
         }
         Format::Xlsb => {
             super::xlsb::read_xlsb_from_limited(std::io::Cursor::new(bytes), max_expanded)

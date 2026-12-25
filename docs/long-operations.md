@@ -125,7 +125,9 @@ Measured on a 67 MB workbook of 9,000,602 cells on one sheet, release build:
 Around 80 bytes per cell after reading. Both steps use up to sixteen threads
 on a sheet this size: the rows of a sheet part past 8 MB and the strings of
 a shared string table past 8 MB are parsed in pieces, and a part past 4 MB
-is compressed in pieces. On one thread the read takes
+is compressed in pieces. A workbook of several sheets of a megabyte or
+more reads its sheets side by side instead, the 23-sheet, 650,614-formula
+one in 0.17 s. On one thread the read takes
 4 s and the write 7; small files take the one-thread path either way.
 
 For formulas, the shape of the call matters more than the size of the book:

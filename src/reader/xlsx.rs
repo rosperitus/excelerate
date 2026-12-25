@@ -87,6 +87,12 @@ pub fn read_xlsx_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> R
 /// being read. The total is unknown until the workbook part has been read, so
 /// the first report carries `None` for it.
 ///
+/// A package with two sheet parts of a megabyte or more has its sheets read
+/// on several threads, and is first read into memory whole for that: each
+/// thread needs a reader of its own. Reports still come in sheet order, from
+/// the calling thread. A streamed read (`row_sink`) and wasm read one sheet
+/// at a time.
+///
 /// # Errors
 /// Same as [`read_xlsx`].
 pub fn read_xlsx_from_with<R: Read + Seek>(
@@ -94,8 +100,38 @@ pub fn read_xlsx_from_with<R: Read + Seek>(
     max_expanded: u64,
     options: &Options<'_>,
 ) -> Result<Spreadsheet> {
-    let mut zip = zip::ZipArchive::new(source).map_err(|e| Error::Xlsx(e.to_string()))?;
+    let mut zip = open_package(source, max_expanded)?;
+    let Some(threads) = sheet_threads(&mut zip, options) else {
+        return read_package(zip, None, options);
+    };
+    // Each thread reads through an archive of its own, and a reader handed
+    // in cannot be shared: the package is taken into memory, which costs
+    // its compressed size.
+    let mut source = zip.into_inner();
+    let mut bytes = Vec::new();
+    source
+        .seek(std::io::SeekFrom::Start(0))
+        .and_then(|_| source.read_to_end(&mut bytes))
+        .map_err(|e| Error::Xlsx(e.to_string()))?;
+    let zip = open_package(std::io::Cursor::new(bytes.as_slice()), max_expanded)?;
+    read_package(zip.clone(), Some((threads, zip)), options)
+}
 
+/// [`read_xlsx_from_with`] over bytes already in memory, which the threads
+/// reading the sheets share without a copy.
+pub(crate) fn read_xlsx_slice(
+    bytes: &[u8],
+    max_expanded: u64,
+    options: &Options<'_>,
+) -> Result<Spreadsheet> {
+    let mut zip = open_package(std::io::Cursor::new(bytes), max_expanded)?;
+    let fork = sheet_threads(&mut zip, options).map(|threads| (threads, zip.clone()));
+    read_package(zip, fork, options)
+}
+
+/// Opens a package, refusing one that expands too far.
+fn open_package<R: Read + Seek>(source: R, max_expanded: u64) -> Result<zip::ZipArchive<R>> {
+    let mut zip = zip::ZipArchive::new(source).map_err(|e| Error::Xlsx(e.to_string()))?;
     let total = uncompressed_size(&mut zip);
     let compressed = super::zipxml::compressed_size(&mut zip);
     if !super::zipxml::expansion_allowed(total, compressed, max_expanded) {
@@ -105,7 +141,43 @@ pub fn read_xlsx_from_with<R: Read + Seek>(
             super::zipxml::MAX_COMPRESSION_RATIO
         )));
     }
+    Ok(zip)
+}
 
+/// The size of sheet part worth a thread of its own: smaller ones read in a
+/// few milliseconds.
+const THREAD_SHEET: u64 = if cfg!(test) { 1 << 10 } else { 1 << 20 };
+
+/// How many threads to read the sheets of a package on, if more than one:
+/// one per sheet part of a megabyte or more, when there are two such.
+/// Streamed rows go to the caller in order, on its own thread.
+fn sheet_threads<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    options: &Options<'_>,
+) -> Option<usize> {
+    if cfg!(target_arch = "wasm32")
+        || options.streamed().is_some()
+        || options.streams_every_sheet().is_some()
+    {
+        return None;
+    }
+    let big = (0..zip.len())
+        .filter(|&i| {
+            zip.by_index_raw(i)
+                .is_ok_and(|f| f.name().contains("worksheets/") && f.size() >= THREAD_SHEET)
+        })
+        .count();
+    let threads = split::cores().min(big);
+    (threads > 1).then_some(threads)
+}
+
+/// Reads an opened package; with `fork`, its sheets on that many threads,
+/// each reading through a clone of the archive given.
+fn read_package<R: Read + Seek>(
+    mut zip: zip::ZipArchive<R>,
+    fork: Option<(usize, zip::ZipArchive<std::io::Cursor<&[u8]>>)>,
+    options: &Options<'_>,
+) -> Result<Spreadsheet> {
     let types = read_content_types(&mut zip);
 
     // The workbook part is normally xl/workbook.xml, but the package is free to
@@ -145,51 +217,38 @@ pub fn read_xlsx_from_with<R: Read + Seek>(
     // index into these.
     let caches = read_pivot_caches(&mut zip, &header.pivot_caches, &rels, base);
     let meta = read_cell_metadata(&mut zip, &rels, base);
-    let sheet_count = header.sheets.len();
-    for (done, (name, rel_id, visibility)) in header.sheets.into_iter().enumerate() {
-        options.report(Stage::Reading, done, Some(sheet_count), &name);
-        let rel = rels
-            .get(&rel_id)
-            .ok_or_else(|| Error::Xlsx(format!("sheet {name:?} points at unknown {rel_id:?}")))?;
-        let path = resolve(base, &rel.target);
-        // A sheet has relationships of its own; an external hyperlink keeps its
-        // address there rather than in the sheet part, and a drawing or a
-        // comment is reached only through them.
-        let links = read_relationships(&mut zip, &rels_path_for(&path)).unwrap_or_default();
-        let stream = options.row_sink(done).map(|sink| RowStream {
-            sink,
-            index: done,
-            styles: &book.styles,
-            epoch: book.epoch,
-        });
-        let mut sheet = read_sheet(&mut zip, &path, &name, &shared, &meta, &links, stream)?;
-        sheet.shrink_to_fit();
-        sheet.visibility = visibility;
-        let sheet_base = path.rsplit_once('/').map_or("", |(dir, _)| dir);
-        // The notes are modelled, so their part is read rather than carried;
-        // the VML behind them still travels whole, because where a note sits
-        // is a drawing and drawings are not modelled.
-        if let Some(rel) = links
-            .values()
-            .find(|r| !r.external && r.kind.ends_with("/comments"))
-        {
-            sheet.comments =
-                read_comments(&mut zip, &resolve(sheet_base, &rel.target)).unwrap_or_default();
+    let context = SheetContext {
+        rels: &rels,
+        base,
+        shared: &shared,
+        meta: &meta,
+        caches: &caches,
+        theme: book.theme.as_deref(),
+        // The cores are shared out: sheets read side by side cut their rows
+        // into pieces only with what is left over. Sixteen sheet threads,
+        // each cutting its 10 MB part on sixteen more, read slower than
+        // sixteen threads alone and held 50 MB more.
+        threads: fork
+            .as_ref()
+            .map_or_else(split::cores, |(threads, _)| split::cores() / threads),
+    };
+    let sheets = if let Some((threads, zip)) = fork {
+        read_sheets_on(threads, &zip, &header.sheets, &context, options)?
+    } else {
+        let mut out = Vec::with_capacity(header.sheets.len());
+        for (done, entry) in header.sheets.iter().enumerate() {
+            options.report(Stage::Reading, done, Some(header.sheets.len()), &entry.0);
+            let stream = options.row_sink(done).map(|sink| RowStream {
+                sink,
+                index: done,
+                styles: &book.styles,
+                epoch: book.epoch,
+            });
+            out.push(read_whole_sheet(&mut zip, entry, &context, stream)?);
         }
-        sheet.controls = read_note_boxes(&mut zip, &links, sheet_base, &mut sheet.comments);
-        sheet.pivot_tables = read_sheet_pivots(&mut zip, &links, sheet_base, &caches);
-        // The tables are modelled and written back, so their parts are read
-        // rather than carried, the way the notes are.
-        sheet.tables = read_sheet_tables(&mut zip, &links, sheet_base);
-        // The charts are modelled and their parts carried as well: an
-        // untouched chart goes back as the bytes it came in.
-        // Charts, pictures and shapes all live in the drawings, which are
-        // inflated once for the three.
-        let drawings = sheet_drawings(&mut zip, &links, sheet_base);
-        (sheet.charts, sheet.extended_charts) = read_sheet_charts(&mut zip, &drawings);
-        sheet.images = read_sheet_images(&mut zip, &drawings);
-        sheet.shapes = read_sheet_shapes(&drawings, book.theme.as_deref());
-        sheet.attachments = attachments(&links, sheet_base, &["hyperlink", "comments", "table"]);
+        out
+    };
+    for sheet in sheets {
         book.add_sheet(sheet)?;
     }
     if book.sheets().is_empty() {
@@ -223,6 +282,128 @@ pub fn read_xlsx_from_with<R: Read + Seek>(
     carry(&mut zip, &carried_roots(&book), &types, &mut book.parts);
     read_properties(&mut book);
     Ok(book)
+}
+
+/// What every sheet of a package is read against.
+struct SheetContext<'a> {
+    rels: &'a HashMap<String, Relationship>,
+    base: &'a str,
+    shared: &'a [CellValue],
+    meta: &'a CellMetadata,
+    caches: &'a [(PivotCache, Vec<Vec<Option<String>>>)],
+    theme: Option<&'a str>,
+    /// The threads one sheet may read its rows on.
+    threads: usize,
+}
+
+/// One sheet as the workbook lists it: its name, relationship and visibility.
+type SheetEntry = (String, String, crate::model::SheetVisibility);
+
+/// Reads a sheet and everything that hangs off it: notes, controls, pivot
+/// tables, tables, charts, pictures and shapes.
+fn read_whole_sheet<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    (name, rel_id, visibility): &SheetEntry,
+    context: &SheetContext<'_>,
+    stream: Option<RowStream<'_>>,
+) -> Result<Worksheet> {
+    let rel = context
+        .rels
+        .get(rel_id)
+        .ok_or_else(|| Error::Xlsx(format!("sheet {name:?} points at unknown {rel_id:?}")))?;
+    let path = resolve(context.base, &rel.target);
+    // A sheet has relationships of its own; an external hyperlink keeps its
+    // address there rather than in the sheet part, and a drawing or a
+    // comment is reached only through them.
+    let links = read_relationships(zip, &rels_path_for(&path)).unwrap_or_default();
+    let mut sheet = read_sheet(zip, &path, name, context, &links, stream)?;
+    sheet.shrink_to_fit();
+    sheet.visibility = *visibility;
+    let sheet_base = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    // The notes are modelled, so their part is read rather than carried;
+    // the VML behind them still travels whole, because where a note sits
+    // is a drawing and drawings are not modelled.
+    if let Some(rel) = links
+        .values()
+        .find(|r| !r.external && r.kind.ends_with("/comments"))
+    {
+        sheet.comments = read_comments(zip, &resolve(sheet_base, &rel.target)).unwrap_or_default();
+    }
+    sheet.controls = read_note_boxes(zip, &links, sheet_base, &mut sheet.comments);
+    sheet.pivot_tables = read_sheet_pivots(zip, &links, sheet_base, context.caches);
+    // The tables are modelled and written back, so their parts are read
+    // rather than carried, the way the notes are.
+    sheet.tables = read_sheet_tables(zip, &links, sheet_base);
+    // The charts are modelled and their parts carried as well: an
+    // untouched chart goes back as the bytes it came in.
+    // Charts, pictures and shapes all live in the drawings, which are
+    // inflated once for the three.
+    let drawings = sheet_drawings(zip, &links, sheet_base);
+    (sheet.charts, sheet.extended_charts) = read_sheet_charts(zip, &drawings);
+    sheet.images = read_sheet_images(zip, &drawings);
+    sheet.shapes = read_sheet_shapes(&drawings, context.theme);
+    sheet.attachments = attachments(&links, sheet_base, &["hyperlink", "comments", "table"]);
+    Ok(sheet)
+}
+
+/// Reads `sheets` on `threads` threads, each through its own clone of
+/// `zip`. Progress is reported here, on the calling thread, sheet by sheet
+/// in order as each is waited for; the first sheet in order that fails is
+/// the error, as when they are read one by one.
+fn read_sheets_on(
+    threads: usize,
+    zip: &zip::ZipArchive<std::io::Cursor<&[u8]>>,
+    sheets: &[SheetEntry],
+    context: &SheetContext<'_>,
+    options: &Options<'_>,
+) -> Result<Vec<Worksheet>> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let (report, results) = std::sync::mpsc::channel::<(usize, Result<Worksheet>)>();
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            let (mut zip, report) = (zip.clone(), report.clone());
+            let (next, stop) = (&next, &stop);
+            scope.spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(entry) = sheets.get(index) else {
+                        break;
+                    };
+                    let sheet = read_whole_sheet(&mut zip, entry, context, None);
+                    if report.send((index, sheet)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(report);
+        let mut arrived = HashMap::new();
+        let mut out = Vec::with_capacity(sheets.len());
+        for (index, (name, ..)) in sheets.iter().enumerate() {
+            options.report(Stage::Reading, index, Some(sheets.len()), name);
+            let sheet = loop {
+                if let Some(sheet) = arrived.remove(&index) {
+                    break sheet;
+                }
+                match results.recv() {
+                    Ok((at, sheet)) => {
+                        arrived.insert(at, sheet);
+                    }
+                    Err(_) => break Err(Error::Xlsx(format!("sheet {name:?} was not read"))),
+                }
+            };
+            match sheet {
+                Ok(sheet) => out.push(sheet),
+                Err(e) => {
+                    stop.store(true, Ordering::Relaxed);
+                    return Err(e);
+                }
+            }
+        }
+        Ok(out)
+    })
 }
 
 /// The parts the workbook, the package and the sheets point at that travel
@@ -1635,7 +1816,7 @@ fn read_shared_strings<R: Read + Seek>(
     // Streamed as it inflates: the table of a large export is a quarter of a
     // gigabyte of XML, and none of it is needed once its strings are taken.
     let part = super::zipxml::open_part(zip, path).map_err(Error::Xlsx)?;
-    if let Some(threads) = split::threads_for(size) {
+    if let Some(threads) = split::threads_for(size, split::cores()) {
         return split::read_strings(part, threads, path);
     }
     let mut state = StringsReader::default();
@@ -2329,24 +2510,23 @@ pub(crate) fn read_color(e: &quick_xml::events::BytesStart<'_>) -> Color {
     Color::Auto
 }
 
-/// An xlsx boolean, which may be written either way round.
 /// Reads one worksheet part.
 fn read_sheet<R: Read + Seek>(
     zip: &mut zip::ZipArchive<R>,
     path: &str,
     name: &str,
-    shared: &[CellValue],
-    meta: &CellMetadata,
+    context: &SheetContext<'_>,
     links: &HashMap<String, Relationship>,
     stream: Option<RowStream<'_>>,
 ) -> Result<Worksheet> {
+    let (shared, meta, threads) = (context.shared, context.meta, context.threads);
     let size = super::zipxml::resolve(zip, path)
         .and_then(|name| zip.by_name(&name).ok().map(|f| f.size()))
         .unwrap_or(0);
     let part = super::zipxml::open_part(zip, path).map_err(Error::Xlsx)?;
     let sheet = Worksheet::new(name)?;
     let mut state = SheetReader::new(sheet, path, shared, meta, links, stream);
-    match split::threads_for(size).filter(|_| stream.is_none()) {
+    match split::threads_for(size, threads).filter(|_| stream.is_none()) {
         Some(threads) => split::read(part, &mut state, threads, path)?,
         None => parse_part(part, &mut state, path)?,
     }
@@ -4471,6 +4651,109 @@ mod tests {
             read_xlsx_from(Cursor::new(Vec::new())).is_err(),
             "empty input"
         );
+    }
+
+    /// A package of `count` sheets of a few kilobytes each, sheet `missing`
+    /// pointing at a part the package does not hold.
+    fn many_sheets(count: usize, missing: Option<usize>) -> Vec<u8> {
+        use std::fmt::Write as _;
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        let (mut list, mut links) = (String::new(), String::new());
+        let mut parts = Vec::new();
+        for n in 1..=count {
+            let _ = write!(list, r#"<sheet name="S{n}" sheetId="{n}" r:id="rId{n}"/>"#);
+            let target = if missing == Some(n) {
+                "worksheets/missing.xml".to_owned()
+            } else {
+                format!("worksheets/sheet{n}.xml")
+            };
+            let _ = write!(
+                links,
+                r#"<Relationship Id="rId{n}" Type="{rel}/worksheet" Target="{target}"/>"#
+            );
+            let mut rows = String::new();
+            for r in 1..=40 * n {
+                let _ = write!(
+                    rows,
+                    r#"<row r="{r}"><c r="A{r}"><v>{}</v></c><c r="B{r}"><f>A{r}*2</f><v>0</v></c></row>"#,
+                    r * n
+                );
+            }
+            parts.push((
+                format!("xl/worksheets/sheet{n}.xml"),
+                format!(r#"<worksheet xmlns="{main}"><sheetData>{rows}</sheetData></worksheet>"#),
+            ));
+        }
+        parts.push((
+            "xl/workbook.xml".to_owned(),
+            format!(
+                r#"<workbook xmlns="{main}" xmlns:r="{rel}"><sheets>{list}</sheets></workbook>"#
+            ),
+        ));
+        parts.push((
+            "xl/_rels/workbook.xml.rels".to_owned(),
+            format!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{links}</Relationships>"#
+            ),
+        ));
+        let extra: Vec<(&str, &str)> = parts
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        package_with("", "", &extra)
+    }
+
+    /// Sheets read side by side come out as read one by one: the same
+    /// sheets in the same order, the same progress reports in the same
+    /// order, and the same error for the first sheet that fails.
+    #[test]
+    fn sheets_read_side_by_side_come_out_as_read_in_turn() {
+        use crate::progress::{Options, Progress};
+        use std::cell::RefCell;
+        let read = |bytes: &[u8], side_by_side: bool| {
+            let reports = RefCell::new(Vec::new());
+            let report = |p: Progress<'_>| {
+                reports
+                    .borrow_mut()
+                    .push(format!("{} {:?} {}", p.done, p.total, p.what));
+            };
+            let options = Options::new().reporting(&report);
+            let mut zip = super::open_package(Cursor::new(bytes), u64::MAX).expect("opens");
+            let fork = if side_by_side {
+                let threads = super::sheet_threads(&mut zip, &options);
+                if super::split::cores() > 1 {
+                    assert!(threads.is_some(), "reads side by side");
+                }
+                Some((threads.unwrap_or(2), zip.clone()))
+            } else {
+                None
+            };
+            let book = super::read_package(zip, fork, &options)
+                .map(|book| format!("{:?}", book.sheets()))
+                .map_err(|e| e.to_string());
+            (book, reports.into_inner())
+        };
+        let bytes = many_sheets(9, None);
+        let one = read(&bytes, false);
+        assert!(
+            one.0.as_ref().is_ok_and(|b| b.contains("S9")),
+            "{:?}",
+            one.0
+        );
+        assert_eq!(one.1.iter().filter(|r| r.contains("Some(9)")).count(), 9);
+        assert_eq!(read(&bytes, true), one);
+        assert_eq!(
+            super::read_xlsx_slice(&bytes, u64::MAX, &Options::new())
+                .map(|b| format!("{:?}", b.sheets()))
+                .ok(),
+            one.0.ok()
+        );
+
+        let bytes = many_sheets(9, Some(4));
+        let one = read(&bytes, false);
+        assert!(one.0.is_err());
+        assert_eq!(read(&bytes, true), one);
     }
 
     /// Builds a one-sheet package around a given `<sheetData>` and whatever

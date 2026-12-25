@@ -45,15 +45,20 @@ const MAX_THREADS: usize = 16;
 /// A piece's masters of shared formulas, by `si`: the last of each.
 type Masters = HashMap<String, (CellRef, String)>;
 
-/// How many threads to read a part of `size` bytes on, if more than one.
-pub(super) fn threads_for(size: u64) -> Option<usize> {
+/// The threads a read may use at most: the cores, up to sixteen.
+pub(super) fn cores() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(MAX_THREADS)
+}
+
+/// How many threads to read a part of `size` bytes on, if more than one, of
+/// the `budget` it may use.
+pub(super) fn threads_for(size: u64, budget: usize) -> Option<usize> {
     if cfg!(target_arch = "wasm32") || size < PARALLEL_PART {
         return None;
     }
-    let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZero::get)
-        .min(MAX_THREADS);
-    (threads > 1).then_some(threads)
+    (budget > 1).then_some(budget)
 }
 
 /// What one piece of rows read into.
