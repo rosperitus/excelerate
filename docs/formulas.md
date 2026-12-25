@@ -30,7 +30,7 @@ the workbook calls; `&Options::default()` when you want neither. See
 callback that reports formula by formula.
 
 A workbook of more than twenty thousand formulas is parsed and computed on up
-to eight threads, in waves of formulas that read nothing of each other; the
+to sixteen threads, in waves of formulas that read nothing of each other; the
 answers are what one thread gives. Your own functions, a smaller workbook or
 WebAssembly keep the single-threaded pass.
 
@@ -102,7 +102,7 @@ deps.note(&book, 0, b1);
 
 A kept index also keeps the graph every edit walks, built by the first edit:
 on a workbook of 650,000 formulas that is a second saved per edit and about
-250 MB held. `deps.keep_graph(false)` trades the second back for the memory.
+140 MB held. `deps.keep_graph(false)` trades the second back for the memory.
 
 Numbers from a real book with 19,811 formulas: full recalc 635 ms, building the
 index 16 ms, 50 edits in one batch -> 184 formulas in 13 ms. The same 50 edits
@@ -232,7 +232,9 @@ does not know, such as `_xlfn.STOCKHISTORY`) stays in the text. A dynamic array 
 and `#CALC!` are kept by Excel in `xl/richData`, not in the cell: they are
 read from there, and written as a formula with no stored value, which Excel
 computes on opening. All of this was checked by opening the written files in
-Excel 365. xls and ODS have no dynamic arrays: there the area is written as an
+Excel 365. xlsb keeps the same mark in binary (`BrtCellMeta` and
+`xl/metadata.bin`), written and read back; that one has not been opened in
+Excel. xls and ODS have no dynamic arrays: there the area is written as an
 ordinary array formula of its current size.
 
 ## About that cached result

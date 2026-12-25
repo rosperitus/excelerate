@@ -2065,6 +2065,60 @@ impl Worksheet {
         Some(cell)
     }
 
+    /// Moves in the cells of `earlier`, read from rows that come before this
+    /// sheet's own in the file. Where both hold a cell, this sheet's is kept,
+    /// as it would have been had the rows been read one after another.
+    ///
+    /// Whole chunks of rows move without being copied: rows read on several
+    /// threads overlap only where one thread's rows end and the next's begin.
+    pub(crate) fn absorb_earlier(&mut self, earlier: Self) {
+        let Self {
+            cells,
+            count,
+            col_span,
+            span_stale,
+            ..
+        } = earlier;
+        if count == 0 {
+            return;
+        }
+        self.col_span = match (self.col_span, col_span) {
+            (Some((lo, hi)), Some((their_lo, their_hi))) => {
+                Some((lo.min(their_lo), hi.max(their_hi)))
+            }
+            (span, None) | (None, span) => span,
+        };
+        self.span_stale |= span_stale;
+        let mut kept = count;
+        let theirs = Arc::try_unwrap(cells.0).unwrap_or_else(|shared| (*shared).clone());
+        let ours = Arc::make_mut(&mut self.cells.0);
+        for (key, chunk) in theirs {
+            let slot = match ours.entry(key) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(chunk);
+                    continue;
+                }
+                std::collections::btree_map::Entry::Occupied(slot) => {
+                    Arc::make_mut(slot.into_mut())
+                }
+            };
+            let chunk = Arc::try_unwrap(chunk).unwrap_or_else(|shared| (*shared).clone());
+            for (row, line) in chunk {
+                let Some(mine) = slot.get_mut(&row) else {
+                    slot.insert(row, line);
+                    continue;
+                };
+                for (col, cell) in line {
+                    match mine.binary_search_by_key(&col, |(c, _)| *c) {
+                        Ok(_) => kept -= 1,
+                        Err(i) => mine.insert(i, (col, cell)),
+                    }
+                }
+            }
+        }
+        self.count += kept;
+    }
+
     /// Drops every cell, keeping the rest of the sheet.
     ///
     /// What a streaming read does once it has handed a row over: the row is

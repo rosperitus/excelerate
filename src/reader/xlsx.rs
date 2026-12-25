@@ -49,6 +49,8 @@ use std::io::{BufReader, Read, Seek};
 pub use super::zipxml::MAX_UNCOMPRESSED_SIZE;
 use super::zipxml::{attr, attrs, is_true, push_entity, uncompressed_size};
 
+mod split;
+
 /// Reads an xlsx workbook from a file.
 ///
 /// # Errors
@@ -297,7 +299,7 @@ pub(crate) struct Relationship {
 
 /// The relationships of a part that point at something this crate does not
 /// handle itself, resolved to package paths.
-fn attachments(
+pub(crate) fn attachments(
     rels: &HashMap<String, Relationship>,
     base: &str,
     handled: &[&str],
@@ -324,7 +326,9 @@ fn attachments(
 ///
 /// A carried part has to keep its type, or the package it is written into
 /// declares nothing about it and no reader will touch it.
-fn read_content_types<R: Read + Seek>(zip: &mut zip::ZipArchive<R>) -> HashMap<String, String> {
+pub(crate) fn read_content_types<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
+) -> HashMap<String, String> {
     let mut defaults: HashMap<String, String> = HashMap::new();
     let mut overrides: HashMap<String, String> = HashMap::new();
     let Ok(xml) = read_part(zip, "[Content_Types].xml") else {
@@ -383,7 +387,7 @@ fn read_bytes<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, path: &str) -> Resul
 
 /// Carries a part and everything it points at, so a drawing keeps its images
 /// and a comment keeps the shapes that place it.
-fn carry<R: Read + Seek>(
+pub(crate) fn carry<R: Read + Seek>(
     zip: &mut zip::ZipArchive<R>,
     roots: &[String],
     types: &HashMap<String, String>,
@@ -415,7 +419,12 @@ fn carry<R: Read + Seek>(
             });
         }
         let base = path.rsplit_once('/').map_or("", |(dir, _)| dir);
-        for rel in rels.values() {
+        // In the order of their ids, `rId2` before `rId10`: the map's own
+        // order changes from run to run, and with it the order the parts
+        // were written back in.
+        let mut ids: Vec<&String> = rels.keys().collect();
+        ids.sort_unstable_by_key(|id| (id.len(), id.as_str()));
+        for rel in ids.into_iter().filter_map(|id| rels.get(id)) {
             if !rel.external {
                 queue.push(resolve(base, &rel.target));
             }
@@ -670,7 +679,7 @@ struct WorkbookHeader {
 ///
 /// Whether each note shows and how big its box is: that lives in the VML.
 /// Returns the form controls the same part holds.
-fn read_note_boxes<R: Read + Seek>(
+pub(crate) fn read_note_boxes<R: Read + Seek>(
     zip: &mut zip::ZipArchive<R>,
     links: &HashMap<String, Relationship>,
     base: &str,
@@ -745,7 +754,7 @@ fn read_pivot_caches<R: Read + Seek>(
 }
 
 /// The drawing parts of one sheet with their text, in path order.
-fn sheet_drawings<R: Read + Seek>(
+pub(crate) fn sheet_drawings<R: Read + Seek>(
     zip: &mut zip::ZipArchive<R>,
     links: &HashMap<String, Relationship>,
     base: &str,
@@ -763,7 +772,7 @@ fn sheet_drawings<R: Read + Seek>(
 }
 
 /// The charts drawn on one sheet, classic and 2016, in drawing order.
-fn read_sheet_charts<R: Read + Seek>(
+pub(crate) fn read_sheet_charts<R: Read + Seek>(
     zip: &mut zip::ZipArchive<R>,
     drawings: &[(String, String)],
 ) -> (Vec<Chart>, Vec<ChartEx>) {
@@ -820,7 +829,7 @@ fn read_sheet_charts<R: Read + Seek>(
 }
 
 /// The shapes drawn on one sheet, in drawing order.
-fn read_sheet_shapes(
+pub(crate) fn read_sheet_shapes(
     drawings: &[(String, String)],
     theme: Option<&str>,
 ) -> Vec<crate::model::shape::Shape> {
@@ -880,7 +889,7 @@ fn read_sheet_shapes(
 /// The pictures drawn on one sheet, in drawing order. A picture linked to a
 /// file outside the package has no bytes to model and stays in the drawing
 /// as written.
-fn read_sheet_images<R: Read + Seek>(
+pub(crate) fn read_sheet_images<R: Read + Seek>(
     zip: &mut zip::ZipArchive<R>,
     drawings: &[(String, String)],
 ) -> Vec<crate::model::image::Image> {
@@ -1054,20 +1063,23 @@ fn read_table<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, path: &str) -> Resul
 /// A pivot table definition as read, with what it says by index into its
 /// cache: which shared item each field's items are, and the item each page
 /// filter shows. Those are put into words once the caches are read.
-struct ReadPivot {
-    table: PivotTable,
+pub(crate) struct ReadPivot {
+    pub(crate) table: PivotTable,
     /// Per field, the `x` of each `<item>`: an index into the cache field's
     /// shared items; `None` for a subtotal item. Beside it, whether the item
     /// is hidden (`h="1"`).
-    items: Vec<Vec<(Option<usize>, bool)>>,
+    pub(crate) items: Vec<Vec<(Option<usize>, bool)>>,
     /// Per page filter, its field and the index of the item it shows.
-    pages: Vec<(usize, usize)>,
+    pub(crate) pages: Vec<(usize, usize)>,
 }
 
 impl ReadPivot {
     /// The page filters' items and the hidden ones, as text out of the
     /// cache's shared items.
-    fn resolve(mut self, caches: &[(PivotCache, Vec<Vec<Option<String>>>)]) -> PivotTable {
+    pub(crate) fn resolve(
+        mut self,
+        caches: &[(PivotCache, Vec<Vec<Option<String>>>)],
+    ) -> PivotTable {
         let raw = caches
             .iter()
             .find(|(c, _)| c.id == self.table.cache_id)
@@ -1344,7 +1356,7 @@ fn read_pivot_cache<R: Read + Seek>(
 /// field's `groupItems`, become the base's items beside the label of their
 /// group. A group of one item, labelled with the item, is no group, and the
 /// model leaves it out.
-fn discrete_groupings(
+pub(crate) fn discrete_groupings(
     out: &mut PivotCache,
     raw: &[Vec<Option<String>>],
     discrete: Vec<(usize, usize, Vec<usize>)>,
@@ -2291,10 +2303,34 @@ fn read_sheet<R: Read + Seek>(
     links: &HashMap<String, Relationship>,
     stream: Option<RowStream<'_>>,
 ) -> Result<Worksheet> {
+    let size = super::zipxml::resolve(zip, path)
+        .and_then(|name| zip.by_name(&name).ok().map(|f| f.size()))
+        .unwrap_or(0);
     let part = super::zipxml::open_part(zip, path).map_err(Error::Xlsx)?;
     let sheet = Worksheet::new(name)?;
     let mut state = SheetReader::new(sheet, path, shared, meta, links, stream);
+    match split::threads_for(size).filter(|_| stream.is_none()) {
+        Some(threads) => split::read(part, &mut state, threads, path)?,
+        None => parse_part(part, &mut state, path)?,
+    }
+    let mut sheet = state.sheet;
+    for dv in &mut sheet.data_validations {
+        for formula in [&mut dv.formula1, &mut dv.formula2] {
+            shown(formula);
+        }
+    }
+    for rule in sheet
+        .conditional_formats
+        .iter_mut()
+        .flat_map(|cf| &mut cf.rules)
+    {
+        rule.formulas.iter_mut().for_each(shown);
+    }
+    Ok(sheet)
+}
 
+/// Runs a sheet part, or what is left of one, through the reader.
+fn parse_part<P: Read>(part: P, state: &mut SheetReader<'_>, path: &str) -> Result<()> {
     // The part is parsed as it is inflated rather than read into memory
     // first. The one stretch kept as text is the sheet's own `<extLst>`, which
     // travels as written: the recorder holds the bytes from a mark on, the
@@ -2373,20 +2409,7 @@ fn read_sheet<R: Read + Seek>(
             reader.get_mut().get_mut().forget_before(at);
         }
     }
-    let mut sheet = state.sheet;
-    for dv in &mut sheet.data_validations {
-        for formula in [&mut dv.formula1, &mut dv.formula2] {
-            shown(formula);
-        }
-    }
-    for rule in sheet
-        .conditional_formats
-        .iter_mut()
-        .flat_map(|cf| &mut cf.rules)
-    {
-        rule.formulas.iter_mut().for_each(shown);
-    }
-    Ok(sheet)
+    Ok(())
 }
 
 /// A reader that keeps what passed through it from a mark on, so a stretch of
@@ -2490,6 +2513,9 @@ struct SheetReader<'a> {
     /// the run to offset it.
     shared_index: Option<String>,
     masters: HashMap<String, (CellRef, String)>,
+    /// The cells of shared formulas whose master was not among the rows read
+    /// before them: see [`Orphan`].
+    orphans: Vec<Orphan>,
 
     /// Which header or footer the text now being read belongs to, and whether
     /// the breaks now being read are between rows or between columns.
@@ -2557,6 +2583,7 @@ impl<'a> SheetReader<'a> {
             in_run_font: false,
             shared_index: None,
             masters: HashMap::new(),
+            orphans: Vec::new(),
             header_part: None,
             breaks_are_rows: true,
             in_scale: false,
@@ -3028,34 +3055,36 @@ impl SheetReader<'_> {
             }
             "c" => {
                 if let Some(at) = self.at.take() {
+                    if let Some(si) = self.shared_index.as_ref().filter(|si| {
+                        self.runs.is_empty()
+                            && self.formula.is_empty()
+                            && !self.masters.contains_key(*si)
+                    }) {
+                        self.orphans.push(Orphan {
+                            at,
+                            si: si.clone(),
+                            kind: self.kind,
+                            raw: self.value.clone(),
+                            style: self.style,
+                            value_mark: self.value_mark,
+                        });
+                    }
                     let text = shared_formula(
                         &mut self.masters,
                         self.shared_index.as_deref(),
                         at,
                         &self.formula,
                     );
-                    let mut value = if self.runs.is_empty() {
-                        build_value(self.kind, &self.value, &text, self.shared)
+                    let value = if self.runs.is_empty() {
+                        cell_value(
+                            (self.kind, &self.value, &text),
+                            self.shared,
+                            self.meta,
+                            self.value_mark,
+                        )
                     } else {
                         pooled(&std::mem::take(&mut self.runs))
                     };
-                    // The cell says `#VALUE!`; the error it is lives in
-                    // `xl/richData`.
-                    if let Some(&Some(rich)) = self
-                        .value_mark
-                        .and_then(|vm| self.meta.errors.get(vm.checked_sub(1)?))
-                    {
-                        match &mut value {
-                            CellValue::Error(e) => *e = rich,
-                            CellValue::Formula {
-                                cached: Some(cached),
-                                ..
-                            } if matches!(**cached, CellValue::Error(_)) => {
-                                **cached = CellValue::Error(rich);
-                            }
-                            _ => {}
-                        }
-                    }
                     let cell = Cell {
                         value,
                         style: self.style,
@@ -3123,6 +3152,42 @@ impl SheetReader<'_> {
 /// The first cell of a group carries the text and becomes the master; the rest
 /// are written as `<f t="shared" si="N"/>` with nothing inside and mean "the
 /// master's formula, moved here".
+/// A cell of a shared formula whose master the reader had not met: what it
+/// needs to be read again once the master turns up in rows read elsewhere.
+/// Read whole, a part has none but those of a group with no master at all.
+struct Orphan {
+    at: CellRef,
+    si: String,
+    kind: CellKind,
+    raw: String,
+    style: StyleId,
+    value_mark: Option<usize>,
+}
+
+/// A cell's value from its type, its `<v>` and its formula text, with the
+/// error a rich value holds in place of the `#VALUE!` the cell says.
+fn cell_value(
+    (kind, raw, formula): (CellKind, &str, &str),
+    shared: &[CellValue],
+    meta: &CellMetadata,
+    value_mark: Option<usize>,
+) -> CellValue {
+    let mut value = build_value(kind, raw, formula, shared);
+    if let Some(&Some(rich)) = value_mark.and_then(|vm| meta.errors.get(vm.checked_sub(1)?)) {
+        match &mut value {
+            CellValue::Error(e) => *e = rich,
+            CellValue::Formula {
+                cached: Some(cached),
+                ..
+            } if matches!(**cached, CellValue::Error(_)) => {
+                **cached = CellValue::Error(rich);
+            }
+            _ => {}
+        }
+    }
+    value
+}
+
 fn shared_formula(
     masters: &mut HashMap<String, (CellRef, String)>,
     si: Option<&str>,
@@ -4459,6 +4524,48 @@ mod tests {
             Some("one\r\ntwo".to_owned()),
             "the CR of a CRLF is the author's, not the XML's"
         );
+    }
+
+    /// A carried part that points at a dozen others carries them in the
+    /// same order on every read, so a book writes back the same bytes; the
+    /// order of a hash map, which is not, used to decide it.
+    #[test]
+    fn carried_parts_come_in_the_same_order_every_time() {
+        use std::fmt::Write as _;
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let ns = "http://schemas.openxmlformats.org/package/2006/relationships";
+        let sheet_rels = format!(
+            r#"<Relationships xmlns="{ns}"><Relationship Id="rId1" Type="{rel}/customProperty" Target="../custom/root.bin"/></Relationships>"#
+        );
+        let mut targets = String::new();
+        for i in 1..=12 {
+            let _ = write!(
+                targets,
+                r#"<Relationship Id="rId{i}" Type="{rel}/image" Target="p{i}.bin"/>"#
+            );
+        }
+        let root_rels = format!(r#"<Relationships xmlns="{ns}">{targets}</Relationships>"#);
+        let names: Vec<String> = (1..=12).map(|i| format!("xl/custom/p{i}.bin")).collect();
+        let mut extra = vec![
+            ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels.as_str()),
+            ("xl/custom/root.bin", "root"),
+            ("xl/custom/_rels/root.bin.rels", root_rels.as_str()),
+        ];
+        extra.extend(names.iter().map(|n| (n.as_str(), "part")));
+        let package = package_with("", "<sheetData/>", &extra);
+        let order = || -> Vec<String> {
+            read_xlsx_from(Cursor::new(package.clone()))
+                .expect("package reads")
+                .parts
+                .iter()
+                .map(|p| p.path.clone())
+                .collect()
+        };
+        let first = order();
+        assert_eq!(first.len(), 14, "{first:?}");
+        for _ in 0..8 {
+            assert_eq!(order(), first);
+        }
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! The input's format is worked out by [`excelerate::reader::read`]; the
 //! output's is taken from its extension, so this also converts between them:
 //! `.csv` means CSV, `.ods` `OpenDocument`, `.html` HTML, `.xls` BIFF8,
-//! anything else xlsx.
+//! `.xlsb` BIFF12, anything else xlsx.
 //!
 //! `cargo run --release --example convert -- in.xlsx out.ods`
 

@@ -19,12 +19,15 @@ use crate::model::{Spreadsheet, Worksheet};
 use crate::shared::escher::{blip_of, header};
 use std::collections::HashMap;
 
-/// Shapes a sheet holds at most: one cluster of shape ids, the group's own
-/// id included.
+/// Shape ids in one cluster. A drawing with more shapes takes several
+/// clusters in a row.
+const CLUSTER: usize = 1024;
+
+/// Objects a sheet holds at most: the object id in `ftCmo` is 16 bits.
 ///
-/// ponytail: one cluster per sheet; a sheet with more drawn objects loses the
-/// rest. Several clusters per drawing would lift it.
-const MAX_SHAPES: usize = 1023;
+/// ponytail: a sheet with more drawn objects loses the rest; nothing short
+/// of a second id space would lift it, and BIFF8 has none.
+const MAX_OBJECTS: usize = 0xFFFF;
 
 /// The most a BIFF8 record carries.
 const MAX_PAYLOAD: usize = 8224;
@@ -88,7 +91,7 @@ impl Art {
                     font: control.font.as_ref().map_or(0, &mut font),
                 });
             }
-            objects.truncate(MAX_SHAPES - 1);
+            objects.truncate(MAX_OBJECTS);
             art.sheets.push(objects);
         }
         art
@@ -98,25 +101,34 @@ impl Art {
     /// settings - one id cluster per sheet with objects - and the pictures.
     /// Nothing when no sheet draws anything.
     pub(super) fn group(&self, book: &Spreadsheet, out: &mut Vec<u8>) {
+        // Each drawing's shapes, its group included.
         let drawings: Vec<usize> = self
             .sheets
             .iter()
             .map(Vec::len)
             .filter(|&n| n > 0)
+            .map(|n| n + 1)
             .collect();
-        let Some(&last) = drawings.last() else {
+        if drawings.is_empty() {
             return;
-        };
-        // Each drawing's shapes and its group.
-        let saved: usize = drawings.iter().map(|n| n + 1).sum();
+        }
+        // One FIDCL per cluster: its drawing and the ids it uses.
+        let mut clusters = Vec::new();
+        for (dg, &shapes) in drawings.iter().enumerate() {
+            for used in (0..shapes).step_by(CLUSTER) {
+                clusters.push((dg + 1, (shapes - used).min(CLUSTER)));
+            }
+        }
+        let saved: usize = drawings.iter().sum();
+        let last = clusters.last().map_or(0, |&(_, used)| used);
         let mut dgg = Vec::new();
-        dgg.extend_from_slice(&u32_of(drawings.len() * 1024 + last + 1).to_le_bytes());
-        dgg.extend_from_slice(&u32_of(drawings.len() + 1).to_le_bytes());
+        dgg.extend_from_slice(&u32_of(clusters.len() * CLUSTER + last).to_le_bytes());
+        dgg.extend_from_slice(&u32_of(clusters.len() + 1).to_le_bytes());
         dgg.extend_from_slice(&u32_of(saved).to_le_bytes());
         dgg.extend_from_slice(&u32_of(drawings.len()).to_le_bytes());
-        for (i, n) in drawings.iter().enumerate() {
-            dgg.extend_from_slice(&u32_of(i + 1).to_le_bytes());
-            dgg.extend_from_slice(&u32_of(n + 1).to_le_bytes());
+        for (dg, used) in clusters {
+            dgg.extend_from_slice(&u32_of(dg).to_le_bytes());
+            dgg.extend_from_slice(&u32_of(used).to_le_bytes());
         }
         let mut body = Vec::new();
         body.extend_from_slice(&header(0, 0, 0xF006, dgg.len()));
@@ -174,13 +186,13 @@ impl Art {
         let Some(objects) = self.sheets.get(index).filter(|o| !o.is_empty()) else {
             return;
         };
-        // The drawing number, which is also the shape id cluster.
-        let dg = self.sheets[..index]
-            .iter()
-            .filter(|o| !o.is_empty())
-            .count()
-            + 1;
-        let first_id = dg * 1024;
+        let before = self.sheets[..index].iter().filter(|o| !o.is_empty());
+        let dg = before.clone().count() + 1;
+        // The drawing's clusters follow those of the drawings before it,
+        // numbered from 1; shape `i`, the group being 0, has id `i` counted
+        // on from the first of them.
+        let first_cluster: usize = before.map(|o| (o.len() + CLUSTER) / CLUSTER).sum::<usize>() + 1;
+        let first_id = first_cluster * CLUSTER;
 
         let radios: Vec<usize> = objects
             .iter()

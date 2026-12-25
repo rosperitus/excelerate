@@ -1,5 +1,139 @@
 # Changelog
 
+## 0.23.0
+
+### Added
+
+- xlsb: an auto filter (a sheet's or a table's) keeps every kind of column
+  criteria: a list of values and dates, top ten, dynamic, colour and icon,
+  and a hidden button. Before, only custom conditions were written, and
+  every other filtered column came back unfiltered.
+- xlsb: the saved sort (`sort_state`) of a sheet, an auto filter and a
+  table is written and read back, its keys by value, custom list, cell or
+  font colour and icon. An East Asian sort method reads back as `stroke`:
+  the record keeps one bit for it.
+- xlsb: dynamic arrays are written and read back as dynamic. Before, the
+  writer had no metadata part and the reader ignored it, so a spilling
+  formula came back as a Ctrl+Shift+Enter array fixed to its last size.
+
+- xlsb: margins, the page setup and the print options are read back; they
+  were written and then lost on reading, in Excel's own files too. The
+  printer settings part travels with them. An unset number of the page
+  setup is written as the schema's default (Letter, 600 dpi) rather than
+  A4 at 300 dpi, so that it means the same as in xlsx.
+
+- xlsb: a pivot cache field's grouping is written and read back: a date
+  grouping by days, months, quarters and years (several parts get a level
+  field each, as in xlsx), spans of numbers and groups of chosen items.
+  Before, a grouped field went out and came back ungrouped. A calculated
+  field's formula is still left out.
+
+- xlsb: threaded comments and the list of their authors travel through
+  an xlsb, written and read as the XML parts they are in xlsx. Before,
+  only the legacy note beside each thread survived.
+
+- xlsb: the calculation settings are written and read back: manual mode,
+  iteration with its limits, recalculation on opening, R1C1 references,
+  precision as displayed, the thread count. Before, the writer always
+  wrote Excel's defaults and the reader ignored the record, so an
+  iterating workbook stopped iterating on the way through xlsb.
+
+- xls: a sheet keeps every picture and form control it draws, up to the
+  65 535 the object id allows. Before, the writer gave a drawing one cluster
+  of shape ids and dropped every object past the 1022nd without a word.
+
+- xls: a workbook encrypted with the plain RC4 of Excel 97 and 2000 is read,
+  with the password given or, without one, the one Excel uses for a workbook
+  encrypted only to be opened read-only. Before, it was refused with
+  `Error::Encrypted`.
+
+- xlsb: hyperlinks, sheet protection (the old verifier and the ISO hash),
+  headers and footers, page breaks, the tab colour and the outline and
+  fit-to-page flags are written and read back.
+- xlsb: data validations are written and read back, those whose formula
+  reaches another sheet or calls a function newer than the format in the
+  record Excel 2010 added for them. A formula with LAMBDA in it is still
+  left out.
+- xlsb: conditional formats (every rule kind, colour scales, data bars,
+  icon sets) and the differential styles they point at are written and read
+  back. A rule whose formula reaches another sheet or calls a function newer
+  than the format goes in the records Excel 2010 added for it, as does a
+  scale whose stop needs them, an icon set of 2010 (`3Stars`, `3Triangles`,
+  `5Boxes`) and a data bar with the 2010 look (negative colours, axis,
+  solid fill, border).
+- xlsb: notes are written and read back, with the VML boxes behind them;
+  charts, pictures and shapes travel as the drawing XML they are in both
+  formats, and are read into the model as from xlsx.
+- xlsb: the reader keeps the workbook's theme. Before, a theme colour read
+  from an xlsb was written back against the default theme.
+- xlsb: tables are written and read back with their filter, columns,
+  totals and style, and a calculated column whose formula has no
+  structured reference.
+- xlsb: protected ranges are written and read back with either kind of
+  password; their Windows security descriptor is not carried.
+- xlsb: structured references (`Sales[Amount]`, `Sales[[#Totals],[Tax]]`,
+  `[@Price]` in a calculated column) are written and read back. Before, a
+  cell formula with one was written as its value and read as its cached
+  value, and such a calculated column was dropped.
+- xlsb: pivot tables and their caches are written and read back: fields on
+  their axes, hidden items, page filters, values with their function and
+  format, grand totals, style. The cache goes without records and refreshes
+  on load; a field's grouping is neither written nor read.
+
+### Changed
+
+- A full recalculation uses up to sixteen threads instead of eight: with the
+  chains no longer computed twice, the extra threads pay (the waves of a
+  650 000-formula workbook in 0.96 s instead of 1.4). What the threads shared
+  is freed on a thread of its own, and storing the results finds an array
+  formula's area by its cell instead of looking through the sheet's list for
+  every result. That workbook recalculates in 2.3 s instead of 3.5.
+- Recalculation holds much less memory, and is no slower for it. A rectangle
+  read by one formula alone is kept only while that formula is computed,
+  not to the end of the pass; each formula's references are kept sorted and
+  once each; the graph of what reads what packs its lists into one vector
+  each. On the 650 000-formula workbook the heap peaks at 460 MB instead of
+  968 (the book itself is 144), the process at 0.6 GB instead of 1.43, and
+  a full recalculation takes 2.1 s instead of 2.3. A `Dependencies` kept for
+  edits holds 98 MB instead of 195, and the graph it keeps 140 MB instead of
+  226; an edit takes 2.3 s instead of 3.5, its process 0.72 GB instead of
+  1.35.
+
+- Writing is faster with the same contents. A package part past 4 MB is
+  compressed in 1 MB pieces on several threads, each piece starting from
+  the 32 KB before it, so the file is as small as before to within 0.03 %;
+  smaller parts, and everything under wasm, are written as before, byte for
+  byte. Cells are written straight onto the sheet's text, and xlsb parses
+  its formulas on several threads. On a 70 MB, million-row workbook xlsx
+  writing takes 2.7 s instead of 7.0 and xlsb 4.2 s instead of 6.2; on the
+  650 000-formula workbook xlsx 0.84 s instead of 1.53 and xlsb 3.0 s
+  instead of 3.9. The pieces take about 80 MB more at the peak of writing
+  that workbook.
+- Reading a sheet part past 8 MB parses its rows on several threads. The
+  part is still inflated as a stream, on the calling thread, and cut where
+  a row begins into 1 MB pieces, no more than a few dozen megabytes of them
+  at a time; everything outside the rows, and the sheet's last rows, are
+  read as before, and so is every sheet under wasm and every streamed read
+  (`row_sink`). A 70 MB, million-row workbook reads in 1.0 s instead of
+  3.9, a 39 MB one in 0.37 s instead of 2.2, the 650 000-formula workbook
+  in 0.56 s instead of 0.76; the peak memory of the read grows by 30 to
+  110 MB, about half of it the allocator's per-thread arenas.
+
+### Fixed
+
+- Writing the same workbook twice gives the same bytes again. Parts carried
+  unparsed came in the order of a hash map, which changes from run to run,
+  so a workbook with a chart or a picture pointing at several parts wrote
+  them, and its `[Content_Types].xml`, in a different order each time.
+- Recalculation orders the formulas behind `INDIRECT` of a text put together
+  from pieces, `INDIRECT("data."&B1)`, working the text out on stored values,
+  and a defined name scoped to one sheet no longer hides the workbook's name
+  of the same spelling from the dependency index on other sheets. Either gap
+  let every thread of a parallel pass compute the same chain for itself: a
+  full recalculation of a 650 000-formula workbook went from 6.9 to 3.7 s, an
+  edit from 6.5 to 3.7 s, with the same values. `precedents` follows such an
+  `INDIRECT` too.
+
 ## 0.22.0
 
 ### Added

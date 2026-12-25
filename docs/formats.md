@@ -37,9 +37,9 @@ A workbook saved with a password to open is not a zip but a compound file
 holding the encrypted package. `read_bytes` and `read` recognise it and
 decrypt the agile encryption of Excel 2010 and later and the standard
 encryption of Excel 2007, for xlsx, xlsm and xlsb alike. An xls is encrypted
-inside its workbook stream instead; the RC4 encryption Excel 2002 and later
-write there is read too. The older XOR obfuscation and plain RC4 of Excel 95
-and 97 are refused with `Error::Encrypted`. The password goes in `Options`;
+inside its workbook stream instead; both kinds of RC4 are read there, the
+CryptoAPI one of Excel 2002 and later and the plain one of Excel 97 and 2000.
+The XOR obfuscation of Excel 95 is refused with `Error::Encrypted`. The password goes in `Options`;
 without one, the reader tries the password Excel uses for a workbook
 encrypted only to be opened read-only.
 
@@ -336,10 +336,14 @@ from their tokens, shared and array formulas expanded onto every cell that
 uses them), defined names, the full cell style - number format, font, fill,
 borders, alignment, protection - row heights and hidden rows, column widths,
 merges, the saved view (frozen panes, scroll position, selection), the auto
-filter, and sheet visibility. What does not: hyperlinks and data validation
-(no workbook to check them against yet), and everything built on parts this
-reader does not open - tables, pivot tables, drawings, conditional
-formatting.
+filter, the saved sort of a sheet, a filter or a table, sheet visibility, hyperlinks, sheet protection and protected ranges
+with either kind of password (a range's list of Windows accounts aside), headers and footers, page breaks, the tab colour and the outline
+and fit-to-page flags, data validation, conditional formatting with its
+styles, tables, notes, pivot tables and their caches, the theme, and the
+drawings - charts, pictures, shapes - which xlsb keeps as the same XML
+parts xlsx has. What does not: slicers, threaded comments and form
+controls, which xlsb keeps in binary parts or records this reader does not
+open, and a pivot cache field's grouping, which reads as no grouping.
 
 Four sharp edges:
 
@@ -348,11 +352,12 @@ Four sharp edges:
   `AVERAGEIF`). Those numbers are known; a number outside both tables leaves
   the formula unread and its cached value standing, which is true as far as
   it goes.
-- **Structured references** (`Sales[Amount]`) are a token kind of their own.
-  One whose table was deleted reads as `#REF!`, the way Excel writes it into
-  xlsx; a live one needs the table's name and columns, which means reading the
-  table parts, and that is not done yet - such a formula keeps its cached
-  value rather than a guess.
+- **Structured references** (`Sales[Amount]`) are a token kind of their own,
+  which names the table by its id and the columns by their place in it. They
+  read back the way Excel writes them into xlsx: `[@Price]` comes back as
+  `Sales[[#This Row],[Price]]`, and a calculated column gets its table's name
+  too. One whose table was deleted reads as `#REF!`; one pointing into
+  another workbook keeps its cached value.
 - A function Excel itself does not know is written `_xludf.MAXIFS` in xlsx and
   bare in xlsb. Bare is what you get here - this crate's own engine knows
   `MAXIFS` under that name.
@@ -365,8 +370,15 @@ Writing - `writer::write_xlsb` (or `.xlsb` in the `convert` example) - puts
 back what the reader takes, plus the zoom, the row's own style, print
 options, margins and page setup, the theme and the document properties.
 Formulas are compiled to tokens with their cached results; one the format
-cannot hold (a structured reference, `LET` and `LAMBDA`, which have no
-token, text over 255 characters) is written as its value. Functions newer
+cannot hold (`LET` and `LAMBDA`, which have no token, text over 255
+characters, a structured reference that leaves out its table's name outside
+the table's own calculated column) is written as its value. A data validation or a
+conditional format rule whose formula reaches another sheet or calls a
+function newer than the format goes in the records Excel 2010 added for
+them, and so does a colour scale, data bar or icon set whose stop needs
+one, an icon set Excel 2010 added (`3Stars`, `3Triangles`, `5Boxes`) and a
+data bar with the 2010 look (negative colours, axis, solid fill, border).
+Such a rule shows in Excel 2010 and later only. Functions newer
 than the format are called through hidden `_xlfn.` names, the way Excel
 stores them.
 
@@ -378,9 +390,14 @@ write_xlsb(&book, "report.xlsb")?;
 # Ok::<(), excelerate::Error>(())
 ```
 
-Not written yet: hyperlinks, notes, tables, drawings, conditional
-formatting, data validation, protection, headers and footers, pivot tables.
-A dynamic array goes out as a Ctrl+Shift+Enter array. Two things the binary
+A pivot table is always written from the model, as a report Excel lays out
+again when it opens the file: its cache goes without records and is marked
+to refresh on load. A cache field's grouping and a calculated field are not
+written. A validation whose formula reaches another sheet or calls a function newer
+than the format goes in the record Excel 2010 added for it; one with
+`LAMBDA` in its formula is left out.
+A dynamic array keeps its mark: a `BrtCellMeta` on its cell and
+`xl/metadata.bin`, the binary twin of xlsx's `xl/metadata.xml`. Two things the binary
 cannot say read back differently: a cell protection that only repeats the
 default, and a row whose height equals the sheet's default - both come back
 as unset.

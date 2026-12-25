@@ -138,6 +138,15 @@ pub struct Engine<'a> {
     /// as `SKEW(E$17:E$316)` down a sheet, would otherwise be rebuilt cell by
     /// cell a thousand times.
     ranges: CellMap<(usize, Range), Value>,
+    /// Rectangles only one formula has read so far, kept while it is
+    /// computed ([`Engine::next_formula`] lets them go). On COIN 94 % of the
+    /// cells kept for a pass were in such rectangles - `AC100:FO100`,
+    /// `AD100:FO100`, ... one per formula, each read a few times by it alone -
+    /// 11 million values held to the end for nothing.
+    own_ranges: CellMap<(usize, Range), Value>,
+    /// The first formula to read each rectangle; a second one moves it to
+    /// `ranges`. A pass on several threads keeps this in [`Shared`].
+    first_reader: CellMap<(usize, Range), (usize, CellRef)>,
     /// How many times a cell was read while it was still being computed. A
     /// rectangle read across such a moment holds a stand-in error, not the
     /// cell's value, and must not be kept.
@@ -201,6 +210,8 @@ pub(crate) struct Shared {
     /// table sixteen engines each read into a copy of their own was sixteen
     /// copies.
     ranges: std::sync::RwLock<CellMap<(usize, Range), Value>>,
+    /// The first formula to read each rectangle, as `Engine::first_reader`.
+    first_reader: std::sync::Mutex<CellMap<(usize, Range), (usize, CellRef)>>,
     /// Whether any engine met a cycle, as `Engine::circular` for one.
     circular: std::sync::atomic::AtomicBool,
 }
@@ -212,6 +223,14 @@ impl Shared {
 
     fn range(&self, sheet: usize, range: Range) -> Option<Value> {
         self.ranges.read().ok()?.get(&(sheet, range)).cloned()
+    }
+
+    /// Whether a formula other than `reader` has read the rectangle; the
+    /// first to ask is remembered.
+    fn read_by_another(&self, sheet: usize, range: Range, reader: (usize, CellRef)) -> bool {
+        self.first_reader
+            .lock()
+            .is_ok_and(|mut first| *first.entry((sheet, range)).or_insert(reader) != reader)
     }
 
     fn keep_range(&self, sheet: usize, range: Range, value: &Value) {
@@ -278,6 +297,8 @@ impl<'a> Engine<'a> {
             scope_refs: Vec::new(),
             dims: vec![None; book.sheets().len()],
             ranges: CellMap::default(),
+            own_ranges: CellMap::default(),
+            first_reader: CellMap::default(),
             cycle_hits: 0,
             deferred: None,
             waiting: CellSet::default(),
@@ -1181,7 +1202,11 @@ impl<'a> Engine<'a> {
         if (range.width() as usize).saturating_mul(range.height() as usize) > MAX_RANGE_CELLS {
             return Value::Error(CellError::Value);
         }
-        if let Some(value) = self.ranges.get(&(index, range)) {
+        if let Some(value) = self
+            .ranges
+            .get(&(index, range))
+            .or_else(|| self.own_ranges.get(&(index, range)))
+        {
             return value.clone();
         }
         if let Some(value) = self.shared.and_then(|sh| sh.range(index, range)) {
@@ -1199,14 +1224,28 @@ impl<'a> Engine<'a> {
             .collect();
         let value = Value::array(rows);
         if self.cycle_hits == hits && self.deferred.is_none() {
+            let reader = (origin.sheet, origin.at);
+            let shared = match self.shared {
+                Some(sh) => sh.read_by_another(index, range, reader),
+                None => *self.first_reader.entry((index, range)).or_insert(reader) != reader,
+            };
             match self.shared {
-                Some(sh) => sh.keep_range(index, range, &value),
-                None => {
+                Some(sh) if shared => sh.keep_range(index, range, &value),
+                None if shared => {
                     self.ranges.insert((index, range), value.clone());
+                }
+                _ => {
+                    self.own_ranges.insert((index, range), value.clone());
                 }
             }
         }
         value
+    }
+
+    /// Lets go of the rectangles only the formulas computed so far have
+    /// read: a pass calls it before each formula it starts.
+    fn next_formula(&mut self) {
+        self.own_ranges.clear();
     }
 
     /// Trims a reference to the part of the sheet that holds anything.
@@ -1642,20 +1681,24 @@ fn pass(
     let (levels, tail) = deps.levels(nodes);
     let limits = iteration(book);
     let threads = workers(nodes.len(), options);
-    let shared = (threads > 1).then(|| Shared {
-        slots: nodes
-            .iter()
-            .enumerate()
-            .map(|(slot, &i)| ((deps.formulas[i].sheet, deps.formulas[i].at), slot))
-            .collect(),
-        values: nodes.iter().map(|_| std::sync::OnceLock::new()).collect(),
-        claimed: nodes
-            .iter()
-            .map(|_| std::sync::atomic::AtomicBool::new(false))
-            .collect(),
-        ranges: std::sync::RwLock::default(),
-        circular: std::sync::atomic::AtomicBool::new(false),
-    });
+    // Declared before the engine that borrows it, so it is dropped after.
+    let shared = Aside((threads > 1).then(|| {
+        Shared {
+            slots: nodes
+                .iter()
+                .enumerate()
+                .map(|(slot, &i)| ((deps.formulas[i].sheet, deps.formulas[i].at), slot))
+                .collect(),
+            values: nodes.iter().map(|_| std::sync::OnceLock::new()).collect(),
+            claimed: nodes
+                .iter()
+                .map(|_| std::sync::atomic::AtomicBool::new(false))
+                .collect(),
+            ranges: std::sync::RwLock::default(),
+            first_reader: std::sync::Mutex::default(),
+            circular: std::sync::atomic::AtomicBool::new(false),
+        }
+    }));
     let mut engine = match options.functions() {
         Some(custom) => Engine::with_functions(book, custom),
         None => Engine::new(book),
@@ -1669,11 +1712,12 @@ fn pass(
         options.report(Stage::Recalculating, done, Some(total), "");
         done += 1;
         let Node { sheet, at, .. } = deps.formulas[i];
+        engine.next_formula();
         let value = engine.eval_tree(Origin::new(sheet, at), &tree_at(book, sheet, at));
         engine.remember(sheet, at, &value);
         results.push((sheet, at, value));
     };
-    if let Some(shared) = &shared {
+    if let Some(shared) = &shared.0 {
         parallel(book, deps, nodes, &levels, shared, stale, threads, options);
         // What is left goes round a cycle, and only one engine can see that
         // happen.
@@ -1717,6 +1761,7 @@ fn pass(
     // needs the readers of a reference no index holds.
     let runtime = engine.circular
         || shared
+            .0
             .as_ref()
             .is_some_and(|sh| sh.circular.load(std::sync::atomic::Ordering::Relaxed));
     let (stepped, done): (&[usize], &[_]) = if runtime {
@@ -1737,6 +1782,20 @@ fn pass(
     }
     results.extend(finished);
     results
+}
+
+/// What a parallel pass shares, let go of on a thread of its own: the
+/// rectangles it read hold millions of values, and freeing them held the
+/// caller for half a second on COIN. If no thread can be started, it is freed
+/// here.
+struct Aside(Option<Shared>);
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        if let Some(shared) = self.0.take() {
+            let _ = std::thread::Builder::new().spawn(move || drop(shared));
+        }
+    }
 }
 
 /// Whether the workbook asks for circular references to be iterated
@@ -1894,10 +1953,23 @@ const MAX_SPILL_ROUNDS: usize = 16;
 /// areas. Answers the cells a dynamic array newly covers or no longer does.
 fn lay_out(book: &mut Spreadsheet, results: Vec<(usize, CellRef, Value)>) -> Vec<(usize, CellRef)> {
     let mut moved = Vec::new();
+    // The areas of each sheet's array formulas by their top-left cell, made
+    // when the sheet's first result comes: a look through the list for every
+    // result was most of what storing them cost.
+    let mut anchors: HashMap<usize, CellMap<CellRef, Range>> = HashMap::new();
     for (index, at, value) in results {
         let Some(sheet) = book.sheet_mut(index) else {
             continue;
         };
+        let areas = anchors.entry(index).or_insert_with(|| {
+            let mut areas = CellMap::default();
+            for &area in sheet.array_formulas.iter().rev() {
+                if area.start != area.end && small_area(area) {
+                    areas.insert(area.start, area);
+                }
+            }
+            areas
+        });
         if !matches!(
             sheet.get(at).map(|c| &c.value),
             Some(CellValue::Formula { .. })
@@ -1916,12 +1988,7 @@ fn lay_out(book: &mut Spreadsheet, results: Vec<(usize, CellRef, Value)>) -> Vec
             *cached = Some(Box::new(stored(&value)));
         }
         // The rest of an array formula's area holds the rest of its answer.
-        let Some(area) = sheet
-            .array_formulas
-            .iter()
-            .find(|area| area.start == at && area.start != area.end && small_area(**area))
-            .copied()
-        else {
+        let Some(&area) = areas.get(&at) else {
             continue;
         };
         for cell in area.cells().skip(1) {
@@ -2090,12 +2157,14 @@ const WAIT_SPINS: usize = 1024;
 fn workers(formulas: usize, options: &Options<'_>) -> usize {
     // Below this a pass is quicker than starting the threads.
     const MIN_PARALLEL: usize = 20_000;
+    // Sixteen is as far as it was measured: on COIN eight threads compute the
+    // waves in 1.4 s, twelve in 1.07 s, sixteen (eight cores with two threads
+    // each) in 0.96 s, for 35 MB more.
+    const MAX_THREADS: usize = 16;
     if cfg!(target_arch = "wasm32") || formulas < MIN_PARALLEL || options.functions().is_some() {
         return 1;
     }
-    // Past eight the engines spend more time on each other than on formulas:
-    // COIN computes slower on sixteen than on eight.
-    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_THREADS))
 }
 
 /// Computes the waves of formulas on `threads` threads, each with an engine of
@@ -2145,6 +2214,7 @@ fn parallel(
                 let k = cursors[level].fetch_add(1, Ordering::Relaxed);
                 let Some(&i) = wave.get(k) else { break };
                 let Node { sheet, at, .. } = deps.formulas[i];
+                engine.next_formula();
                 let value = engine.eval_tree(Origin::new(sheet, at), &tree_at(book, sheet, at));
                 let _ = shared.values[slot_of[&i]].set(value);
                 let finished = done.fetch_add(1, Ordering::Relaxed);
@@ -2207,13 +2277,78 @@ struct Graph {
     /// Which rectangle each id stands for.
     ranges: Vec<(usize, Range)>,
     /// The formulas inside each rectangle.
-    members: Vec<Vec<u32>>,
+    members: Lists,
     /// The formulas reading each rectangle.
-    readers: Vec<Vec<u32>>,
+    readers: Lists,
     /// The rectangles each formula reads, by formula.
-    reads: Vec<Vec<u32>>,
+    reads: Lists,
     /// The rectangles each formula sits in, by formula.
-    member_of: Vec<Vec<u32>>,
+    member_of: Lists,
+}
+
+/// Lists of ids packed end to end in one vector. A vector apiece cost 24
+/// bytes of header and up to as much again of room to grow; on COIN the
+/// graph is 360,000 rectangles, 650,000 formulas and 15 million edges.
+#[derive(Default)]
+struct Lists {
+    items: Vec<u32>,
+    /// Where each list ends in `items`.
+    ends: Vec<usize>,
+}
+
+impl Lists {
+    fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &[u32]> {
+        (0..self.len()).map(|i| &self[i])
+    }
+
+    /// The other direction, for `n` ids: list `j` holds every list that
+    /// holds `j`, in order.
+    fn inverted(&self, n: usize) -> Self {
+        let mut ends = vec![0; n];
+        for &j in &self.items {
+            ends[j as usize] += 1;
+        }
+        let mut total = 0;
+        for end in &mut ends {
+            total += *end;
+            *end = total;
+        }
+        let mut items = vec![0; total];
+        // Filled from the back, so each list comes out in ascending order.
+        let mut next = ends.clone();
+        for i in (0..self.len()).rev() {
+            for &j in self[i].iter().rev() {
+                next[j as usize] -= 1;
+                items[next[j as usize]] = narrow(i);
+            }
+        }
+        Self { items, ends }
+    }
+}
+
+impl From<Vec<Vec<u32>>> for Lists {
+    fn from(lists: Vec<Vec<u32>>) -> Self {
+        let mut items = Vec::with_capacity(lists.iter().map(Vec::len).sum());
+        let mut ends = Vec::with_capacity(lists.len());
+        for list in lists {
+            items.extend(list);
+            ends.push(items.len());
+        }
+        Self { items, ends }
+    }
+}
+
+impl std::ops::Index<usize> for Lists {
+    type Output = [u32];
+
+    fn index(&self, i: usize) -> &[u32] {
+        let start = i.checked_sub(1).map_or(0, |before| self.ends[before]);
+        &self.items[start..self.ends[i]]
+    }
 }
 
 // The graph keeps its edges as `u32`: on the largest workbook in the corpus
@@ -2487,8 +2622,8 @@ impl Dependencies {
     ///
     /// Each edit walks a graph over every formula. Kept, it is built by the
     /// first edit only: on a workbook of 650,000 formulas that saves about a
-    /// second per edit and costs a few hundred megabytes for as long as the
-    /// index lives. Off, every edit builds it and lets it go. Turning it off
+    /// second per edit and costs about 140 megabytes for as long as the index
+    /// lives. Off, every edit builds it and lets it go. Turning it off
     /// drops a graph already built.
     pub fn keep_graph(&mut self, keep: bool) {
         self.keep = keep;
@@ -2596,30 +2731,35 @@ impl Dependencies {
         // indexed by formula rather than in maps: a workbook of 650,000
         // formulas has millions of these edges, and hashing each of them was
         // most of what the walk cost.
-        let mut ids: CellMap<(usize, Range), usize> = CellMap::default();
-        let mut graph = Graph {
-            reads: vec![Vec::new(); self.formulas.len()],
-            member_of: vec![Vec::new(); self.formulas.len()],
-            ..Graph::default()
-        };
+        let mut inside = vec![false; self.formulas.len()];
         for &i in nodes {
-            for &(sheet, range) in &self.formulas[i].reads {
-                let id = *ids.entry((sheet, range)).or_insert_with(|| {
-                    graph.readers.push(Vec::new());
-                    graph.ranges.push((sheet, range));
-                    graph.ranges.len() - 1
-                });
-                // A formula reads a handful of rectangles, so a look through
-                // them beats a set of its own for every formula.
-                if !graph.reads[i].contains(&narrow(id)) {
-                    graph.readers[id].push(narrow(i));
-                    graph.reads[i].push(narrow(id));
+            inside[i] = true;
+        }
+        // A formula's reads are distinct already (`node_of`), so are their
+        // ids, and each list goes in as it is.
+        let mut ids: CellMap<(usize, Range), usize> = CellMap::default();
+        let mut ranges: Vec<(usize, Range)> = Vec::new();
+        let total = nodes.iter().map(|&i| self.formulas[i].reads.len()).sum();
+        let mut reads = Lists {
+            items: Vec::with_capacity(total),
+            ends: Vec::with_capacity(self.formulas.len()),
+        };
+        for (node, &inside) in self.formulas.iter().zip(&inside) {
+            if inside {
+                for &(sheet, range) in &node.reads {
+                    let id = *ids.entry((sheet, range)).or_insert_with(|| {
+                        ranges.push((sheet, range));
+                        ranges.len() - 1
+                    });
+                    reads.items.push(narrow(id));
                 }
             }
+            reads.ends.push(reads.items.len());
         }
+        drop(ids);
         // What sits inside each rectangle: one lookup per rectangle, and they
         // are independent of each other.
-        graph.members = map_chunks(&graph.ranges, |&(sheet, range)| {
+        let mut members = map_chunks(&ranges, |&(sheet, range)| {
             formulas_in(&by_sheet, sheet, range)
         });
         // An array formula stands in every rectangle its area touches, so a
@@ -2629,19 +2769,20 @@ impl Dependencies {
                 continue;
             };
             let sheet = self.formulas[i].sheet;
-            for (id, &(s, range)) in graph.ranges.iter().enumerate() {
-                if s == sheet && range.intersects(&area) && !graph.members[id].contains(&narrow(i))
-                {
-                    graph.members[id].push(narrow(i));
+            for (id, &(s, range)) in ranges.iter().enumerate() {
+                if s == sheet && range.intersects(&area) && !members[id].contains(&narrow(i)) {
+                    members[id].push(narrow(i));
                 }
             }
         }
-        for (id, members) in graph.members.iter().enumerate() {
-            for j in wide(members) {
-                graph.member_of[j].push(narrow(id));
-            }
+        let members = Lists::from(members);
+        Graph {
+            readers: reads.inverted(ranges.len()),
+            member_of: members.inverted(self.formulas.len()),
+            ranges,
+            members,
+            reads,
         }
-        graph
     }
 
     /// The formulas among `nodes` in waves, each after the waves it reads,
@@ -2663,7 +2804,7 @@ impl Dependencies {
             (whole, left)
         } else {
             built = self.graph(nodes);
-            let left = built.members.iter().map(Vec::len).collect();
+            let left = built.members.iter().map(<[u32]>::len).collect();
             (&built, left)
         };
         let mut waiting: CellMap<usize, usize> =
@@ -2976,8 +3117,9 @@ fn link_for(book: &Spreadsheet, file: &str) -> Option<usize> {
 /// formula.
 ///
 /// Only what the formula spells out is seen: a reference `OFFSET` or
-/// `INDIRECT` builds at evaluation time is not, except `INDIRECT` of literal
-/// text, whose target is known before anything is computed. A reference to
+/// `INDIRECT` builds at evaluation time is not, except where its text can be
+/// told before the pass: a literal, a cell's stored text, or an expression
+/// over stored values such as `"Data"&B1`. A reference to
 /// another workbook is left out. The other direction, the formulas reading a
 /// cell, is [`Dependencies::readers`].
 #[must_use]
@@ -2988,10 +3130,7 @@ pub fn precedents(book: &Spreadsheet, sheet: usize, at: CellRef) -> Vec<(usize, 
     let Some(node) = node_of(&mut Refs::new(book), sheet, at, value) else {
         return Vec::new();
     };
-    let mut reads = node.reads;
-    reads.sort_unstable_by_key(|&(sheet, range)| (sheet, range.start, range.end));
-    reads.dedup();
-    reads
+    node.reads
 }
 
 /// The parsed formula of a cell, parsed where a pass computes it and let go
@@ -3014,6 +3153,12 @@ fn node_of(refs: &mut Refs<'_>, sheet: usize, at: CellRef, value: &CellValue) ->
     let (mut reads, mut always) = (Vec::new(), false);
     refs.at = Some(at);
     collect_refs(&expr, sheet, refs, &mut reads, &mut always);
+    // In order and once each, with no room to spare: the index holds this
+    // for every formula of the book, and on COIN repeats and the room a
+    // growing vector keeps were 100 MB of its 160.
+    reads.sort_unstable_by_key(|&(sheet, range)| (sheet, range.start, range.end));
+    reads.dedup();
+    reads.shrink_to_fit();
     Some(Node {
         sheet,
         at,
@@ -3024,7 +3169,7 @@ fn node_of(refs: &mut Refs<'_>, sheet: usize, at: CellRef, value: &CellValue) ->
 }
 
 /// Maps `items` in chunks, on several threads when there are enough of them.
-fn map_chunks<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(crate) fn map_chunks<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let threads = workers(items.len(), &Options::default());
     if threads <= 1 {
         return items.iter().map(&f).collect();
@@ -3082,7 +3227,8 @@ pub fn recalculate_from_with(
 /// describe it.
 ///
 /// A name that stands for ranges is read like those ranges. `INDIRECT` handed
-/// a literal text adds what it points at as well: the formula stays `always`
+/// a text known before the pass (see [`Refs::text_of`]) adds what it points
+/// at as well: the formula stays `always`
 /// (the function is volatile), but the order of a pass knows to compute those
 /// cells first; without it every engine of a parallel pass computed them
 /// again for itself.
@@ -3178,6 +3324,9 @@ pub(crate) struct Refs<'b> {
     at: Option<CellRef>,
     names: HashMap<(usize, String), NameReads>,
     depth: usize,
+    /// Computes an `INDIRECT` argument put together from pieces, on the
+    /// results stored in the book; made on first need.
+    engine: Option<Engine<'b>>,
 }
 
 impl<'b> Refs<'b> {
@@ -3187,14 +3336,15 @@ impl<'b> Refs<'b> {
             at: None,
             names: HashMap::new(),
             depth: 0,
+            engine: None,
         }
     }
 
-    /// The text an argument spells before anything is computed: a literal, or
-    /// what a single cell holds - its cached result, if it is a formula. Only
-    /// the order of a pass rests on it, so a stale cache costs work, never a
-    /// wrong answer.
-    fn text_of(&self, own_sheet: usize, arg: &Expr) -> Option<String> {
+    /// The text an argument spells before anything is computed: a literal,
+    /// what a single cell holds - its cached result, if it is a formula - or
+    /// an expression worked out on those stored results. Only the order of a
+    /// pass rests on it, so a stale cache costs work, never a wrong answer.
+    fn text_of(&mut self, own_sheet: usize, arg: &Expr) -> Option<String> {
         match arg {
             Expr::Text(text) => Some(text.clone()),
             Expr::Range { sheet, range, .. } if range.start == range.end => {
@@ -3212,6 +3362,20 @@ impl<'b> Refs<'b> {
                         CellValue::Text(text) => Some(text.to_string()),
                         _ => None,
                     },
+                    _ => None,
+                }
+            }
+            // `"aws."&B12`: computed the way the cell itself is computed, but
+            // reading the stored results of other formulas rather than
+            // recomputing them.
+            Expr::Binary(..) | Expr::Call { .. } => {
+                let at = self.at?;
+                let book = self.book;
+                let engine = self
+                    .engine
+                    .get_or_insert_with(|| Engine::new(book).on_stored_results());
+                match engine.eval_tree(Origin::new(own_sheet, at), arg) {
+                    Value::Text(text) => Some(text),
                     _ => None,
                 }
             }
@@ -3235,8 +3399,9 @@ impl<'b> Refs<'b> {
             .book
             .defined_names
             .iter()
+            .filter(|n| n.sheet.is_none_or(|own| own == sheet))
             .filter(|n| n.name.eq_ignore_ascii_case(name) || n.name.to_lowercase() == key.1)
-            .min_by_key(|n| n.sheet != Some(sheet));
+            .min_by_key(|n| n.sheet.is_none());
         let mut out = Vec::new();
         let mut dynamic = defined.is_none();
         if let Some(expr) = defined.and_then(|n| parse(&n.formula).ok()) {

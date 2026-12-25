@@ -351,6 +351,30 @@ impl SheetProtection {
         ]
     }
 
+    /// The flags in the order the binary formats (`BrtSheetProtection`) store
+    /// them, each with the value an absent attribute means in xlsx.
+    ///
+    /// The record says what is *allowed* where the attribute says what is
+    /// locked, so every flag but `sheet` is stored inverted.
+    pub(crate) const BINARY_ORDER: [(&'static str, bool); 16] = [
+        ("sheet", false),
+        ("objects", false),
+        ("scenarios", false),
+        ("formatCells", true),
+        ("formatColumns", true),
+        ("formatRows", true),
+        ("insertColumns", true),
+        ("insertRows", true),
+        ("insertHyperlinks", true),
+        ("deleteColumns", true),
+        ("deleteRows", true),
+        ("selectLockedCells", false),
+        ("sort", true),
+        ("autoFilter", true),
+        ("pivotTables", true),
+        ("selectUnlockedCells", false),
+    ];
+
     /// The same table, by mutable reference, for the reader to fill.
     pub(crate) fn slots(&mut self) -> [(&'static str, &mut Option<bool>); 16] {
         [

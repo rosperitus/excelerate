@@ -519,3 +519,61 @@ fn group_items_are_not_read_as_shared_items() {
         }
     }
 }
+
+/// The book written as xlsb and read back.
+fn xlsb_round_trip(book: &Spreadsheet) -> Spreadsheet {
+    let mut bytes = Vec::new();
+    excelerate::writer::write_xlsb_to(book, Cursor::new(&mut bytes)).unwrap();
+    excelerate::reader::xlsb::read_xlsb_from(Cursor::new(bytes)).unwrap()
+}
+
+/// A date grouping of several parts, one of a single part and spans of
+/// numbers read back from xlsb as from xlsx, and the report lays out again
+/// as it did before the write.
+#[test]
+fn groupings_round_trip_xlsb_as_xlsx() {
+    let groupings = [
+        Grouping {
+            parts: vec![DatePart::Years, DatePart::Quarters, DatePart::Months],
+            ..Grouping::default()
+        },
+        Grouping {
+            parts: vec![DatePart::Days],
+            ..Grouping::default()
+        },
+        Grouping {
+            range: Some(RangeGroup {
+                start: serial(2024, 1, 1),
+                end: serial(2025, 12, 31),
+                interval: 100.0,
+            }),
+            ..Grouping::default()
+        },
+    ];
+    for grouping in groupings {
+        let mut book = dated_book(grouping.clone());
+        let range = refresh_pivot(&mut book, 1, 0, &PivotCaptions::default()).unwrap();
+        let before = grid(&book, 1, range);
+        let mut binary = xlsb_round_trip(&book);
+        let xml = round_trip(&book);
+        // The record has no way to say "no format": absent reads as 0.
+        let fields = |book: &Spreadsheet| -> Vec<CacheField> {
+            book.pivot_caches[0]
+                .fields
+                .iter()
+                .map(|f| CacheField {
+                    number_format: f.number_format.filter(|&n| n != 0),
+                    ..f.clone()
+                })
+                .collect()
+        };
+        assert_eq!(fields(&binary), fields(&xml), "{grouping:?}");
+        assert_eq!(
+            binary.sheet(1).unwrap().pivot_tables[0].row_fields,
+            xml.sheet(1).unwrap().pivot_tables[0].row_fields,
+            "{grouping:?}"
+        );
+        let range = refresh_pivot(&mut binary, 1, 0, &PivotCaptions::default()).unwrap();
+        assert_eq!(grid(&binary, 1, range), before, "{grouping:?}");
+    }
+}

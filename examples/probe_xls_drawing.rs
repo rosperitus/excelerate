@@ -23,6 +23,7 @@ fn main() -> Fallible {
         .unwrap_or_else(|| "probe-xls".to_owned());
     std::fs::create_dir_all(&dir)?;
     pictures(&dir)?;
+    many_pictures(&dir)?;
     check_and_button(&dir)?;
     lists(&dir)?;
     options(&dir)?;
@@ -140,6 +141,32 @@ fn pictures(dir: &str) -> Fallible {
         .push(Image::new(png, span(0, 0, 3, 7)).ok_or("png")?);
     book.add_sheet(second)?;
     write_xls(&book, format!("{dir}/xls-pictures.xls"))?;
+    Ok(())
+}
+
+/// 1500 pictures on one sheet, more than a cluster of shape ids holds, and
+/// one on the next sheet, whose drawing starts past those clusters.
+fn many_pictures(dir: &str) -> Fallible {
+    let mut book = Spreadsheet::new();
+    note(
+        &mut book,
+        "A1",
+        "1500 картинок в столбцах B:K, по десять в строке; одна на листе 2",
+    )?;
+    let png = gradient_png(16, 16);
+    let sheet = book.sheet_mut(0).ok_or("no sheet")?;
+    for i in 0..1500 {
+        let (c, r) = (1 + i % 10, 1 + i / 10);
+        sheet
+            .images
+            .push(Image::new(png.clone(), span(c, r, c + 1, r + 1)).ok_or("png")?);
+    }
+    let mut second = excelerate::model::Worksheet::new("Лист2")?;
+    second
+        .images
+        .push(Image::new(png, span(0, 0, 2, 2)).ok_or("png")?);
+    book.add_sheet(second)?;
+    write_xls(&book, format!("{dir}/xls-many-pictures.xls"))?;
     Ok(())
 }
 

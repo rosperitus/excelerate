@@ -44,6 +44,14 @@ fn formula(text: &str) -> CellValue {
     }
 }
 
+/// A formula whose stored result is not what it computes.
+fn stale(text: &str, cached: f64) -> CellValue {
+    CellValue::Formula {
+        formula: text.to_owned(),
+        cached: Some(Box::new(CellValue::Number(cached))),
+    }
+}
+
 /// The cached value of a cell, as a number.
 fn cached(book: &Spreadsheet, sheet: usize, address: &str) -> Option<f64> {
     match &book.sheet(sheet)?.get(at(address))?.value {
@@ -948,10 +956,12 @@ fn the_cells_on_a_cycle_are_listed_and_not_the_ones_reading_it() {
 
 #[test]
 fn iteration_reaches_a_cycle_the_index_cannot_see() {
-    // `A1` reads `A2` through a text put together at evaluation time.
+    // `A1` reads `A2` through a text put together at evaluation time, from
+    // a cell whose stored result is stale: the index follows `A5`.
     let mut book = Spreadsheet::empty();
     let mut sheet = Worksheet::new("Hidden").unwrap();
-    sheet.set(at("A1"), formula("INDIRECT(\"A\"&\"2\")/2+1"));
+    sheet.set(at("A1"), formula("INDIRECT(\"A\"&C1)/2+1"));
+    sheet.set(at("C1"), stale("1+1", 5.0));
     sheet.set(at("A2"), formula("A1/2+1"));
     sheet.set(at("B1"), formula("A2*10"));
     book.add_sheet(sheet).unwrap();
@@ -970,7 +980,8 @@ fn a_hidden_cycle_is_stepped_in_a_pass_large_enough_for_threads() {
     // it.
     let mut book = Spreadsheet::empty();
     let mut sheet = Worksheet::new("Wide").unwrap();
-    sheet.set(at("A1"), formula("INDIRECT(\"A\"&\"2\")/2+1"));
+    sheet.set(at("A1"), formula("INDIRECT(\"A\"&B1)/2+1"));
+    sheet.set(at("B1"), stale("1+1", 5.0));
     sheet.set(at("A2"), formula("A1/2+1"));
     for row in 1..=24_000 {
         sheet.set(at(&format!("C{row}")), formula(&format!("{row}*2")));
@@ -1109,6 +1120,36 @@ fn precedents_are_what_a_formula_spells_out() {
             "{range}"
         );
     }
+}
+
+/// The index follows `INDIRECT` of a text put together from pieces, worked
+/// out on stored values, and a name scoped to one sheet does not hide the
+/// workbook's name of that spelling on another. Missing either, every engine
+/// of a parallel pass computed the target cells again for itself.
+#[test]
+fn precedents_follow_a_built_indirect_and_the_name_in_scope() {
+    use excelerate::coordinate::Range;
+    use excelerate::model::DefinedName;
+    let mut book = book();
+    for (sheet, target) in [(Some(0), "First!$A$9"), (None, "First!$A$2")] {
+        book.defined_names.push(DefinedName {
+            name: "Data".to_owned(),
+            sheet,
+            formula: target.to_owned(),
+            hidden: false,
+            comment: None,
+        });
+    }
+    let second = book.sheet_mut(1).unwrap();
+    second.set(at("B1"), 2.0);
+    second.set(at("C1"), formula("INDIRECT(\"First!A\"&B1+1)"));
+    second.set(at("D1"), formula("SUM(Data)"));
+    let range = |text: &str| Range::parse(text).unwrap();
+    assert_eq!(
+        precedents(&book, 1, at("C1")),
+        vec![(0, range("A3")), (1, range("B1"))],
+    );
+    assert_eq!(precedents(&book, 1, at("D1")), vec![(0, range("A2"))]);
 }
 
 /// A reference `INDIRECT` builds is known only once it is computed, so the

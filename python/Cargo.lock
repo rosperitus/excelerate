@@ -117,12 +117,13 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
 name = "excelerate"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "aes",
  "flate2",
  "getrandom",
  "js-sys",
+ "md-5",
  "quick-xml",
  "regex",
  "sha1",
@@ -134,7 +135,7 @@ dependencies = [
 
 [[package]]
 name = "excelerate-python"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "excelerate",
  "pyo3",
@@ -244,6 +245,16 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "md-5"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
+dependencies = [
+ "cfg-if",
+ "digest",
+]
 
 [[package]]
 name = "memchr"

@@ -9,6 +9,7 @@
 //! cargo run --release --example edit -- book.xlsx out.xlsx remove-columns Sheet1 C 1
 //! cargo run --release --example edit -- book.xlsx out.xlsx rename Sheet1 Данные
 //! cargo run --release --example edit -- book.xlsx out.xlsx drop Sheet1
+//! cargo run --release --example edit -- book.xlsx out.xlsx copy Sheet1 Копия
 //! ```
 
 // A developer tool: a failed step should stop it with a readable message.
@@ -103,6 +104,12 @@ fn main() {
         // Removing one turns those references into `#REF!A1`, the way Excel
         // writes it - the bang is part of the error, not a separator after it.
         "drop" => edit::remove_sheet(&mut book, sheet).expect("the sheet goes"),
+        // Move or Copy -> Create a copy: the copy goes last, its parts and
+        // its references to the sheet itself follow it.
+        "copy" => {
+            let to = args.next().expect("the copy's name");
+            edit::copy_sheet(&mut book, sheet, &to).expect("the copy is made");
+        }
         other => panic!("unknown operation {other}"),
     }
     let edited = started.elapsed();

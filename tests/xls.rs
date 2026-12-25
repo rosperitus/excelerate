@@ -470,6 +470,26 @@ fn pictures_survive_our_writer() {
     }
 }
 
+/// A sheet with more objects than one cluster of shape ids holds keeps them
+/// all, and the next sheet's drawing starts past its clusters.
+#[test]
+fn a_sheet_with_more_than_a_cluster_of_pictures_keeps_them_all() {
+    let path = format!(
+        "{}/tests/fixtures/pictures.xlsx",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let mut book = excelerate::reader::read(path).unwrap();
+    let picture = book.sheets()[0].images[0].clone();
+    book.sheet_mut(0).unwrap().images = vec![picture.clone(); 1500];
+    let mut second = excelerate::model::Worksheet::new("Second").unwrap();
+    second.images.push(picture);
+    book.add_sheet(second).unwrap();
+
+    let back = rewrite(&book);
+    assert_eq!(back.sheets()[0].images.len(), 1500);
+    assert_eq!(back.sheets()[1].images.len(), 1);
+}
+
 /// Every kind of form control comes back with its caption, links and state.
 #[test]
 fn form_controls_survive_our_writer() {

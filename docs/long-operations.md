@@ -1,7 +1,7 @@
 # Progress, custom functions and big files
 
-Reading a 70 MB package takes 5.4 seconds and writing it back takes 7.3. A
-recalculation of 651,614 formulas takes 6.9 seconds across eight threads.
+Reading a 70 MB package takes a second and writing it back takes 2.7. A
+recalculation of 651,614 formulas takes 2.3 seconds across sixteen threads.
 Anything on that scale wants a progress bar, and some workbooks call functions
 this crate does not define. Both arrive through `progress::Options`.
 
@@ -119,11 +119,13 @@ Measured on a 67 MB workbook of 9,000,602 cells on one sheet, release build:
 
 | Step | Time | Peak RSS |
 |---|---|---|
-| read | 5.4 s | 754 MB |
-| write xlsx | 7.3 s | 1.11 GB |
+| read | 1.0 s | 840 MB |
+| write xlsx | 2.7 s | 1.24 GB |
 
-Around 124 bytes per cell after reading. Deflate is 32% of the whole run, all
-of it in the write; the zip level is the one knob that moves that number.
+Around 80 bytes per cell after reading. Both steps use up to sixteen threads
+on a sheet this size: the rows of a sheet part past 8 MB are parsed in pieces,
+and a part past 4 MB is compressed in pieces. On one thread the read takes
+4 s and the write 7; small files take the one-thread path either way.
 
 For formulas, the shape of the call matters more than the size of the book:
 
@@ -139,8 +141,9 @@ Batch the edits, keep the index. See
 
 ## Threads
 
-A full recalculation runs in waves across `min(cores, 8)` threads, from 20,000
-formulas up. It stays single-threaded where the caller registered custom
-functions - they are not required to be `Sync` - and under wasm. On a 651,614
-formula workbook that is 6.9 seconds against 13.5 single-threaded. Twelve
-threads gave 6.6 s and sixteen gave 7.7, so the ceiling stayed at eight.
+A full recalculation runs in waves across `min(cores, 16)` threads, from
+20,000 formulas up. It stays single-threaded where the caller registered
+custom functions - they are not required to be `Sync` - and under wasm. On a
+651,614 formula workbook, on eight cores with two threads each, the waves take
+1.4 seconds on eight threads, 1.07 on twelve and 0.96 on sixteen; sixteen is
+as far as it was measured.

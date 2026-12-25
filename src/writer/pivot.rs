@@ -224,7 +224,7 @@ fn render_cache(cache: &PivotCache) -> String {
         }
         // A level field, generated here or read from a file, has no column
         // in the source.
-        if fields.generated[i] || field.grouping.as_ref().is_some_and(|g| g.parent.is_some()) {
+        if fields.is_level(i) {
             let _ = write!(s, r#" databaseField="0""#);
         }
         s.push('>');
@@ -257,17 +257,17 @@ fn render_cache(cache: &PivotCache) -> String {
 /// base field carries the finest part itself, one `databaseField="0"` field
 /// per coarser part follows the fields of the model, coarsest first, and
 /// the base points at the senior-most of them with `par`.
-struct CacheFields<'a> {
-    fields: Vec<Cow<'a, CacheField>>,
+pub(super) struct CacheFields<'a> {
+    pub(super) fields: Vec<Cow<'a, CacheField>>,
     /// Whether the field was generated for a level of another field's
     /// grouping.
-    generated: Vec<bool>,
+    pub(super) generated: Vec<bool>,
     /// For each field of the model, the fields the file lists for it: the
     /// level fields senior first, then the field itself.
     slots: Vec<Vec<i32>>,
 }
 
-fn expand_fields(cache: &PivotCache) -> CacheFields<'_> {
+pub(super) fn expand_fields(cache: &PivotCache) -> CacheFields<'_> {
     let mut fields: Vec<Cow<'_, CacheField>> = cache.fields.iter().map(Cow::Borrowed).collect();
     let mut slots: Vec<Vec<i32>> = (0..cache.fields.len())
         .map(|i| i32::try_from(i).map(|i| vec![i]).unwrap_or_default())
@@ -320,7 +320,7 @@ fn expand_fields(cache: &PivotCache) -> CacheFields<'_> {
 impl CacheFields<'_> {
     /// The fields the file lists for one field of the model; an index that
     /// is not a field, such as the values field's `-2`, stands for itself.
-    fn slots_of(&self, x: i32) -> Cow<'_, [i32]> {
+    pub(super) fn slots_of(&self, x: i32) -> Cow<'_, [i32]> {
         match usize::try_from(x).ok().and_then(|f| self.slots.get(f)) {
             Some(slots) => Cow::Borrowed(slots.as_slice()),
             None => Cow::Owned(vec![x]),
@@ -330,7 +330,7 @@ impl CacheFields<'_> {
     /// The senior-most level field of the grouping at `at`, when it has
     /// level fields of its own: the last of them, as Excel appends the
     /// senior ones last. A level field itself points at none.
-    fn par_of(&self, at: usize) -> Option<i32> {
+    pub(super) fn par_of(&self, at: usize) -> Option<i32> {
         let own = u32::try_from(at).ok()?;
         if self.fields.get(at)?.grouping.as_ref()?.parent.is_some() {
             return None;
@@ -340,6 +340,18 @@ impl CacheFields<'_> {
             .filter(|&j| self.fields[j].grouping.as_ref().and_then(|g| g.parent) == Some(own))
             .max()
             .and_then(|j| i32::try_from(j).ok())
+    }
+
+    /// Whether the field at `at` is a level of another field's grouping,
+    /// generated here or read from a file: it has no column in the source
+    /// and no values of its own.
+    pub(super) fn is_level(&self, at: usize) -> bool {
+        self.generated.get(at).copied().unwrap_or(false)
+            || self
+                .fields
+                .get(at)
+                .and_then(|f| f.grouping.as_ref())
+                .is_some_and(|g| g.parent.is_some())
     }
 }
 
@@ -378,6 +390,24 @@ fn field_group(s: &mut String, fields: &CacheFields<'_>, at: usize, grouping: &G
 /// order the base's items first reach it. An item in no group is a group
 /// of its own, labelled with itself.
 fn discrete_groups(s: &mut String, fields: &CacheFields<'_>, grouping: &Grouping) {
+    let (index, labels) = discrete_layout(fields, grouping);
+    let _ = write!(s, r#"<discretePr count="{}">"#, index.len());
+    for x in index {
+        let _ = write!(s, r#"<x v="{x}"/>"#);
+    }
+    let _ = write!(s, r#"</discretePr><groupItems count="{}">"#, labels.len());
+    for label in labels {
+        let _ = write!(s, r#"<s v="{}"/>"#, escape(label));
+    }
+    s.push_str("</groupItems>");
+}
+
+/// For each shared item of a discrete grouping's base, the index of its
+/// group, and the groups' labels in the order the items first reach them.
+pub(super) fn discrete_layout<'a>(
+    fields: &'a CacheFields<'_>,
+    grouping: &'a Grouping,
+) -> (Vec<usize>, Vec<&'a str>) {
     let base = grouping
         .parent
         .and_then(|p| usize::try_from(p).ok())
@@ -397,15 +427,7 @@ fn discrete_groups(s: &mut String, fields: &CacheFields<'_>, grouping: &Grouping
         });
         index.push(at);
     }
-    let _ = write!(s, r#"<discretePr count="{}">"#, index.len());
-    for x in index {
-        let _ = write!(s, r#"<x v="{x}"/>"#);
-    }
-    let _ = write!(s, r#"</discretePr><groupItems count="{}">"#, labels.len());
-    for label in labels {
-        let _ = write!(s, r#"<s v="{}"/>"#, escape(label));
-    }
-    s.push_str("</groupItems>");
+    (index, labels)
 }
 
 #[expect(clippy::too_many_lines, reason = "the part in schema order")]
