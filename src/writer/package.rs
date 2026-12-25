@@ -83,14 +83,14 @@ fn parallel(name: &str, body: &[u8]) -> Option<Vec<u8>> {
     if done.len() != pieces.len() {
         return None;
     }
-    let mut data = Vec::new();
+    let mut data = Vec::with_capacity(done.len());
     let mut crc = flate2::Crc::new();
     for (_, piece) in done {
         let (bytes, piece_crc) = piece?;
-        data.extend_from_slice(&bytes);
+        data.push(bytes);
         crc.combine(&piece_crc);
     }
-    one_entry(name, &data, crc.sum(), size)
+    one_entry(name, data, crc.sum(), size)
 }
 
 /// One piece as raw deflate, with the bytes before it as its dictionary. All
@@ -107,7 +107,9 @@ fn compress(before: &[u8], piece: &[u8], last: bool) -> Option<Piece> {
     } else {
         FlushCompress::Sync
     };
-    let mut out = Vec::with_capacity(piece.len() / 2 + 64);
+    // Sheet XML deflates seven to ten times; room for half the piece, held
+    // by every piece of a 377 MB part until all are done, was 190 MB.
+    let mut out = Vec::with_capacity(piece.len() / 8 + 64);
     loop {
         let read = usize::try_from(deflate.total_in()).ok()?;
         let status = deflate.compress_vec(&piece[read..], &mut out, flush).ok()?;
@@ -122,16 +124,20 @@ fn compress(before: &[u8], piece: &[u8], last: bool) -> Option<Piece> {
         }
         out.reserve(out.capacity().max(64 << 10));
     }
+    out.shrink_to_fit();
     let mut crc = flate2::Crc::new();
     crc.update(piece);
     Some((out, crc))
 }
 
 /// A zip archive of one deflated entry, dated 1980-01-01 like every part
-/// [`super::zip_options`] writes.
-fn one_entry(name: &str, data: &[u8], crc: u32, size: u32) -> Option<Vec<u8>> {
+/// [`super::zip_options`] writes. The pieces are let go one by one as they
+/// are copied in: held beside the archive, they were the compressed part a
+/// second time over, and with the vector they were gathered in, a third.
+fn one_entry(name: &str, data: Vec<Vec<u8>>, crc: u32, size: u32) -> Option<Vec<u8>> {
     const DOS_DATE: u16 = (1 << 5) | 1;
-    let packed = u32::try_from(data.len()).ok()?;
+    let total: usize = data.iter().map(Vec::len).sum();
+    let packed = u32::try_from(total).ok()?;
     let name_len = u16::try_from(name.len()).ok()?;
     // Bit 11: the name is UTF-8.
     let flags: u16 = if name.is_ascii() { 0 } else { 1 << 11 };
@@ -145,11 +151,13 @@ fn one_entry(name: &str, data: &[u8], crc: u32, size: u32) -> Option<Vec<u8>> {
         out.extend_from_slice(&name_len.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
     };
-    let mut out = Vec::with_capacity(data.len() + 2 * name.len() + 128);
+    let mut out = Vec::with_capacity(total + 2 * name.len() + 128);
     out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
     fields(&mut out);
     out.extend_from_slice(name.as_bytes());
-    out.extend_from_slice(data);
+    for piece in data {
+        out.extend_from_slice(&piece);
+    }
     let directory = u32::try_from(out.len()).ok()?;
     out.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
     // Made by: version 2.0.

@@ -1,6 +1,6 @@
 # Progress, custom functions and big files
 
-Reading a 70 MB package takes 4 seconds and writing it back takes 2.7. A
+Reading a 70 MB package takes a second and writing it back takes 2.7. A
 recalculation of 651,614 formulas takes 2.3 seconds across sixteen threads.
 Anything on that scale wants a progress bar, and some workbooks call functions
 this crate does not define. Both arrive through `progress::Options`.
@@ -119,11 +119,13 @@ Measured on a 67 MB workbook of 9,000,602 cells on one sheet, release build:
 
 | Step | Time | Peak RSS |
 |---|---|---|
-| read | 5.4 s | 754 MB |
-| write xlsx | 7.3 s | 1.11 GB |
+| read | 1.0 s | 840 MB |
+| write xlsx | 2.7 s | 1.24 GB |
 
-Around 124 bytes per cell after reading. Deflate is 32% of the whole run, all
-of it in the write; the zip level is the one knob that moves that number.
+Around 80 bytes per cell after reading. Both steps use up to sixteen threads
+on a sheet this size: the rows of a sheet part past 8 MB are parsed in pieces,
+and a part past 4 MB is compressed in pieces. On one thread the read takes
+4 s and the write 7; small files take the one-thread path either way.
 
 For formulas, the shape of the call matters more than the size of the book:
 

@@ -107,7 +107,17 @@
   its formulas on several threads. On a 70 MB, million-row workbook xlsx
   writing takes 2.7 s instead of 7.0 and xlsb 4.2 s instead of 6.2; on the
   650 000-formula workbook xlsx 0.84 s instead of 1.53 and xlsb 3.0 s
-  instead of 3.9.
+  instead of 3.9. The pieces take about 80 MB more at the peak of writing
+  that workbook.
+- Reading a sheet part past 8 MB parses its rows on several threads. The
+  part is still inflated as a stream, on the calling thread, and cut where
+  a row begins into 1 MB pieces, no more than a few dozen megabytes of them
+  at a time; everything outside the rows, and the sheet's last rows, are
+  read as before, and so is every sheet under wasm and every streamed read
+  (`row_sink`). A 70 MB, million-row workbook reads in 1.0 s instead of
+  3.9, a 39 MB one in 0.37 s instead of 2.2, the 650 000-formula workbook
+  in 0.56 s instead of 0.76; the peak memory of the read grows by 30 to
+  110 MB, about half of it the allocator's per-thread arenas.
 
 ### Fixed
 

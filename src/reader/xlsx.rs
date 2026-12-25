@@ -49,6 +49,8 @@ use std::io::{BufReader, Read, Seek};
 pub use super::zipxml::MAX_UNCOMPRESSED_SIZE;
 use super::zipxml::{attr, attrs, is_true, push_entity, uncompressed_size};
 
+mod split;
+
 /// Reads an xlsx workbook from a file.
 ///
 /// # Errors
@@ -2301,10 +2303,34 @@ fn read_sheet<R: Read + Seek>(
     links: &HashMap<String, Relationship>,
     stream: Option<RowStream<'_>>,
 ) -> Result<Worksheet> {
+    let size = super::zipxml::resolve(zip, path)
+        .and_then(|name| zip.by_name(&name).ok().map(|f| f.size()))
+        .unwrap_or(0);
     let part = super::zipxml::open_part(zip, path).map_err(Error::Xlsx)?;
     let sheet = Worksheet::new(name)?;
     let mut state = SheetReader::new(sheet, path, shared, meta, links, stream);
+    match split::threads_for(size).filter(|_| stream.is_none()) {
+        Some(threads) => split::read(part, &mut state, threads, path)?,
+        None => parse_part(part, &mut state, path)?,
+    }
+    let mut sheet = state.sheet;
+    for dv in &mut sheet.data_validations {
+        for formula in [&mut dv.formula1, &mut dv.formula2] {
+            shown(formula);
+        }
+    }
+    for rule in sheet
+        .conditional_formats
+        .iter_mut()
+        .flat_map(|cf| &mut cf.rules)
+    {
+        rule.formulas.iter_mut().for_each(shown);
+    }
+    Ok(sheet)
+}
 
+/// Runs a sheet part, or what is left of one, through the reader.
+fn parse_part<P: Read>(part: P, state: &mut SheetReader<'_>, path: &str) -> Result<()> {
     // The part is parsed as it is inflated rather than read into memory
     // first. The one stretch kept as text is the sheet's own `<extLst>`, which
     // travels as written: the recorder holds the bytes from a mark on, the
@@ -2383,20 +2409,7 @@ fn read_sheet<R: Read + Seek>(
             reader.get_mut().get_mut().forget_before(at);
         }
     }
-    let mut sheet = state.sheet;
-    for dv in &mut sheet.data_validations {
-        for formula in [&mut dv.formula1, &mut dv.formula2] {
-            shown(formula);
-        }
-    }
-    for rule in sheet
-        .conditional_formats
-        .iter_mut()
-        .flat_map(|cf| &mut cf.rules)
-    {
-        rule.formulas.iter_mut().for_each(shown);
-    }
-    Ok(sheet)
+    Ok(())
 }
 
 /// A reader that keeps what passed through it from a mark on, so a stretch of
@@ -2500,6 +2513,9 @@ struct SheetReader<'a> {
     /// the run to offset it.
     shared_index: Option<String>,
     masters: HashMap<String, (CellRef, String)>,
+    /// The cells of shared formulas whose master was not among the rows read
+    /// before them: see [`Orphan`].
+    orphans: Vec<Orphan>,
 
     /// Which header or footer the text now being read belongs to, and whether
     /// the breaks now being read are between rows or between columns.
@@ -2567,6 +2583,7 @@ impl<'a> SheetReader<'a> {
             in_run_font: false,
             shared_index: None,
             masters: HashMap::new(),
+            orphans: Vec::new(),
             header_part: None,
             breaks_are_rows: true,
             in_scale: false,
@@ -3038,34 +3055,36 @@ impl SheetReader<'_> {
             }
             "c" => {
                 if let Some(at) = self.at.take() {
+                    if let Some(si) = self.shared_index.as_ref().filter(|si| {
+                        self.runs.is_empty()
+                            && self.formula.is_empty()
+                            && !self.masters.contains_key(*si)
+                    }) {
+                        self.orphans.push(Orphan {
+                            at,
+                            si: si.clone(),
+                            kind: self.kind,
+                            raw: self.value.clone(),
+                            style: self.style,
+                            value_mark: self.value_mark,
+                        });
+                    }
                     let text = shared_formula(
                         &mut self.masters,
                         self.shared_index.as_deref(),
                         at,
                         &self.formula,
                     );
-                    let mut value = if self.runs.is_empty() {
-                        build_value(self.kind, &self.value, &text, self.shared)
+                    let value = if self.runs.is_empty() {
+                        cell_value(
+                            (self.kind, &self.value, &text),
+                            self.shared,
+                            self.meta,
+                            self.value_mark,
+                        )
                     } else {
                         pooled(&std::mem::take(&mut self.runs))
                     };
-                    // The cell says `#VALUE!`; the error it is lives in
-                    // `xl/richData`.
-                    if let Some(&Some(rich)) = self
-                        .value_mark
-                        .and_then(|vm| self.meta.errors.get(vm.checked_sub(1)?))
-                    {
-                        match &mut value {
-                            CellValue::Error(e) => *e = rich,
-                            CellValue::Formula {
-                                cached: Some(cached),
-                                ..
-                            } if matches!(**cached, CellValue::Error(_)) => {
-                                **cached = CellValue::Error(rich);
-                            }
-                            _ => {}
-                        }
-                    }
                     let cell = Cell {
                         value,
                         style: self.style,
@@ -3133,6 +3152,42 @@ impl SheetReader<'_> {
 /// The first cell of a group carries the text and becomes the master; the rest
 /// are written as `<f t="shared" si="N"/>` with nothing inside and mean "the
 /// master's formula, moved here".
+/// A cell of a shared formula whose master the reader had not met: what it
+/// needs to be read again once the master turns up in rows read elsewhere.
+/// Read whole, a part has none but those of a group with no master at all.
+struct Orphan {
+    at: CellRef,
+    si: String,
+    kind: CellKind,
+    raw: String,
+    style: StyleId,
+    value_mark: Option<usize>,
+}
+
+/// A cell's value from its type, its `<v>` and its formula text, with the
+/// error a rich value holds in place of the `#VALUE!` the cell says.
+fn cell_value(
+    (kind, raw, formula): (CellKind, &str, &str),
+    shared: &[CellValue],
+    meta: &CellMetadata,
+    value_mark: Option<usize>,
+) -> CellValue {
+    let mut value = build_value(kind, raw, formula, shared);
+    if let Some(&Some(rich)) = value_mark.and_then(|vm| meta.errors.get(vm.checked_sub(1)?)) {
+        match &mut value {
+            CellValue::Error(e) => *e = rich,
+            CellValue::Formula {
+                cached: Some(cached),
+                ..
+            } if matches!(**cached, CellValue::Error(_)) => {
+                **cached = CellValue::Error(rich);
+            }
+            _ => {}
+        }
+    }
+    value
+}
+
 fn shared_formula(
     masters: &mut HashMap<String, (CellRef, String)>,
     si: Option<&str>,
