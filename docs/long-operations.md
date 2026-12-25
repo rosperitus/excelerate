@@ -1,7 +1,7 @@
 # Progress, custom functions and big files
 
 Reading a 70 MB package takes 5.4 seconds and writing it back takes 7.3. A
-recalculation of 651,614 formulas takes 6.9 seconds across eight threads.
+recalculation of 651,614 formulas takes 2.3 seconds across sixteen threads.
 Anything on that scale wants a progress bar, and some workbooks call functions
 this crate does not define. Both arrive through `progress::Options`.
 
@@ -139,8 +139,9 @@ Batch the edits, keep the index. See
 
 ## Threads
 
-A full recalculation runs in waves across `min(cores, 8)` threads, from 20,000
-formulas up. It stays single-threaded where the caller registered custom
-functions - they are not required to be `Sync` - and under wasm. On a 651,614
-formula workbook that is 6.9 seconds against 13.5 single-threaded. Twelve
-threads gave 6.6 s and sixteen gave 7.7, so the ceiling stayed at eight.
+A full recalculation runs in waves across `min(cores, 16)` threads, from
+20,000 formulas up. It stays single-threaded where the caller registered
+custom functions - they are not required to be `Sync` - and under wasm. On a
+651,614 formula workbook, on eight cores with two threads each, the waves take
+1.4 seconds on eight threads, 1.07 on twelve and 0.96 on sixteen; sixteen is
+as far as it was measured.

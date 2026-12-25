@@ -30,7 +30,7 @@ the workbook calls; `&Options::default()` when you want neither. See
 callback that reports formula by formula.
 
 A workbook of more than twenty thousand formulas is parsed and computed on up
-to eight threads, in waves of formulas that read nothing of each other; the
+to sixteen threads, in waves of formulas that read nothing of each other; the
 answers are what one thread gives. Your own functions, a smaller workbook or
 WebAssembly keep the single-threaded pass.
 

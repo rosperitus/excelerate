@@ -80,6 +80,15 @@
   format, grand totals, style. The cache goes without records and refreshes
   on load; a field's grouping is neither written nor read.
 
+### Changed
+
+- A full recalculation uses up to sixteen threads instead of eight: with the
+  chains no longer computed twice, the extra threads pay (the waves of a
+  650 000-formula workbook in 0.96 s instead of 1.4). What the threads shared
+  is freed on a thread of its own, and storing the results finds an array
+  formula's area by its cell instead of looking through the sheet's list for
+  every result. That workbook recalculates in 2.3 s instead of 3.5.
+
 ### Fixed
 
 - Recalculation orders the formulas behind `INDIRECT` of a text put together

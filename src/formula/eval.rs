@@ -1642,20 +1642,23 @@ fn pass(
     let (levels, tail) = deps.levels(nodes);
     let limits = iteration(book);
     let threads = workers(nodes.len(), options);
-    let shared = (threads > 1).then(|| Shared {
-        slots: nodes
-            .iter()
-            .enumerate()
-            .map(|(slot, &i)| ((deps.formulas[i].sheet, deps.formulas[i].at), slot))
-            .collect(),
-        values: nodes.iter().map(|_| std::sync::OnceLock::new()).collect(),
-        claimed: nodes
-            .iter()
-            .map(|_| std::sync::atomic::AtomicBool::new(false))
-            .collect(),
-        ranges: std::sync::RwLock::default(),
-        circular: std::sync::atomic::AtomicBool::new(false),
-    });
+    // Declared before the engine that borrows it, so it is dropped after.
+    let shared = Aside((threads > 1).then(|| {
+        Shared {
+            slots: nodes
+                .iter()
+                .enumerate()
+                .map(|(slot, &i)| ((deps.formulas[i].sheet, deps.formulas[i].at), slot))
+                .collect(),
+            values: nodes.iter().map(|_| std::sync::OnceLock::new()).collect(),
+            claimed: nodes
+                .iter()
+                .map(|_| std::sync::atomic::AtomicBool::new(false))
+                .collect(),
+            ranges: std::sync::RwLock::default(),
+            circular: std::sync::atomic::AtomicBool::new(false),
+        }
+    }));
     let mut engine = match options.functions() {
         Some(custom) => Engine::with_functions(book, custom),
         None => Engine::new(book),
@@ -1673,7 +1676,7 @@ fn pass(
         engine.remember(sheet, at, &value);
         results.push((sheet, at, value));
     };
-    if let Some(shared) = &shared {
+    if let Some(shared) = &shared.0 {
         parallel(book, deps, nodes, &levels, shared, stale, threads, options);
         // What is left goes round a cycle, and only one engine can see that
         // happen.
@@ -1717,6 +1720,7 @@ fn pass(
     // needs the readers of a reference no index holds.
     let runtime = engine.circular
         || shared
+            .0
             .as_ref()
             .is_some_and(|sh| sh.circular.load(std::sync::atomic::Ordering::Relaxed));
     let (stepped, done): (&[usize], &[_]) = if runtime {
@@ -1737,6 +1741,20 @@ fn pass(
     }
     results.extend(finished);
     results
+}
+
+/// What a parallel pass shares, let go of on a thread of its own: the
+/// rectangles it read hold millions of values, and freeing them held the
+/// caller for half a second on COIN. If no thread can be started, it is freed
+/// here.
+struct Aside(Option<Shared>);
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        if let Some(shared) = self.0.take() {
+            let _ = std::thread::Builder::new().spawn(move || drop(shared));
+        }
+    }
 }
 
 /// Whether the workbook asks for circular references to be iterated
@@ -1894,10 +1912,23 @@ const MAX_SPILL_ROUNDS: usize = 16;
 /// areas. Answers the cells a dynamic array newly covers or no longer does.
 fn lay_out(book: &mut Spreadsheet, results: Vec<(usize, CellRef, Value)>) -> Vec<(usize, CellRef)> {
     let mut moved = Vec::new();
+    // The areas of each sheet's array formulas by their top-left cell, made
+    // when the sheet's first result comes: a look through the list for every
+    // result was most of what storing them cost.
+    let mut anchors: HashMap<usize, CellMap<CellRef, Range>> = HashMap::new();
     for (index, at, value) in results {
         let Some(sheet) = book.sheet_mut(index) else {
             continue;
         };
+        let areas = anchors.entry(index).or_insert_with(|| {
+            let mut areas = CellMap::default();
+            for &area in sheet.array_formulas.iter().rev() {
+                if area.start != area.end && small_area(area) {
+                    areas.insert(area.start, area);
+                }
+            }
+            areas
+        });
         if !matches!(
             sheet.get(at).map(|c| &c.value),
             Some(CellValue::Formula { .. })
@@ -1916,12 +1947,7 @@ fn lay_out(book: &mut Spreadsheet, results: Vec<(usize, CellRef, Value)>) -> Vec
             *cached = Some(Box::new(stored(&value)));
         }
         // The rest of an array formula's area holds the rest of its answer.
-        let Some(area) = sheet
-            .array_formulas
-            .iter()
-            .find(|area| area.start == at && area.start != area.end && small_area(**area))
-            .copied()
-        else {
+        let Some(&area) = areas.get(&at) else {
             continue;
         };
         for cell in area.cells().skip(1) {
@@ -2090,12 +2116,14 @@ const WAIT_SPINS: usize = 1024;
 fn workers(formulas: usize, options: &Options<'_>) -> usize {
     // Below this a pass is quicker than starting the threads.
     const MIN_PARALLEL: usize = 20_000;
+    // Sixteen is as far as it was measured: on COIN eight threads compute the
+    // waves in 1.4 s, twelve in 1.07 s, sixteen (eight cores with two threads
+    // each) in 0.96 s, for 35 MB more.
+    const MAX_THREADS: usize = 16;
     if cfg!(target_arch = "wasm32") || formulas < MIN_PARALLEL || options.functions().is_some() {
         return 1;
     }
-    // Past eight the engines spend more time on each other than on formulas:
-    // COIN computes slower on sixteen than on eight.
-    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_THREADS))
 }
 
 /// Computes the waves of formulas on `threads` threads, each with an engine of
