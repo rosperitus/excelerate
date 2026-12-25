@@ -144,7 +144,7 @@ fn rate_step(
     let denominator = nper * previous * pv - pmt * (growth - 1.0) * due / (rate * rate)
         + nper * pmt * previous * due / rate
         + pmt * (growth - 1.0) * timing / rate;
-    (denominator != 0.0).then(|| numerator / denominator)
+    (denominator != 0.0).then_some(numerator / denominator)
 }
 
 /// `IPMT(rate, per, nper, pv, [fv], [type])` - the interest part of one payment.
