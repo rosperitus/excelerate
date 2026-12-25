@@ -1629,63 +1629,100 @@ fn read_shared_strings<R: Read + Seek>(
     zip: &mut zip::ZipArchive<R>,
     path: &str,
 ) -> Result<Vec<CellValue>> {
+    let size = super::zipxml::resolve(zip, path)
+        .and_then(|name| zip.by_name(&name).ok().map(|f| f.size()))
+        .unwrap_or(0);
     // Streamed as it inflates: the table of a large export is a quarter of a
     // gigabyte of XML, and none of it is needed once its strings are taken.
     let part = super::zipxml::open_part(zip, path).map_err(Error::Xlsx)?;
+    if let Some(threads) = split::threads_for(size) {
+        return split::read_strings(part, threads, path);
+    }
+    let mut state = StringsReader::default();
+    parse_strings(part, &mut state, path)?;
+    Ok(state.out)
+}
+
+/// Reads the `<si>` entries of `part` into `state.out`.
+fn parse_strings<P: Read>(part: P, state: &mut StringsReader, path: &str) -> Result<()> {
     let mut reader = Reader::from_reader(std::io::BufReader::with_capacity(1 << 16, part));
     let mut buf = Vec::new();
-    let mut out: Vec<CellValue> = Vec::new();
-    let mut runs: Vec<TextRun> = Vec::new();
-    let mut run = TextRun::default();
-    let mut in_si = false;
-    let mut in_text = false;
-    let mut in_rpr = false;
     loop {
         buf.clear();
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(ref e) | Event::Empty(ref e)) => match e.local_name().as_ref() {
+            Ok(Event::Eof) => return Ok(()),
+            Ok(event) => {
+                state.event(&event);
+            }
+            Err(e) => return Err(Error::Xlsx(format!("{path}: {e}"))),
+        }
+    }
+}
+
+/// The shared string pool as it is being read.
+#[derive(Default)]
+struct StringsReader {
+    out: Vec<CellValue>,
+    runs: Vec<TextRun>,
+    run: TextRun,
+    in_si: bool,
+    in_text: bool,
+    in_rpr: bool,
+}
+
+impl StringsReader {
+    /// Takes one event. False for markup a run of `<si>` never holds: a
+    /// comment, CDATA, a processing instruction, a doctype, the end of
+    /// `<sst>`. Those are skipped here; a piece read on its own gives up.
+    fn event(&mut self, event: &Event<'_>) -> bool {
+        match event {
+            Event::Start(e) | Event::Empty(e) => match e.local_name().as_ref() {
                 "si" => {
-                    in_si = true;
-                    runs.clear();
-                    run = TextRun::default();
+                    self.in_si = true;
+                    self.runs.clear();
+                    self.run = TextRun::default();
                 }
-                "r" => run = TextRun::default(),
+                "r" => self.run = TextRun::default(),
                 "rPr" => {
-                    in_rpr = true;
-                    run.font = Some(DiffFont::default());
+                    self.in_rpr = true;
+                    self.run.font = Some(DiffFont::default());
                 }
-                "t" => in_text = true,
-                name if in_rpr => apply_run_font(run.font.as_mut(), name, e),
+                "t" => self.in_text = true,
+                name if self.in_rpr => apply_run_font(self.run.font.as_mut(), name, e),
                 _ => {}
             },
-            Ok(Event::Text(t)) if in_si && in_text => {
+            Event::Text(t) if self.in_si && self.in_text => {
                 // Raw content, not `xml10_content`: XML line-ending
                 // normalization would fold the CR of a CRLF typed into a cell
                 // into the LF alone, and Excel keeps both.
-                run.text.push_str(&t.borrow().into_inner());
+                self.run.text.push_str(&t.borrow().into_inner());
             }
-            Ok(Event::GeneralRef(r)) if in_si && in_text => push_entity(&mut run.text, &r),
-            Ok(Event::End(e)) => match e.local_name().as_ref() {
+            Event::GeneralRef(r) if self.in_si && self.in_text => {
+                push_entity(&mut self.run.text, r);
+            }
+            Event::End(e) => match e.local_name().as_ref() {
                 "si" => {
-                    in_si = false;
+                    self.in_si = false;
                     // A string with no `<r>` at all is one plain run.
-                    if runs.is_empty() {
-                        runs.push(std::mem::take(&mut run));
+                    if self.runs.is_empty() {
+                        self.runs.push(std::mem::take(&mut self.run));
                     }
-                    out.push(pooled(&runs));
-                    runs.clear();
+                    self.out.push(pooled(&self.runs));
+                    self.runs.clear();
                 }
-                "r" => runs.push(std::mem::take(&mut run)),
-                "rPr" => in_rpr = false,
-                "t" => in_text = false,
+                "r" => self.runs.push(std::mem::take(&mut self.run)),
+                "rPr" => self.in_rpr = false,
+                "t" => self.in_text = false,
+                "sst" => return false,
                 _ => {}
             },
-            Ok(Event::Eof) => break,
-            Err(e) => return Err(Error::Xlsx(format!("{path}: {e}"))),
+            Event::Comment(_) | Event::CData(_) | Event::PI(_) | Event::DocType(_) => {
+                return false;
+            }
             _ => {}
         }
+        true
     }
-    Ok(out)
 }
 
 /// Applies one child of an `<rPr>`: the formatting of a single run.

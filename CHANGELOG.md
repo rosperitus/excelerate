@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Reading a shared string table past 8 MB parses it on several threads,
+  cut where an `<si>` begins, the way the rows of a large sheet are. A
+  70 MB, million-row workbook whose strings take 257 MB of XML reads in
+  0.66 s instead of 1.08, another with 53 MB of strings in 0.48 s instead
+  of 0.63; the peak memory is the same. Smaller tables, and every table
+  under wasm, are read as before.
+
 ## 0.23.0
 
 ### Added

@@ -1,4 +1,5 @@
-//! Reading one large sheet part on several threads.
+//! Reading one large sheet part, or a large shared string table, on several
+//! threads.
 //!
 //! The rows of `<sheetData>` are most of a big sheet, and each `<row>` can be
 //! parsed knowing nothing of the ones before it but the masters of shared
@@ -7,6 +8,9 @@
 //! parsed side by side, each into a sheet of its own. Everything before the
 //! rows, and the rows past the last piece together with whatever follows
 //! them, go through the ordinary reader, which sees them as one stream.
+//! The shared string table is cut the same way where an `<si` begins; its
+//! entries need nothing from each other, so the pieces' strings are simply
+//! put one after the other.
 //!
 //! A cut is found by looking for the bytes `<row`, which may also sit inside
 //! a comment or a CDATA section. A piece cut there does not parse (the
@@ -14,7 +18,7 @@
 //! pieces from the first such one on are then handed to the ordinary reader
 //! with the rest, so a strange part is read slower, never wrong.
 
-use super::{Orphan, Recorder, SheetReader, cell_value, parse_part};
+use super::{Orphan, Recorder, SheetReader, StringsReader, cell_value, parse_part, parse_strings};
 use crate::coordinate::{CellRef, shift_references};
 use crate::error::Result;
 use crate::model::{Cell, Worksheet};
@@ -66,61 +70,114 @@ pub(super) fn read<P: Read>(
     threads: usize,
     path: &str,
 ) -> Result<()> {
-    let (found, mut pending, mut inner) = find_rows(part);
-    let Some((prefix, row_open)) = found else {
-        // No rows to cut, or no `<sheetData>` found soon enough.
-        return parse_part(std::io::Cursor::new(pending).chain(inner), state, path);
-    };
-    let (pieces, held, failure) =
-        read_pieces(&mut inner, &mut pending, &row_open, state, threads, path);
-    if let Some(e) = failure {
-        return Err(crate::error::Error::Xlsx(format!("{path}: {e}")));
-    }
-    let tail: Vec<u8> = held.iter().flat_map(|b| b.iter().copied()).collect();
-    let rest = std::io::Cursor::new(prefix)
-        .chain(std::io::Cursor::new(tail))
-        .chain(std::io::Cursor::new(pending))
-        .chain(inner);
+    let (shared, meta, links) = (state.shared, state.meta, state.links);
+    let (pieces, rest) = cut_and_read(part, "sheetData", "row", threads, path, |bytes| {
+        read_piece(bytes, path, shared, meta, links)
+    })?;
     parse_part(rest, state, path)?;
     join(pieces, state);
     Ok(())
 }
 
-/// Parses the part up to `<sheetData>`: the bytes before the rows with the
-/// opening of a row as this part spells it, if the rows were found; the
-/// bytes read past them (or all those read, if not); the unread remainder.
+/// Reads the shared string pool `part` on `threads` threads.
+pub(super) fn read_strings<P: Read>(
+    part: P,
+    threads: usize,
+    path: &str,
+) -> Result<Vec<crate::model::CellValue>> {
+    let (pieces, rest) = cut_and_read(part, "sst", "si", threads, path, read_strings_piece)?;
+    let mut state = StringsReader {
+        out: pieces.into_iter().flatten().collect(),
+        ..StringsReader::default()
+    };
+    parse_strings(rest, &mut state, path)?;
+    Ok(state.out)
+}
+
+/// The bytes the ordinary reader reads after the pieces: the part up to its
+/// first cut, then whatever followed the last piece that read whole.
+type Rest<P> = std::io::Chain<
+    std::io::Chain<
+        std::io::Chain<std::io::Cursor<Vec<u8>>, std::io::Cursor<Vec<u8>>>,
+        std::io::Cursor<Vec<u8>>,
+    >,
+    P,
+>;
+
+/// Cuts the children `child` of the element `container` of `part` into
+/// pieces and parses them with `parse` on `threads` threads. The pieces that
+/// read whole, in order, and the rest of the part for the ordinary reader.
+fn cut_and_read<P: Read, T: Send>(
+    part: P,
+    container: &str,
+    child: &str,
+    threads: usize,
+    path: &str,
+    parse: impl Fn(&[u8]) -> Option<T> + Sync,
+) -> Result<(Vec<T>, Rest<P>)> {
+    let (found, mut pending, mut inner) = find_children(part, container, child);
+    let (prefix, pieces, held) = match found {
+        Some((prefix, open)) => {
+            let (pieces, held, failure) =
+                read_pieces(&mut inner, &mut pending, &open, threads, &parse);
+            if let Some(e) = failure {
+                return Err(crate::error::Error::Xlsx(format!("{path}: {e}")));
+            }
+            (
+                prefix,
+                pieces,
+                held.iter().flat_map(|b| b.iter().copied()).collect(),
+            )
+        }
+        // Nothing to cut, or the container not found soon enough.
+        None => (Vec::new(), Vec::new(), Vec::new()),
+    };
+    let rest = std::io::Cursor::new(prefix)
+        .chain(std::io::Cursor::new(held))
+        .chain(std::io::Cursor::new(pending))
+        .chain(inner);
+    Ok((pieces, rest))
+}
+
+/// Parses the part up to the start of `container`: the bytes up to there
+/// with the opening of a `child` as this part spells it, if it was found;
+/// the bytes read past it (or all those read, if not); the unread remainder.
 #[expect(
     clippy::type_complexity,
     reason = "a private tuple taken apart at once"
 )]
-fn find_rows<P: Read>(part: P) -> (Option<(Vec<u8>, Vec<u8>)>, Vec<u8>, P) {
+fn find_children<P: Read>(
+    part: P,
+    container: &str,
+    child: &str,
+) -> (Option<(Vec<u8>, Vec<u8>)>, Vec<u8>, P) {
     let mut reader = Reader::from_reader(BufReader::with_capacity(1 << 16, Recorder::new(part)));
     let mut buf = Vec::new();
     let found = loop {
         buf.clear();
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) if e.local_name().as_ref() == "sheetData" => {
-                let mut row_open = b"<".to_vec();
+            Ok(Event::Start(e)) if e.local_name().as_ref() == container => {
+                let mut open = b"<".to_vec();
                 if let Some(prefix) = e.name().prefix() {
-                    row_open.extend_from_slice(prefix.as_ref().as_bytes());
-                    row_open.push(b':');
+                    open.extend_from_slice(prefix.as_ref().as_bytes());
+                    open.push(b':');
                 }
-                row_open.extend_from_slice(b"row");
-                break Some((reader.buffer_position(), row_open));
+                open.extend_from_slice(child.as_bytes());
+                break Some((reader.buffer_position(), open));
             }
             Ok(Event::Eof) | Err(_) => break None,
-            Ok(Event::Empty(e)) if e.local_name().as_ref() == "sheetData" => break None,
+            Ok(Event::Empty(e)) if e.local_name().as_ref() == container => break None,
             Ok(_) if reader.buffer_position() > PREFIX_LIMIT => break None,
             Ok(_) => {}
         }
     };
     let Recorder { inner, kept, .. } = reader.into_inner().into_inner();
     match found {
-        Some((at, row_open)) => {
+        Some((at, open)) => {
             let at = usize::try_from(at).unwrap_or(usize::MAX).min(kept.len());
             let mut prefix = kept;
             let pending = prefix.split_off(at);
-            (Some((prefix, row_open)), pending, inner)
+            (Some((prefix, open)), pending, inner)
         }
         None => (None, kept, inner),
     }
@@ -130,30 +187,28 @@ fn find_rows<P: Read>(part: P) -> (Option<(Vec<u8>, Vec<u8>)>, Vec<u8>, P) {
 /// read whole, in order, and the bytes of those after them that did not:
 /// with `pending` and the unread part, the ordinary reader's share. Last, the
 /// error reading the part met, if any.
-fn read_pieces<R: Read>(
+fn read_pieces<R: Read, T: Send>(
     inner: &mut R,
     pending: &mut Vec<u8>,
-    row_open: &[u8],
-    state: &SheetReader<'_>,
+    open: &[u8],
     threads: usize,
-    path: &str,
-) -> (Vec<Rows>, VecDeque<Arc<Vec<u8>>>, Option<std::io::Error>) {
-    let (shared, meta, links) = (state.shared, state.meta, state.links);
+    parse: &(impl Fn(&[u8]) -> Option<T> + Sync),
+) -> (Vec<T>, VecDeque<Arc<Vec<u8>>>, Option<std::io::Error>) {
     // The pieces read whole so far, and the bytes of each piece cut after
     // them: kept until the piece is known to have read whole, since if it
     // did not, it goes to the ordinary reader.
-    let mut done: Vec<Rows> = Vec::new();
+    let mut done: Vec<T> = Vec::new();
     let mut held: VecDeque<Arc<Vec<u8>>> = VecDeque::new();
     let mut failure = None;
     let (jobs, queue) = mpsc::sync_channel::<(usize, Arc<Vec<u8>>)>(threads);
     let queue = Mutex::new(queue);
-    let (report, results) = mpsc::channel::<(usize, Option<Rows>)>();
+    let (report, results) = mpsc::channel::<(usize, Option<T>)>();
     std::thread::scope(|scope| {
         for _ in 0..threads {
             let (queue, report) = (&queue, report.clone());
             scope.spawn(move || {
                 while let Some((index, bytes)) = queue.lock().ok().and_then(|q| q.recv().ok()) {
-                    let rows = read_piece(&bytes, path, shared, meta, links);
+                    let rows = parse(&bytes);
                     if report.send((index, rows)).is_err() {
                         break;
                     }
@@ -161,12 +216,12 @@ fn read_pieces<R: Read>(
             });
         }
         drop(report);
-        let mut arrived: HashMap<usize, Option<Rows>> = HashMap::new();
+        let mut arrived: HashMap<usize, Option<T>> = HashMap::new();
         let (mut cut, mut failed) = (0usize, false);
         // Settles the pieces that arrived in order; false once one did not
         // read whole.
-        let settle = |arrived: &mut HashMap<usize, Option<Rows>>,
-                      done: &mut Vec<Rows>,
+        let settle = |arrived: &mut HashMap<usize, Option<T>>,
+                      done: &mut Vec<T>,
                       held: &mut VecDeque<Arc<Vec<u8>>>| {
             while let Some(rows) = arrived.remove(&done.len()) {
                 let Some(rows) = rows else {
@@ -193,7 +248,7 @@ fn read_pieces<R: Read>(
                 }
                 continue;
             }
-            let piece = match next_piece(inner, pending, row_open) {
+            let piece = match next_piece(inner, pending, open) {
                 Ok(Some(piece)) => piece,
                 Ok(None) => break,
                 Err(e) => {
@@ -220,16 +275,17 @@ fn read_pieces<R: Read>(
 }
 
 /// The next piece cut off `pending`, reading the part as needed: everything
-/// before the last `<row` once a piece's worth is there. `None` at the end of
-/// the part, or if no row begins in eight pieces' worth of it.
+/// before the last `open` (`<row`, say) once a piece's worth is there.
+/// `None` at the end of the part, or if no child begins in eight pieces'
+/// worth of it.
 fn next_piece<R: Read>(
     inner: &mut R,
     pending: &mut Vec<u8>,
-    row_open: &[u8],
+    open: &[u8],
 ) -> std::io::Result<Option<Vec<u8>>> {
     loop {
         if pending.len() >= PIECE {
-            if let Some(at) = last_row_start(pending, row_open) {
+            if let Some(at) = last_start(pending, open) {
                 let rest = pending.split_off(at);
                 return Ok(Some(std::mem::replace(pending, rest)));
             }
@@ -245,15 +301,16 @@ fn next_piece<R: Read>(
     }
 }
 
-/// Where the last `<row` element of `bytes` begins, if not at the start.
-fn last_row_start(bytes: &[u8], row_open: &[u8]) -> Option<usize> {
+/// Where the last element of `bytes` opened by `open` begins, if not at the
+/// start.
+fn last_start(bytes: &[u8], open: &[u8]) -> Option<usize> {
     let mut end = bytes.len();
     while let Some(at) = bytes[..end].iter().rposition(|&b| b == b'<') {
         let rest = &bytes[at..];
         if at > 0
-            && rest.starts_with(row_open)
+            && rest.starts_with(open)
             && rest
-                .get(row_open.len())
+                .get(open.len())
                 .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/'))
         {
             return Some(at);
@@ -299,6 +356,26 @@ fn read_piece(
         masters: state.masters,
         orphans: state.orphans,
     })
+}
+
+/// Reads one piece of shared strings. `None` if it does not parse, or holds
+/// markup a run of `<si>` never has.
+fn read_strings_piece(bytes: &[u8]) -> Option<Vec<crate::model::CellValue>> {
+    let mut state = StringsReader::default();
+    let mut reader = Reader::from_reader(bytes);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_event_into(&mut buf).ok()? {
+            Event::Eof => break,
+            event => {
+                if !state.event(&event) {
+                    return None;
+                }
+            }
+        }
+    }
+    (!state.in_si).then_some(state.out)
 }
 
 /// Puts the pieces' rows into the sheet the ordinary reader built, which
@@ -547,16 +624,69 @@ mod tests {
         }
     }
 
+    /// A string pool of `count` entries under `prefix`: plain, rich runs,
+    /// an entity and a CRLF, with `middle` put halfway down.
+    fn strings_xml(prefix: &str, count: u32, middle: &str) -> String {
+        let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        let (colon, attr) = if prefix.is_empty() {
+            ("", format!(r#"xmlns="{ns}""#))
+        } else {
+            (":", format!(r#"xmlns:{prefix}="{ns}""#))
+        };
+        let tag = |name: &str| format!("{prefix}{colon}{name}");
+        let (si, t, r, rpr, b) = (tag("si"), tag("t"), tag("r"), tag("rPr"), tag("b"));
+        let sst = tag("sst");
+        let mut xml = format!(r#"<?xml version="1.0"?><{sst} {attr} count="{count}">"#);
+        for n in 0..count {
+            if n == count / 2 {
+                xml.push_str(middle);
+            }
+            let _ = match n % 4 {
+                0 => write!(xml, "<{si}><{t}>plain {n}</{t}></{si}>"),
+                1 => write!(
+                    xml,
+                    "<{si}><{r}><{rpr}><{b}/></{rpr}><{t}>bold {n}</{t}></{r}><{r}><{t}> &amp; rest</{t}></{r}></{si}>"
+                ),
+                2 => write!(
+                    xml,
+                    "<{si}><{t} xml:space=\"preserve\">a\r\nb {n}</{t}></{si}>"
+                ),
+                _ => write!(xml, "<{si}><{t}/></{si}>"),
+            };
+        }
+        let _ = write!(xml, "</{sst}>");
+        xml
+    }
+
+    #[test]
+    fn strings_read_in_pieces_come_out_as_read_whole() {
+        for (prefix, middle) in [
+            ("", ""),
+            ("x", ""),
+            ("", "<!-- <si><t>not a string</t></si> -->"),
+            ("", "<si><t><![CDATA[ <si> ]]></t></si>"),
+        ] {
+            let xml = strings_xml(prefix, 3000, middle);
+            let mut whole = StringsReader::default();
+            parse_strings(xml.as_bytes(), &mut whole, "x").expect("reads");
+            assert!(whole.out.len() >= 3000, "{}", whole.out.len());
+            for threads in [2, 4, 7] {
+                let pieces = read_strings(xml.as_bytes(), threads, "x").expect("reads");
+                assert_eq!(
+                    format!("{pieces:?}"),
+                    format!("{:?}", whole.out),
+                    "prefix {prefix:?} middle {middle:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_cut_is_made_only_before_a_row() {
         let xml = br#"<row r="1"><c r="A1"/></row><rowBreaks/><row"#;
-        assert_eq!(
-            last_row_start(xml, b"<row"),
-            None,
-            "not yet known to be a row"
-        );
+        assert_eq!(last_start(xml, b"<row"), None, "not yet known to be a row");
         let xml = br#"<row r="1"><c r="A1"/></row><rowBreaks/><row r="2">"#;
-        assert_eq!(last_row_start(xml, b"<row"), Some(40));
-        assert_eq!(last_row_start(br#"<row r="1">"#, b"<row"), None);
+        assert_eq!(last_start(xml, b"<row"), Some(40));
+        assert_eq!(last_start(br#"<row r="1">"#, b"<row"), None);
     }
 }
