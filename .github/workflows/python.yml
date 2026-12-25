@@ -44,8 +44,12 @@ jobs:
           python-version: "3.12"
 
       # abi3: one wheel per platform for every Python from 3.9 on.
+      # maturin is pinned: with the latest (1.17.0, out on 22.12.2026) the
+      # sdist hung on every run and a macOS wheel once, until the job's time
+      # ran out, while the same commands finish in a second on a desktop.
       - uses: PyO3/maturin-action@v1
         with:
+          maturin-version: v1.16.0
           working-directory: python
           target: ${{ matrix.target }}
           args: --release --out dist
@@ -74,9 +78,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # The sdist carries the crate from the parent directory too.
+      # The sdist carries the crate from the parent directory too. It takes
+      # seconds: a hang fails here rather than holding the release.
       - uses: PyO3/maturin-action@v1
+        timeout-minutes: 5
         with:
+          maturin-version: v1.16.0
           working-directory: python
           command: sdist
           args: --out dist
