@@ -88,6 +88,16 @@
   is freed on a thread of its own, and storing the results finds an array
   formula's area by its cell instead of looking through the sheet's list for
   every result. That workbook recalculates in 2.3 s instead of 3.5.
+- Recalculation holds much less memory, and is no slower for it. A rectangle
+  read by one formula alone is kept only while that formula is computed,
+  not to the end of the pass; each formula's references are kept sorted and
+  once each; the graph of what reads what packs its lists into one vector
+  each. On the 650 000-formula workbook the heap peaks at 460 MB instead of
+  968 (the book itself is 144), the process at 0.6 GB instead of 1.43, and
+  a full recalculation takes 2.1 s instead of 2.3. A `Dependencies` kept for
+  edits holds 98 MB instead of 195, and the graph it keeps 140 MB instead of
+  226; an edit takes 2.3 s instead of 3.5, its process 0.72 GB instead of
+  1.35.
 
 ### Fixed
 
