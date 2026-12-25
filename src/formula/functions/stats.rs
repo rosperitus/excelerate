@@ -722,7 +722,7 @@ pub fn correl(args: &[Arg]) -> Value {
     paired_stat(args, |xs, ys| {
         let (sxx, syy, sxy) = moments(xs, ys);
         let denominator = (sxx * syy).sqrt();
-        (denominator != 0.0).then(|| sxy / denominator)
+        (denominator != 0.0).then_some(sxy / denominator)
     })
 }
 
@@ -731,7 +731,7 @@ pub fn rsq(args: &[Arg]) -> Value {
     paired_stat(args, |xs, ys| {
         let (sxx, syy, sxy) = moments(xs, ys);
         let denominator = sxx * syy;
-        (denominator != 0.0).then(|| sxy * sxy / denominator)
+        (denominator != 0.0).then_some(sxy * sxy / denominator)
     })
 }
 
@@ -748,7 +748,7 @@ pub fn covariance_s(args: &[Arg]) -> Value {
     paired_stat(args, |xs, ys| {
         let (_, _, sxy) = moments(xs, ys);
         let count = count_of(xs);
-        (count > 1.0).then(|| sxy / (count - 1.0))
+        (count > 1.0).then_some(sxy / (count - 1.0))
     })
 }
 
@@ -756,7 +756,7 @@ pub fn covariance_s(args: &[Arg]) -> Value {
 pub fn slope(args: &[Arg]) -> Value {
     paired_stat(args, |xs, ys| {
         let (sxx, _, sxy) = moments(xs, ys);
-        (sxx != 0.0).then(|| sxy / sxx)
+        (sxx != 0.0).then_some(sxy / sxx)
     })
 }
 

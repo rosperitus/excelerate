@@ -266,7 +266,7 @@ pub(crate) fn ole_streams(props: &DocumentProperties) -> Vec<(&'static str, Vec<
                     reason = "past 32 bits only VT_R8 is left, exact to 2^53"
                 )]
                 PropertyValue::Integer(n) => {
-                    i32::try_from(*n).map_or_else(|_| Value::Real(*n as f64), Value::Int)
+                    i32::try_from(*n).map_or(Value::Real(*n as f64), Value::Int)
                 }
                 PropertyValue::Number(n) => Value::Real(*n),
                 PropertyValue::Bool(b) => Value::Bool(*b),

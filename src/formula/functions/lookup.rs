@@ -152,10 +152,11 @@ pub fn index(args: &[Arg]) -> Value {
             .and_then(|line| line.get(c))
             .cloned()
             .unwrap_or(Value::Error(CellError::Ref)),
-        (Position::At(r), Position::All) => grid.get(r).map_or_else(
-            || Value::Error(CellError::Ref),
-            |line| Value::array(vec![line.clone()]),
-        ),
+        (Position::At(r), Position::All) => {
+            grid.get(r).map_or(Value::Error(CellError::Ref), |line| {
+                Value::array(vec![line.clone()])
+            })
+        }
         (Position::All, Position::At(c)) => {
             if grid.iter().any(|line| c >= line.len()) {
                 return Value::Error(CellError::Ref);

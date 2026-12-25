@@ -332,47 +332,6 @@ fn split_delimited(
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn delimited_with_quotes_and_runs() {
-        let by = SplitBy::Delimited {
-            delimiters: vec![',', ' '],
-            merge_consecutive: true,
-            qualifier: Some('"'),
-        };
-        assert_eq!(
-            by.split(r#"a,  "b, c" ,"say ""hi""""#),
-            ["a", "b, c", "say \"hi\""].map(String::from)
-        );
-        assert_eq!(
-            SplitBy::delimiter(';').split("1;;x"),
-            ["1", "", "x"].map(String::from)
-        );
-        assert_eq!(
-            SplitBy::delimiter(',').split(r#""a,b",c"#),
-            ["a,b", "c"].map(String::from)
-        );
-        // A qualifier inside a field is text, not a quote.
-        assert_eq!(
-            SplitBy::delimiter(',').split(r#"a"b,c"d"#),
-            [r#"a"b"#, r#"c"d"#].map(String::from)
-        );
-    }
-
-    #[test]
-    fn fixed_width_trims_and_ignores_breaks_past_the_end() {
-        let by = SplitBy::FixedWidth(vec![3, 8, 40]);
-        assert_eq!(
-            by.split("ab cdef gh"),
-            ["ab", "cdef", "gh"].map(String::from)
-        );
-        assert_eq!(by.split("ab"), ["ab"].map(String::from));
-    }
-}
-
 // ---------------------------------------------------------- advanced filter
 
 /// Where [`advanced_filter`] puts what passes.
@@ -796,4 +755,45 @@ pub fn consolidate(
         }
     }
     Ok(Range::new(to, end))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delimited_with_quotes_and_runs() {
+        let by = SplitBy::Delimited {
+            delimiters: vec![',', ' '],
+            merge_consecutive: true,
+            qualifier: Some('"'),
+        };
+        assert_eq!(
+            by.split(r#"a,  "b, c" ,"say ""hi""""#),
+            ["a", "b, c", "say \"hi\""].map(String::from)
+        );
+        assert_eq!(
+            SplitBy::delimiter(';').split("1;;x"),
+            ["1", "", "x"].map(String::from)
+        );
+        assert_eq!(
+            SplitBy::delimiter(',').split(r#""a,b",c"#),
+            ["a,b", "c"].map(String::from)
+        );
+        // A qualifier inside a field is text, not a quote.
+        assert_eq!(
+            SplitBy::delimiter(',').split(r#"a"b,c"d"#),
+            [r#"a"b"#, r#"c"d"#].map(String::from)
+        );
+    }
+
+    #[test]
+    fn fixed_width_trims_and_ignores_breaks_past_the_end() {
+        let by = SplitBy::FixedWidth(vec![3, 8, 40]);
+        assert_eq!(
+            by.split("ab cdef gh"),
+            ["ab", "cdef", "gh"].map(String::from)
+        );
+        assert_eq!(by.split("ab"), ["ab"].map(String::from));
+    }
 }
