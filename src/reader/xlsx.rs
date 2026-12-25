@@ -417,7 +417,12 @@ pub(crate) fn carry<R: Read + Seek>(
             });
         }
         let base = path.rsplit_once('/').map_or("", |(dir, _)| dir);
-        for rel in rels.values() {
+        // In the order of their ids, `rId2` before `rId10`: the map's own
+        // order changes from run to run, and with it the order the parts
+        // were written back in.
+        let mut ids: Vec<&String> = rels.keys().collect();
+        ids.sort_unstable_by_key(|id| (id.len(), id.as_str()));
+        for rel in ids.into_iter().filter_map(|id| rels.get(id)) {
             if !rel.external {
                 queue.push(resolve(base, &rel.target));
             }
@@ -4464,6 +4469,48 @@ mod tests {
             Some("one\r\ntwo".to_owned()),
             "the CR of a CRLF is the author's, not the XML's"
         );
+    }
+
+    /// A carried part that points at a dozen others carries them in the
+    /// same order on every read, so a book writes back the same bytes; the
+    /// order of a hash map, which is not, used to decide it.
+    #[test]
+    fn carried_parts_come_in_the_same_order_every_time() {
+        use std::fmt::Write as _;
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let ns = "http://schemas.openxmlformats.org/package/2006/relationships";
+        let sheet_rels = format!(
+            r#"<Relationships xmlns="{ns}"><Relationship Id="rId1" Type="{rel}/customProperty" Target="../custom/root.bin"/></Relationships>"#
+        );
+        let mut targets = String::new();
+        for i in 1..=12 {
+            let _ = write!(
+                targets,
+                r#"<Relationship Id="rId{i}" Type="{rel}/image" Target="p{i}.bin"/>"#
+            );
+        }
+        let root_rels = format!(r#"<Relationships xmlns="{ns}">{targets}</Relationships>"#);
+        let names: Vec<String> = (1..=12).map(|i| format!("xl/custom/p{i}.bin")).collect();
+        let mut extra = vec![
+            ("xl/worksheets/_rels/sheet1.xml.rels", sheet_rels.as_str()),
+            ("xl/custom/root.bin", "root"),
+            ("xl/custom/_rels/root.bin.rels", root_rels.as_str()),
+        ];
+        extra.extend(names.iter().map(|n| (n.as_str(), "part")));
+        let package = package_with("", "<sheetData/>", &extra);
+        let order = || -> Vec<String> {
+            read_xlsx_from(Cursor::new(package.clone()))
+                .expect("package reads")
+                .parts
+                .iter()
+                .map(|p| p.path.clone())
+                .collect()
+        };
+        let first = order();
+        assert_eq!(first.len(), 14, "{first:?}");
+        for _ in 0..8 {
+            assert_eq!(order(), first);
+        }
     }
 
     #[test]

@@ -3169,7 +3169,7 @@ fn node_of(refs: &mut Refs<'_>, sheet: usize, at: CellRef, value: &CellValue) ->
 }
 
 /// Maps `items` in chunks, on several threads when there are enough of them.
-fn map_chunks<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(crate) fn map_chunks<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let threads = workers(items.len(), &Options::default());
     if threads <= 1 {
         return items.iter().map(&f).collect();

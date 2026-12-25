@@ -99,8 +99,22 @@
   226; an edit takes 2.3 s instead of 3.5, its process 0.72 GB instead of
   1.35.
 
+- Writing is faster with the same contents. A package part past 4 MB is
+  compressed in 1 MB pieces on several threads, each piece starting from
+  the 32 KB before it, so the file is as small as before to within 0.03 %;
+  smaller parts, and everything under wasm, are written as before, byte for
+  byte. Cells are written straight onto the sheet's text, and xlsb parses
+  its formulas on several threads. On a 70 MB, million-row workbook xlsx
+  writing takes 2.7 s instead of 7.0 and xlsb 4.2 s instead of 6.2; on the
+  650 000-formula workbook xlsx 0.84 s instead of 1.53 and xlsb 3.0 s
+  instead of 3.9.
+
 ### Fixed
 
+- Writing the same workbook twice gives the same bytes again. Parts carried
+  unparsed came in the order of a hash map, which changes from run to run,
+  so a workbook with a chart or a picture pointing at several parts wrote
+  them, and its `[Content_Types].xml`, in a different order each time.
 - Recalculation orders the formulas behind `INDIRECT` of a text put together
   from pieces, `INDIRECT("data."&B1)`, working the text out on stored values,
   and a defined name scoped to one sheet no longer hides the workbook's name

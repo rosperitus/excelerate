@@ -1,6 +1,6 @@
 # Progress, custom functions and big files
 
-Reading a 70 MB package takes 5.4 seconds and writing it back takes 7.3. A
+Reading a 70 MB package takes 4 seconds and writing it back takes 2.7. A
 recalculation of 651,614 formulas takes 2.3 seconds across sixteen threads.
 Anything on that scale wants a progress bar, and some workbooks call functions
 this crate does not define. Both arrive through `progress::Options`.

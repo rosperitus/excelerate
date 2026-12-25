@@ -71,7 +71,6 @@ pub fn write_xlsx_to_with<W: Write + Seek>(
     let (prepared, mark) = super::metadata::prepare(prepared);
     let book: &Spreadsheet = &prepared;
     let mut zip = zip::ZipWriter::new(sink);
-    let opts = super::zip_options(zip::CompressionMethod::Deflated);
 
     let strings = collect_shared_strings(book);
 
@@ -92,10 +91,7 @@ pub fn write_xlsx_to_with<W: Write + Seek>(
     let mut part = |name: &str, body: &str| -> Result<()> {
         options.report(Stage::Writing, written, Some(total), name);
         written += 1;
-        zip.start_file::<_, ()>(name, opts)
-            .map_err(|e| Error::Xlsx(e.to_string()))?;
-        zip.write_all(body.as_bytes())
-            .map_err(|e| Error::Xlsx(e.to_string()))
+        super::package::add(&mut zip, name, body.as_bytes()).map_err(|e| Error::Xlsx(e.to_string()))
     };
 
     part("[Content_Types].xml", &content_types(book))?;
@@ -151,9 +147,7 @@ pub fn write_xlsx_to_with<W: Write + Seek>(
     for opaque in &book.parts {
         options.report(Stage::Writing, written, Some(total), &opaque.path);
         written += 1;
-        zip.start_file::<_, ()>(opaque.path.as_str(), opts)
-            .map_err(|e| Error::Xlsx(e.to_string()))?;
-        zip.write_all(&opaque.data)
+        super::package::add(&mut zip, &opaque.path, &opaque.data)
             .map_err(|e| Error::Xlsx(e.to_string()))?;
     }
 
@@ -253,6 +247,7 @@ fn run_font_xml(font: &crate::style::DiffFont) -> String {
 }
 
 pub(crate) use super::xmlesc::escape;
+use super::xmlesc::escape_into;
 
 /// Builds the shared string pool: text value -> index, in first-seen order.
 /// One entry of the string pool.
@@ -1253,7 +1248,7 @@ fn worksheet(
             s.push_str(&row_open_tag(at.row, props));
             open_row = Some(at.row);
         }
-        s.push_str(&cell_xml(at, cell, pool, &arrays));
+        cell_xml(&mut s, at, cell, pool, &arrays);
     }
     if open_row.is_some() {
         s.push_str("</row>");
@@ -2822,90 +2817,176 @@ fn file_error(error: CellError) -> &'static str {
 
 /// Renders one `<c>` element.
 fn cell_xml(
+    out: &mut String,
     at: crate::coordinate::CellRef,
     cell: &crate::model::Cell,
     pool: &StringPool<'_>,
     arrays: &ArrayFormulas<'_>,
-) -> String {
-    let style = cell.style.index();
-    let attrs = if style == 0 {
-        format!(r#" r="{at}""#)
-    } else {
-        format!(r#" r="{at}" s="{style}""#)
-    };
-
+) {
+    // Written straight onto the sheet's text: a string apiece for the
+    // attributes, the value and the element was most of what writing a
+    // million cells cost.
     match &cell.value {
-        CellValue::Empty => format!("<c{attrs}/>"),
-        CellValue::Number(n) => format!("<c{attrs}><v>{}</v></c>", number(*n)),
-        CellValue::Bool(b) => format!(r#"<c{attrs} t="b"><v>{}</v></c>"#, u8::from(*b)),
-        CellValue::Error(e) => format!(r#"<c{attrs} t="e"><v>{}</v></c>"#, file_error(*e)),
-        CellValue::RichText(runs) => match pool.rich.get(&rich_key(runs)) {
-            Some(i) => format!(r#"<c{attrs} t="s"><v>{i}</v></c>"#),
-            None => format!("<c{attrs}/>"),
-        },
-        CellValue::Text(text) => match pool.plain.get(text.as_ref()) {
-            Some(i) => format!(r#"<c{attrs} t="s"><v>{i}</v></c>"#),
-            // A string missing from the pool would be a bug in the pool builder;
-            // write it inline rather than silently emit a dangling index.
-            None => format!(
-                r#"<c{attrs} t="inlineStr"><is><t xml:space="preserve">{}</t></is></c>"#,
-                escape(text)
-            ),
-        },
-        CellValue::Formula { formula, cached } => {
-            // Inside somebody else's array the cell shows its part of the
-            // result and holds no formula of its own. Excel refuses a file
-            // that says otherwise: it strips the cells of the sheet.
-            if arrays.inside_another(at) {
-                let value = cached.as_deref().unwrap_or(&CellValue::Empty).clone();
-                return cell_xml(
-                    at,
-                    &crate::model::Cell {
-                        value,
-                        ..cell.clone()
-                    },
-                    pool,
-                    arrays,
-                );
+        CellValue::Empty => {
+            open_cell(out, at, cell);
+            out.push_str("/>");
+        }
+        CellValue::Number(n) => {
+            open_cell(out, at, cell);
+            out.push_str("><v>");
+            number_into(out, *n);
+            out.push_str("</v></c>");
+        }
+        CellValue::Bool(b) => {
+            open_cell(out, at, cell);
+            let _ = write!(out, r#" t="b"><v>{}</v></c>"#, u8::from(*b));
+        }
+        CellValue::Error(e) => {
+            open_cell(out, at, cell);
+            let _ = write!(out, r#" t="e"><v>{}</v></c>"#, file_error(*e));
+        }
+        CellValue::RichText(runs) => {
+            open_cell(out, at, cell);
+            match pool.rich.get(&rich_key(runs)) {
+                Some(i) => {
+                    let _ = write!(out, r#" t="s"><v>{i}</v></c>"#);
+                }
+                None => out.push_str("/>"),
             }
-            let value = match cached.as_deref() {
-                Some(CellValue::Number(n)) => format!("<v>{}</v>", number(*n)),
-                Some(CellValue::Bool(b)) => format!("<v>{}</v>", u8::from(*b)),
-                Some(CellValue::Text(t)) => format!("<v>{}</v>", escape(t)),
-                // Excel recomputes a formula that comes with no value.
-                Some(CellValue::Error(e)) if is_rich(*e) => String::new(),
-                Some(CellValue::Error(e)) => format!("<v>{}</v>", escape(e.as_str())),
-                _ => String::new(),
-            };
-            // The cached type has to be declared on the cell, or a reader takes
-            // a cached string for a number.
-            let t = match cached.as_deref() {
-                Some(CellValue::Text(_)) => r#" t="str""#,
-                Some(CellValue::Bool(_)) => r#" t="b""#,
-                Some(CellValue::Error(e)) if !is_rich(*e) => r#" t="e""#,
-                _ => "",
-            };
-            let f = match arrays.starts.get(&at) {
-                // One cell is written as one cell, as Excel writes it.
-                Some(r) if r.start == r.end => format!(r#"<f t="array" ref="{}">"#, r.start),
-                Some(r) => format!(r#"<f t="array" ref="{r}">"#),
-                None => "<f>".to_owned(),
-            };
-            let cm = match arrays.mark {
-                Some(cm) if arrays.dynamic.contains(&at) => format!(r#" cm="{cm}""#),
-                _ => String::new(),
-            };
-            format!(
-                "<c{attrs}{t}{cm}>{f}{}</f>{value}</c>",
-                escape(&crate::shared::future::for_file(formula))
-            )
+        }
+        CellValue::Text(text) => {
+            open_cell(out, at, cell);
+            if let Some(i) = pool.plain.get(text.as_ref()) {
+                let _ = write!(out, r#" t="s"><v>{i}</v></c>"#);
+            } else {
+                // A string missing from the pool would be a bug in the pool
+                // builder; write it inline rather than silently emit a
+                // dangling index.
+                out.push_str(r#" t="inlineStr"><is><t xml:space="preserve">"#);
+                escape_into(out, text);
+                out.push_str("</t></is></c>");
+            }
+        }
+        CellValue::Formula { formula, cached } => {
+            formula_xml(out, at, cell, (formula, cached.as_deref()), pool, arrays);
         }
     }
+}
+
+/// `<c r="A1" s="3"`: the opening of a cell element, left open for its
+/// type and contents.
+fn open_cell(out: &mut String, at: crate::coordinate::CellRef, cell: &crate::model::Cell) {
+    let _ = write!(out, r#"<c r="{at}""#);
+    let style = cell.style.index();
+    if style != 0 {
+        let _ = write!(out, r#" s="{style}""#);
+    }
+}
+
+/// A formula cell for [`cell_xml`]: the formula, the result it came to,
+/// and an array formula's area.
+fn formula_xml(
+    out: &mut String,
+    at: crate::coordinate::CellRef,
+    cell: &crate::model::Cell,
+    (formula, cached): (&str, Option<&CellValue>),
+    pool: &StringPool<'_>,
+    arrays: &ArrayFormulas<'_>,
+) {
+    // Inside somebody else's array the cell shows its part of the
+    // result and holds no formula of its own. Excel refuses a file
+    // that says otherwise: it strips the cells of the sheet.
+    if arrays.inside_another(at) {
+        let value = cached.unwrap_or(&CellValue::Empty).clone();
+        cell_xml(
+            out,
+            at,
+            &crate::model::Cell {
+                value,
+                ..cell.clone()
+            },
+            pool,
+            arrays,
+        );
+        return;
+    }
+    open_cell(out, at, cell);
+    // The cached type has to be declared on the cell, or a reader takes
+    // a cached string for a number.
+    out.push_str(match cached {
+        Some(CellValue::Text(_)) => r#" t="str""#,
+        Some(CellValue::Bool(_)) => r#" t="b""#,
+        Some(CellValue::Error(e)) if !is_rich(*e) => r#" t="e""#,
+        _ => "",
+    });
+    if let Some(cm) = arrays.mark
+        && arrays.dynamic.contains(&at)
+    {
+        let _ = write!(out, r#" cm="{cm}""#);
+    }
+    out.push('>');
+    match arrays.starts.get(&at) {
+        // One cell is written as one cell, as Excel writes it.
+        Some(r) if r.start == r.end => {
+            let _ = write!(out, r#"<f t="array" ref="{}">"#, r.start);
+        }
+        Some(r) => {
+            let _ = write!(out, r#"<f t="array" ref="{r}">"#);
+        }
+        None => out.push_str("<f>"),
+    }
+    escape_into(out, &crate::shared::future::for_file(formula));
+    out.push_str("</f>");
+    match cached {
+        Some(CellValue::Number(n)) => {
+            out.push_str("<v>");
+            number_into(out, *n);
+            out.push_str("</v>");
+        }
+        Some(CellValue::Bool(b)) => {
+            let _ = write!(out, "<v>{}</v>", u8::from(*b));
+        }
+        Some(CellValue::Text(t)) => {
+            out.push_str("<v>");
+            escape_into(out, t);
+            out.push_str("</v>");
+        }
+        // Excel recomputes a formula that comes with no value.
+        Some(CellValue::Error(e)) if !is_rich(*e) => {
+            out.push_str("<v>");
+            escape_into(out, e.as_str());
+            out.push_str("</v>");
+        }
+        _ => {}
+    }
+    out.push_str("</c>");
 }
 
 /// Renders a number the way xlsx expects: no exponent for ordinary magnitudes,
 /// no trailing `.0` on integers.
 pub(super) fn number(n: f64) -> String {
+    let mut out = String::new();
+    number_into(&mut out, n);
+    out
+}
+
+/// [`number`] onto the end of `out`.
+fn number_into(out: &mut String, n: f64) {
+    if n.fract() == 0.0 && n.abs() < 1e15 && !(n == 0.0 && n.is_sign_negative()) {
+        // Whole and well inside `i64`, so the cast is exact; integer
+        // printing is several times quicker than the float's.
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "checked whole and small above"
+        )]
+        let whole = n as i64;
+        let _ = write!(out, "{whole}");
+    } else {
+        out.push_str(&number_text(n));
+    }
+}
+
+fn number_text(n: f64) -> String {
     if n.fract() == 0.0 && n.abs() < 1e15 {
         format!("{n:.0}")
     } else {

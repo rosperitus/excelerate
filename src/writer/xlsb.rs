@@ -336,12 +336,8 @@ pub fn write_xlsb_to<W: Write + Seek>(book: &Spreadsheet, sink: W) -> Result<()>
     }
 
     let mut zip = zip::ZipWriter::new(sink);
-    let options = super::zip_options(zip::CompressionMethod::Deflated);
     for (name, body) in parts {
-        zip.start_file::<_, ()>(name, options)
-            .map_err(|e| Error::Xlsb(e.to_string()))?;
-        zip.write_all(&body)
-            .map_err(|e| Error::Xlsb(e.to_string()))?;
+        super::package::add(&mut zip, &name, &body).map_err(|e| Error::Xlsb(e.to_string()))?;
     }
     zip.finish().map_err(|e| Error::Xlsb(e.to_string()))?;
     Ok(())
@@ -451,7 +447,83 @@ struct Pooled {
     runs: Vec<(u16, u16)>,
 }
 
+/// How many cells [`Plan::cells`] parses at a time.
+const PARSE_BATCH: usize = 1 << 15;
+
 impl Plan {
+    /// Compiles every cell's formula and pools every string, in sheet and
+    /// cell order: compiling numbers the sheets and names it meets, and the
+    /// strings are numbered as they come.
+    ///
+    /// Parsing was most of what writing a workbook of formulas cost, and
+    /// each formula parses on its own, so a batch of cells is parsed on
+    /// several threads first. A batch at a time, not the whole book: the
+    /// trees of 650,000 formulas held at once are a gigabyte.
+    fn cells(&mut self, book: &Spreadsheet, styles: &mut StylePlan) {
+        let mut engine = Engine::new(book);
+        let mut cells = book
+            .sheets()
+            .iter()
+            .enumerate()
+            .flat_map(|(index, sheet)| sheet.iter().map(move |(at, cell)| (index, at, cell)))
+            .peekable();
+        let mut batch = Vec::with_capacity(PARSE_BATCH);
+        while cells.peek().is_some() {
+            batch.clear();
+            batch.extend(cells.by_ref().take(PARSE_BATCH));
+            let trees =
+                crate::formula::eval::map_chunks(&batch, |(_, _, cell)| match &cell.value {
+                    CellValue::Formula { formula, .. } => {
+                        crate::formula::parser::parse(formula).ok()
+                    }
+                    _ => None,
+                });
+            for (&(index, at, cell), tree) in batch.iter().zip(trees) {
+                let value = match &cell.value {
+                    CellValue::Formula { formula, cached } => {
+                        let value = match cached {
+                            Some(cached) => (**cached).clone(),
+                            None => from_formula(engine.eval(Origin::new(index, at), formula)),
+                        };
+                        let compiled = tree.and_then(|expr| {
+                            xls_formula::compile(&expr, Place::Cell(index), &mut self.links)
+                        });
+                        if let Some(compiled) = compiled {
+                            self.compiled.insert((index, at), (compiled, value));
+                            continue;
+                        }
+                        // A formula BIFF12 cannot hold is written as the
+                        // value it came out as.
+                        self.values.insert((index, at), value.clone());
+                        std::borrow::Cow::Owned(value)
+                    }
+                    other => std::borrow::Cow::Borrowed(other),
+                };
+                // Only rich text needs the cell's font, as the base its runs
+                // change.
+                let pooled = match &*value {
+                    CellValue::RichText(_) => {
+                        let base = book
+                            .styles
+                            .get(cell.style)
+                            .map(|s| s.font.clone())
+                            .unwrap_or_default();
+                        pooled(&value, &base, styles)
+                    }
+                    other => pooled(other, &Font::default(), styles),
+                };
+                if let Some(pooled) = pooled {
+                    self.string_uses += 1;
+                    if !self.string_index.contains_key(&pooled) {
+                        let next = u32::try_from(self.strings.len()).unwrap_or(u32::MAX);
+                        self.string_index.insert(pooled.clone(), next);
+                        self.strings.push(pooled);
+                    }
+                }
+            }
+        }
+    }
+
     fn new(book: &Spreadsheet) -> Self {
         let mut styles = StylePlan::new(book.styles.all());
         let mut plan = Self {
@@ -475,47 +547,7 @@ impl Plan {
             styles: StylePlan::default(),
         };
         plan.links.tables = lists(book);
-        let mut engine = Engine::new(book);
-        for (index, sheet) in book.sheets().iter().enumerate() {
-            for (at, cell) in sheet.iter() {
-                let value = match &cell.value {
-                    CellValue::Formula { formula, cached } => {
-                        let value = match cached {
-                            Some(cached) => (**cached).clone(),
-                            None => from_formula(engine.eval(Origin::new(index, at), formula)),
-                        };
-                        let compiled =
-                            crate::formula::parser::parse(formula)
-                                .ok()
-                                .and_then(|expr| {
-                                    xls_formula::compile(&expr, Place::Cell(index), &mut plan.links)
-                                });
-                        if let Some(compiled) = compiled {
-                            plan.compiled.insert((index, at), (compiled, value));
-                            continue;
-                        }
-                        // A formula BIFF12 cannot hold is written as the
-                        // value it came out as.
-                        plan.values.insert((index, at), value.clone());
-                        value
-                    }
-                    other => other.clone(),
-                };
-                let base = book
-                    .styles
-                    .get(cell.style)
-                    .map(|s| s.font.clone())
-                    .unwrap_or_default();
-                if let Some(pooled) = pooled(&value, &base, &mut styles) {
-                    plan.string_uses += 1;
-                    if !plan.string_index.contains_key(&pooled) {
-                        let next = u32::try_from(plan.strings.len()).unwrap_or(u32::MAX);
-                        plan.string_index.insert(pooled.clone(), next);
-                        plan.strings.push(pooled);
-                    }
-                }
-            }
-        }
+        plan.cells(book, &mut styles);
         // A note run that changes nothing is in the workbook's own font.
         let base = book
             .styles
