@@ -113,6 +113,8 @@ pub struct Options<'a> {
     password: Option<&'a str>,
     /// The code page of BIFF5 text when the workbook does not name one.
     codepage: Option<u16>,
+    /// The most threads the operation may use, if the caller set a limit.
+    threads: Option<usize>,
     /// The caller's own functions, if any. Only a build with the formula
     /// engine has anywhere to put them.
     #[cfg(feature = "formulas")]
@@ -210,6 +212,41 @@ impl<'a> Options<'a> {
         self.codepage
     }
 
+    /// Uses at most `threads` threads, the calling one included; `1` keeps
+    /// all the work on the calling thread, and `0` is taken as `1`.
+    ///
+    /// Without a limit an operation uses as many threads as there are cores,
+    /// up to sixteen, where the work is large enough to pay for them:
+    /// reading xlsx (a sheet part or a shared string table past 8 MB, or two
+    /// sheets of a megabyte or more), writing (a part past 4 MB, and the
+    /// formulas of an xlsb), and recalculating 20,000 formulas or more. A
+    /// limit above the number of cores is kept as given. WebAssembly uses one
+    /// thread whatever the limit.
+    #[must_use]
+    pub fn threads(self, threads: usize) -> Self {
+        Self {
+            threads: Some(threads.max(1)),
+            ..self
+        }
+    }
+
+    /// The thread limit given, if any.
+    #[must_use]
+    pub const fn given_threads(&self) -> Option<usize> {
+        self.threads
+    }
+
+    /// The threads an operation may use: the limit given, or else the cores
+    /// up to sixteen. Sixteen is as far as recalculation was measured, and
+    /// past it reading and writing gained nothing on the corpus.
+    pub(crate) fn thread_budget(&self) -> usize {
+        if cfg!(target_arch = "wasm32") {
+            return 1;
+        }
+        self.threads
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(16)))
+    }
+
     /// The sheet being streamed and its sink, if one sheet is. `None` when
     /// every sheet is: see [`Options::streams_every_sheet`].
     #[must_use]
@@ -289,6 +326,7 @@ impl std::fmt::Debug for Options<'_> {
         f.debug_struct("Options")
             .field("reporting", &self.progress.is_some())
             .field("streaming", &self.rows.map(|(sheet, _)| sheet))
+            .field("threads", &self.threads)
             .finish()
     }
 }

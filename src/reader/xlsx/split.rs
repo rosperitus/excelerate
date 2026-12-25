@@ -40,17 +40,8 @@ const PIECE: usize = if cfg!(test) { 1 << 9 } else { 1 << 20 };
 /// whole by the ordinary reader.
 const PREFIX_LIMIT: u64 = 16 << 20;
 
-const MAX_THREADS: usize = 16;
-
 /// A piece's masters of shared formulas, by `si`: the last of each.
 type Masters = HashMap<String, (CellRef, String)>;
-
-/// The threads a read may use at most: the cores, up to sixteen.
-pub(super) fn cores() -> usize {
-    std::thread::available_parallelism()
-        .map_or(1, std::num::NonZero::get)
-        .min(MAX_THREADS)
-}
 
 /// How many threads to read a part of `size` bytes on, if more than one, of
 /// the `budget` it may use.

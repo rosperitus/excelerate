@@ -167,7 +167,7 @@ fn sheet_threads<R: Read + Seek>(
                 .is_ok_and(|f| f.name().contains("worksheets/") && f.size() >= THREAD_SHEET)
         })
         .count();
-    let threads = split::cores().min(big);
+    let threads = options.thread_budget().min(big);
     (threads > 1).then_some(threads)
 }
 
@@ -186,7 +186,7 @@ fn read_package<R: Read + Seek>(
     let base = workbook_path.rsplit_once('/').map_or("", |(dir, _)| dir);
 
     let rels = read_relationships(&mut zip, &rels_path_for(&workbook_path))?;
-    let shared = read_string_pool(&mut zip, &rels, base)?;
+    let shared = read_string_pool(&mut zip, &rels, base, options.thread_budget())?;
 
     let mut book = Spreadsheet::empty();
     book.template = matches!(types.get(&workbook_path), Some(t) if t.contains(".template."));
@@ -228,9 +228,7 @@ fn read_package<R: Read + Seek>(
         // into pieces only with what is left over. Sixteen sheet threads,
         // each cutting its 10 MB part on sixteen more, read slower than
         // sixteen threads alone and held 50 MB more.
-        threads: fork
-            .as_ref()
-            .map_or_else(split::cores, |(threads, _)| split::cores() / threads),
+        threads: options.thread_budget() / fork.as_ref().map_or(1, |&(threads, _)| threads),
     };
     let sheets = if let Some((threads, zip)) = fork {
         read_sheets_on(threads, &zip, &header.sheets, &context, options)?
@@ -1809,6 +1807,7 @@ fn read_comments<R: Read + Seek>(
 fn read_shared_strings<R: Read + Seek>(
     zip: &mut zip::ZipArchive<R>,
     path: &str,
+    threads: usize,
 ) -> Result<Vec<CellValue>> {
     let size = super::zipxml::resolve(zip, path)
         .and_then(|name| zip.by_name(&name).ok().map(|f| f.size()))
@@ -1816,7 +1815,7 @@ fn read_shared_strings<R: Read + Seek>(
     // Streamed as it inflates: the table of a large export is a quarter of a
     // gigabyte of XML, and none of it is needed once its strings are taken.
     let part = super::zipxml::open_part(zip, path).map_err(Error::Xlsx)?;
-    if let Some(threads) = split::threads_for(size, split::cores()) {
+    if let Some(threads) = split::threads_for(size, threads) {
         return split::read_strings(part, threads, path);
     }
     let mut state = StringsReader::default();
@@ -3886,9 +3885,10 @@ fn read_string_pool<R: Read + Seek>(
     zip: &mut zip::ZipArchive<R>,
     rels: &HashMap<String, Relationship>,
     base: &str,
+    threads: usize,
 ) -> Result<Vec<CellValue>> {
     match rels.values().find(|r| r.kind.ends_with("/sharedStrings")) {
-        Some(r) => read_shared_strings(zip, &resolve(base, &r.target)),
+        Some(r) => read_shared_strings(zip, &resolve(base, &r.target), threads),
         None => Ok(Vec::new()),
     }
 }
@@ -4722,9 +4722,11 @@ mod tests {
             let mut zip = super::open_package(Cursor::new(bytes), u64::MAX).expect("opens");
             let fork = if side_by_side {
                 let threads = super::sheet_threads(&mut zip, &options);
-                if super::split::cores() > 1 {
+                if options.thread_budget() > 1 {
                     assert!(threads.is_some(), "reads side by side");
                 }
+                let one = Options::new().threads(1);
+                assert!(super::sheet_threads(&mut zip, &one).is_none(), "one thread");
                 Some((threads.unwrap_or(2), zip.clone()))
             } else {
                 None

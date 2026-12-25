@@ -562,17 +562,25 @@ fn a_book_large_enough_for_threads_adds_up_the_same() {
     sheet.set(cell(4, 0), formula(&format!("SUM(D1:D{rows})")));
     book.add_sheet(sheet).unwrap();
 
-    let computed = recalculate(&mut book, None, &Options::default());
-    assert_eq!(computed, (rows * 3 + 1) as usize);
-    for row in [0, 1, 4_999, rows - 1] {
-        let r = row + 1;
-        let a = f64::from(row) + 1.0;
-        assert_eq!(cached(&book, 0, &format!("B{r}")), Some(a * 2.0));
-        assert_eq!(cached(&book, 0, &format!("C{r}")), Some(a * 3.0));
-        assert_eq!(cached(&book, 0, &format!("D{r}")), Some(a * 6.0));
+    // The default, one thread, and a limit of three.
+    for options in [
+        Options::default(),
+        Options::new().threads(1),
+        Options::new().threads(3),
+    ] {
+        let mut book = book.clone();
+        let computed = recalculate(&mut book, None, &options);
+        assert_eq!(computed, (rows * 3 + 1) as usize);
+        for row in [0, 1, 4_999, rows - 1] {
+            let r = row + 1;
+            let a = f64::from(row) + 1.0;
+            assert_eq!(cached(&book, 0, &format!("B{r}")), Some(a * 2.0));
+            assert_eq!(cached(&book, 0, &format!("C{r}")), Some(a * 3.0));
+            assert_eq!(cached(&book, 0, &format!("D{r}")), Some(a * 6.0));
+        }
+        let total = f64::from(rows) * (f64::from(rows) + 1.0) / 2.0 * 6.0;
+        assert_eq!(cached(&book, 0, "E1"), Some(total), "{options:?}");
     }
-    let total = f64::from(rows) * (f64::from(rows) + 1.0) / 2.0 * 6.0;
-    assert_eq!(cached(&book, 0, "E1"), Some(total));
 }
 
 /// A formula reading a defined name follows it: the edit that changes what the

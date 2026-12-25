@@ -245,6 +245,21 @@ pub fn write_xlsb(book: &Spreadsheet, path: impl AsRef<std::path::Path>) -> Resu
 /// # Errors
 /// As [`write_xlsb`].
 pub fn write_xlsb_to<W: Write + Seek>(book: &Spreadsheet, sink: W) -> Result<()> {
+    write_xlsb_to_with(book, sink, &crate::progress::Options::default())
+}
+
+/// The same, on at most the threads `options` allows
+/// ([`crate::progress::Options::threads`]). Progress is not reported: the
+/// parts are worked out before the first is written.
+///
+/// # Errors
+/// As [`write_xlsb`].
+pub fn write_xlsb_to_with<W: Write + Seek>(
+    book: &Spreadsheet,
+    sink: W,
+    options: &crate::progress::Options<'_>,
+) -> Result<()> {
+    let threads = options.thread_budget();
     if book.sheets().is_empty() {
         return Err(Error::Xlsb("cannot write a workbook with no sheets".into()));
     }
@@ -257,7 +272,7 @@ pub fn write_xlsb_to<W: Write + Seek>(book: &Spreadsheet, sink: W) -> Result<()>
     let prepared = super::properties::prepare(prepared);
     let book: &Spreadsheet = &prepared;
     check_pivots(book)?;
-    let plan = Plan::new(book);
+    let plan = Plan::new(book, threads);
 
     let mut parts: Vec<(String, Vec<u8>)> = vec![
         (
@@ -337,7 +352,8 @@ pub fn write_xlsb_to<W: Write + Seek>(book: &Spreadsheet, sink: W) -> Result<()>
 
     let mut zip = zip::ZipWriter::new(sink);
     for (name, body) in parts {
-        super::package::add(&mut zip, &name, &body).map_err(|e| Error::Xlsb(e.to_string()))?;
+        super::package::add(&mut zip, &name, &body, threads)
+            .map_err(|e| Error::Xlsb(e.to_string()))?;
     }
     zip.finish().map_err(|e| Error::Xlsb(e.to_string()))?;
     Ok(())
@@ -459,7 +475,7 @@ impl Plan {
     /// each formula parses on its own, so a batch of cells is parsed on
     /// several threads first. A batch at a time, not the whole book: the
     /// trees of 650,000 formulas held at once are a gigabyte.
-    fn cells(&mut self, book: &Spreadsheet, styles: &mut StylePlan) {
+    fn cells(&mut self, book: &Spreadsheet, styles: &mut StylePlan, threads: usize) {
         let mut engine = Engine::new(book);
         let mut cells = book
             .sheets()
@@ -472,11 +488,13 @@ impl Plan {
             batch.clear();
             batch.extend(cells.by_ref().take(PARSE_BATCH));
             let trees =
-                crate::formula::eval::map_chunks(&batch, |(_, _, cell)| match &cell.value {
-                    CellValue::Formula { formula, .. } => {
-                        crate::formula::parser::parse(formula).ok()
+                crate::formula::eval::map_chunks(threads, &batch, |(_, _, cell)| {
+                    match &cell.value {
+                        CellValue::Formula { formula, .. } => {
+                            crate::formula::parser::parse(formula).ok()
+                        }
+                        _ => None,
                     }
-                    _ => None,
                 });
             for (&(index, at, cell), tree) in batch.iter().zip(trees) {
                 let value = match &cell.value {
@@ -524,7 +542,7 @@ impl Plan {
         }
     }
 
-    fn new(book: &Spreadsheet) -> Self {
+    fn new(book: &Spreadsheet, threads: usize) -> Self {
         let mut styles = StylePlan::new(book.styles.all());
         let mut plan = Self {
             links: Links::biff12(
@@ -547,7 +565,7 @@ impl Plan {
             styles: StylePlan::default(),
         };
         plan.links.tables = lists(book);
-        plan.cells(book, &mut styles);
+        plan.cells(book, &mut styles, threads);
         // A note run that changes nothing is in the workbook's own font.
         let base = book
             .styles

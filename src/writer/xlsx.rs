@@ -86,12 +86,14 @@ pub fn write_xlsx_to_with<W: Write + Seek>(
         + book.sheets().iter().map(|s| s.tables.len()).sum::<usize>()
         + book.parts.len();
     let mut written = 0usize;
+    let threads = options.thread_budget();
     // Table parts are numbered from one across the workbook.
     let mut table_number = 1usize;
     let mut part = |name: &str, body: &str| -> Result<()> {
         options.report(Stage::Writing, written, Some(total), name);
         written += 1;
-        super::package::add(&mut zip, name, body.as_bytes()).map_err(|e| Error::Xlsx(e.to_string()))
+        super::package::add(&mut zip, name, body.as_bytes(), threads)
+            .map_err(|e| Error::Xlsx(e.to_string()))
     };
 
     part("[Content_Types].xml", &content_types(book))?;
@@ -147,7 +149,7 @@ pub fn write_xlsx_to_with<W: Write + Seek>(
     for opaque in &book.parts {
         options.report(Stage::Writing, written, Some(total), &opaque.path);
         written += 1;
-        super::package::add(&mut zip, &opaque.path, &opaque.data)
+        super::package::add(&mut zip, &opaque.path, &opaque.data, threads)
             .map_err(|e| Error::Xlsx(e.to_string()))?;
     }
 

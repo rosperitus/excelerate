@@ -1630,7 +1630,7 @@ pub fn spanned(expr: &Expr) -> Option<(Option<String>, Range)> {
 /// wanted often enough to have its own entry point, so a caller with neither
 /// passes `&Options::default()`.
 pub fn recalculate(book: &mut Spreadsheet, sheet: Option<usize>, options: &Options<'_>) -> usize {
-    let deps = Dependencies::of(book);
+    let deps = Dependencies::of_with(book, options);
     // Formulas the index knows come first, each after what it reads; one that
     // does not parse is not in the index and is computed after, where it
     // answers `#NAME?` on its own.
@@ -1938,7 +1938,7 @@ fn store(
         if moved.is_empty() {
             break;
         }
-        let deps = throwaway(book);
+        let deps = throwaway(book, options);
         let results = deps.compute_from(book, &moved, options);
         computed += results.len();
         moved = lay_out(book, results);
@@ -2155,17 +2155,26 @@ const WAIT_SPINS: usize = 1024;
 /// small book, for a caller's functions (which need not be safe to share), and
 /// in WebAssembly, which has no threads.
 fn workers(formulas: usize, options: &Options<'_>) -> usize {
-    // Below this a pass is quicker than starting the threads.
-    const MIN_PARALLEL: usize = 20_000;
-    // Sixteen is as far as it was measured: on COIN eight threads compute the
-    // waves in 1.4 s, twelve in 1.07 s, sixteen (eight cores with two threads
-    // each) in 0.96 s, for 35 MB more.
-    const MAX_THREADS: usize = 16;
-    if cfg!(target_arch = "wasm32") || formulas < MIN_PARALLEL || options.functions().is_some() {
+    if options.functions().is_some() {
         return 1;
     }
-    std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_THREADS))
+    // The default budget stops at sixteen, as far as it was measured: on
+    // COIN eight threads compute the waves in 1.4 s, twelve in 1.07 s,
+    // sixteen (eight cores with two threads each) in 0.96 s, for 35 MB more.
+    spread(formulas, options.thread_budget())
 }
+
+/// How many of `threads` threads `items` independent pieces of work are
+/// worth: one below [`MIN_PARALLEL`], and under WebAssembly.
+fn spread(items: usize, threads: usize) -> usize {
+    if cfg!(target_arch = "wasm32") || items < MIN_PARALLEL {
+        return 1;
+    }
+    threads
+}
+
+/// Below this many formulas a pass is quicker than starting the threads.
+const MIN_PARALLEL: usize = 20_000;
 
 /// Computes the waves of formulas on `threads` threads, each with an engine of
 /// its own, into `shared`.
@@ -2517,12 +2526,23 @@ pub struct Dependencies {
     whole: OnceLock<Graph>,
     /// Whether `whole` is kept; see [`Dependencies::keep_graph`].
     keep: bool,
+    /// The threads building the index and its graph may use.
+    threads: usize,
 }
 
 impl Dependencies {
     /// Reads every formula of the workbook and remembers what it depends on.
     #[must_use]
     pub fn of(book: &Spreadsheet) -> Self {
+        Self::of_with(book, &Options::default())
+    }
+
+    /// The same, on at most the threads `options` allows
+    /// ([`Options::threads`]); the graph an edit builds later keeps to the
+    /// same limit. Nothing else in `options` matters here.
+    #[must_use]
+    pub fn of_with(book: &Spreadsheet, options: &Options<'_>) -> Self {
+        let threads = options.thread_budget();
         let cells: Vec<(usize, CellRef, &CellValue)> = book
             .sheets()
             .iter()
@@ -2543,9 +2563,9 @@ impl Dependencies {
                 .filter_map(|&(index, at, value)| node_of(&mut refs, index, at, value))
                 .collect::<Vec<_>>()
         };
-        let threads = workers(cells.len(), &Options::default());
-        let parts: Vec<Vec<Node>> = if threads > 1 {
-            let size = cells.len().div_ceil(threads);
+        let workers = spread(cells.len(), threads);
+        let parts: Vec<Vec<Node>> = if workers > 1 {
+            let size = cells.len().div_ceil(workers);
             std::thread::scope(|scope| {
                 #[expect(
                     clippy::needless_collect,
@@ -2569,6 +2589,7 @@ impl Dependencies {
             formulas,
             whole: OnceLock::new(),
             keep: true,
+            threads,
         }
     }
 
@@ -2759,7 +2780,7 @@ impl Dependencies {
         drop(ids);
         // What sits inside each rectangle: one lookup per rectangle, and they
         // are independent of each other.
-        let mut members = map_chunks(&ranges, |&(sheet, range)| {
+        let mut members = map_chunks(self.threads, &ranges, |&(sheet, range)| {
             formulas_in(&by_sheet, sheet, range)
         });
         // An array formula stands in every rectangle its area touches, so a
@@ -3169,8 +3190,12 @@ fn node_of(refs: &mut Refs<'_>, sheet: usize, at: CellRef, value: &CellValue) ->
 }
 
 /// Maps `items` in chunks, on several threads when there are enough of them.
-pub(crate) fn map_chunks<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let threads = workers(items.len(), &Options::default());
+pub(crate) fn map_chunks<T: Sync, R: Send>(
+    threads: usize,
+    items: &[T],
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let threads = spread(items.len(), threads);
     if threads <= 1 {
         return items.iter().map(&f).collect();
     }
@@ -3200,13 +3225,13 @@ pub(crate) fn map_chunks<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sy
 /// The index of what reads what is built here and thrown away. For a run of
 /// edits, build a [`Dependencies`] once and keep it.
 pub fn recalculate_from(book: &mut Spreadsheet, changed: &[(usize, CellRef)]) -> usize {
-    throwaway(book).recalculate_from(book, changed)
+    throwaway(book, &Options::default()).recalculate_from(book, changed)
 }
 
 /// An index for one edit: keeping its graph would only hold the memory
 /// through the pass.
-fn throwaway(book: &Spreadsheet) -> Dependencies {
-    let mut deps = Dependencies::of(book);
+fn throwaway(book: &Spreadsheet, options: &Options<'_>) -> Dependencies {
+    let mut deps = Dependencies::of_with(book, options);
     deps.keep_graph(false);
     deps
 }
@@ -3217,7 +3242,7 @@ pub fn recalculate_from_with(
     changed: &[(usize, CellRef)],
     options: &Options<'_>,
 ) -> usize {
-    throwaway(book).recalculate_from_with(book, changed, options)
+    throwaway(book, options).recalculate_from_with(book, changed, options)
 }
 
 /// Every cell range an expression reads, with the sheet each one lives on;
@@ -3434,4 +3459,25 @@ fn external_ref<'s>(book: &Spreadsheet, sheet: &'s str) -> Option<(usize, &'s st
         Some(file) => link_for(book, &file).unwrap_or(usize::MAX),
     };
     Some((index, name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Options, workers};
+
+    /// A pass takes the threads the caller allows, and one below the size
+    /// that pays for more.
+    #[test]
+    fn a_pass_keeps_to_the_thread_limit() {
+        assert_eq!(workers(30_000, &Options::new().threads(1)), 1);
+        assert_eq!(workers(30_000, &Options::new().threads(3)), 3);
+        assert_eq!(
+            workers(30_000, &Options::new().threads(0)),
+            1,
+            "zero is one"
+        );
+        assert_eq!(workers(100, &Options::new().threads(3)), 1);
+        assert_eq!(Options::new().threads(0).given_threads(), Some(1));
+        assert_eq!(Options::new().given_threads(), None);
+    }
 }

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- `progress::Options::threads(n)` caps the threads an operation uses:
+  reading xlsx, writing, and recalculating. `1` keeps the work on the
+  calling thread; the default is unchanged, the cores up to sixteen.
+  `writer::xlsb::write_xlsb_to_with`, `writer::ods::write_ods_to_with` and
+  `formula::eval::Dependencies::of_with` take the options for that.
+
 ### Changed
 
 - Reading a shared string table past 8 MB parses it on several threads,

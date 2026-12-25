@@ -28,13 +28,14 @@ const WINDOW: usize = 32 << 10;
 /// A piece compressed, and the CRC of what went in.
 type Piece = (Vec<u8>, flate2::Crc);
 
-/// Writes a deflated part.
+/// Writes a deflated part, compressing it on up to `threads` threads.
 pub(super) fn add<W: Write + Seek>(
     zip: &mut ZipWriter<W>,
     name: &str,
     body: &[u8],
+    threads: usize,
 ) -> zip::result::ZipResult<()> {
-    if let Some(entry) = parallel(name, body) {
+    if let Some(entry) = parallel(name, body, threads) {
         return zip.merge_archive(zip::ZipArchive::new(Cursor::new(entry))?);
     }
     zip.start_file::<_, ()>(name, super::zip_options(zip::CompressionMethod::Deflated))?;
@@ -45,13 +46,12 @@ pub(super) fn add<W: Write + Seek>(
 /// The part as a one-entry archive, compressed in pieces on several threads;
 /// `None` where that does not pay or cannot be done, and the part takes the
 /// ordinary way.
-fn parallel(name: &str, body: &[u8]) -> Option<Vec<u8>> {
+fn parallel(name: &str, body: &[u8], threads: usize) -> Option<Vec<u8>> {
     if cfg!(target_arch = "wasm32") || body.len() < PARALLEL_PART {
         return None;
     }
     // Sizes past four gigabytes need the zip64 fields this does not write.
     let size = u32::try_from(body.len()).ok()?;
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(16));
     if threads < 2 {
         return None;
     }
@@ -196,8 +196,8 @@ mod tests {
             .collect();
         assert!(body.len() > super::PARALLEL_PART);
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        super::add(&mut zip, "xl/worksheets/sheet1.xml", &body).unwrap();
-        super::add(&mut zip, "small.xml", b"<a/>").unwrap();
+        super::add(&mut zip, "xl/worksheets/sheet1.xml", &body, 4).unwrap();
+        super::add(&mut zip, "small.xml", b"<a/>", 4).unwrap();
         let bytes = zip.finish().unwrap().into_inner();
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
         let mut back = Vec::new();
@@ -228,5 +228,14 @@ mod tests {
             "{} against {single}",
             bytes.len()
         );
+    }
+
+    /// A limit of one thread keeps a large part on the calling thread, the
+    /// way `zip` writes it.
+    #[test]
+    fn one_thread_compresses_in_one_piece() {
+        let body = vec![b'x'; super::PARALLEL_PART + 1];
+        assert!(super::parallel("a.xml", &body, 4).is_some());
+        assert!(super::parallel("a.xml", &body, 1).is_none());
     }
 }

@@ -150,3 +150,27 @@ custom functions - they are not required to be `Sync` - and under wasm. On a
 651,614 formula workbook, on eight cores with two threads each, the waves take
 1.4 seconds on eight threads, 1.07 on twelve and 0.96 on sixteen; sixteen is
 as far as it was measured.
+
+Reading and writing use the same number of threads when the file is large
+enough to pay for them (see the table above). `Options::threads` sets a
+ceiling for all three, for a server where something else needs the cores;
+`1` keeps everything on the calling thread:
+
+```rust
+use excelerate::formula::eval::recalculate;
+use excelerate::progress::Options;
+
+let options = Options::new().threads(1);
+let mut book = excelerate::reader::xlsx::read_xlsx_from_with(
+    std::fs::File::open("tests/fixtures/sample.xlsx").unwrap(),
+    excelerate::reader::xlsx::MAX_UNCOMPRESSED_SIZE,
+    &options,
+)
+.unwrap();
+recalculate(&mut book, None, &options);
+let mut out = std::io::Cursor::new(Vec::new());
+excelerate::writer::xlsx::write_xlsx_to_with(&book, &mut out, &options).unwrap();
+```
+
+`write_xlsb_to_with`, `write_ods_to_with` and `Dependencies::of_with` take
+the same options for the same purpose.

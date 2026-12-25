@@ -55,6 +55,21 @@ pub fn write_ods(book: &Spreadsheet, path: impl AsRef<std::path::Path>) -> Resul
 /// # Errors
 /// [`Error::Ods`] if the workbook holds no sheets, or the sink fails.
 pub fn write_ods_to<W: Write + Seek>(book: &Spreadsheet, sink: W) -> Result<()> {
+    write_ods_to_with(book, sink, &crate::progress::Options::default())
+}
+
+/// The same, on at most the threads `options` allows
+/// ([`crate::progress::Options::threads`]). Progress is not reported: four
+/// parts are not worth counting.
+///
+/// # Errors
+/// As [`write_ods_to`].
+pub fn write_ods_to_with<W: Write + Seek>(
+    book: &Spreadsheet,
+    sink: W,
+    options: &crate::progress::Options<'_>,
+) -> Result<()> {
+    let threads = options.thread_budget();
     if book.sheets().is_empty() {
         return Err(Error::Ods("cannot write a workbook with no sheets".into()));
     }
@@ -69,7 +84,8 @@ pub fn write_ods_to<W: Write + Seek>(book: &Spreadsheet, sink: W) -> Result<()> 
         .map_err(|e| Error::Ods(e.to_string()))?;
 
     let mut part = |name: &str, body: &str| -> Result<()> {
-        super::package::add(&mut zip, name, body.as_bytes()).map_err(|e| Error::Ods(e.to_string()))
+        super::package::add(&mut zip, name, body.as_bytes(), threads)
+            .map_err(|e| Error::Ods(e.to_string()))
     };
 
     part("META-INF/manifest.xml", MANIFEST)?;
