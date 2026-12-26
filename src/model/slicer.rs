@@ -43,7 +43,8 @@ pub struct Slicer {
     /// no frame names the slicer. A changed anchor moves or sizes the frame
     /// in the drawing; the rest of the frame goes back as it came.
     pub anchor: Option<Anchor>,
-    /// Where it was read from; `None` for one made in code.
+    /// Where it was read from; `None` for one made in code or read from
+    /// xlsb, which is not written.
     pub origin: Option<SlicerOrigin>,
 }
 
@@ -68,7 +69,8 @@ pub struct SlicerCache {
     pub source_name: String,
     /// The pivot tables or the table column it filters.
     pub source: SlicerSource,
-    /// Where it was read from; `None` for one made in code.
+    /// Where it was read from; `None` for one made in code or read from
+    /// xlsb, which is not written.
     pub origin: Option<SlicerCacheOrigin>,
 }
 

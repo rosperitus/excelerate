@@ -378,3 +378,40 @@ fn a_chart_sheet_stays_a_chart_sheet() {
         assert_eq!(sheet(&back, "Chart").charts.len(), 1, "{name}");
     }
 }
+
+/// Excel's `excel_objects.xlsb` has a slicer on a table column: its parts
+/// are binary, its frame is the drawing's XML.
+#[test]
+fn xlsb_slicers_read_from_their_binary_parts() {
+    use excelerate::model::slicer::SlicerSource;
+    let Some(book) = book("excel_objects.xlsb") else {
+        return;
+    };
+    let names: Vec<(&str, &str)> = book
+        .slicer_caches
+        .iter()
+        .map(|c| (c.name.as_str(), c.source_name.as_str()))
+        .collect();
+    assert_eq!(names, [("Slicer_it", "it")]);
+    assert_eq!(
+        book.slicer_caches[0].source,
+        SlicerSource::Table {
+            table: 1,
+            column: 1
+        }
+    );
+    let slicers: Vec<_> = book.sheets().iter().flat_map(|s| &s.slicers).collect();
+    assert_eq!(slicers.len(), 1);
+    assert_eq!(slicers[0].name, "it");
+    assert_eq!(slicers[0].cache, "Slicer_it");
+    assert_eq!(slicers[0].caption.as_deref(), Some("it"));
+    assert!(
+        slicers[0].anchor.is_some(),
+        "the frame in the drawing places it"
+    );
+    assert!(
+        excelerate::writer::xlsb::losses(&book)
+            .iter()
+            .any(|l| matches!(l, excelerate::writer::xlsb::XlsbLoss::Slicers { .. }))
+    );
+}

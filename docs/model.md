@@ -512,7 +512,8 @@ in the drawing), and `Spreadsheet::slicer_caches` what they filter
 (`SlicerCache`): a field of a pivot cache across the reports it lists
 (`SlicerSource::Pivot`, with the items and which are selected), or a column
 of a table (`SlicerSource::Table`, by the table's and the column's ids).
-They are read from xlsx; xlsb and the other formats leave them behind.
+They are read from xlsx, and from xlsb as a view that is not written back
+(`writer::xlsb::losses` lists them); the other formats leave them behind.
 
 The filter is the source of truth, as in Excel: `edit::slicer_items(&book,
 cache)` answers each button's label and whether it is down from the first
@@ -528,6 +529,8 @@ The parts travel as they came, with the model's changes spliced in: a
 changed selection, caption, column count, style or button height, and the
 sheet ids a cache names its reports' sheets by, which a rewrite numbers
 again, and a changed anchor, which moves or sizes the frame in the drawing.
+A renamed slicer renames its frame; a renamed cache renames its defined
+name and the `cache` of the slicers showing it.
 
 `edit::add_pivot_slicer(&mut book, sheet, &pivot, "Region", anchor)` and
 `edit::add_table_slicer(&mut book, sheet, "Sales", "Region", anchor)` make a

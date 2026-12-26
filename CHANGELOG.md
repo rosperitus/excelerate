@@ -139,6 +139,14 @@
   literal naming every field of `PivotField` needs the new one, or
   `..Default::default()`.
 
+- xlsb slicers are read: the binary caches (`BrtBeginSlicerCacheDef`, the
+  pivot tables and items of a pivot slicer, `BrtBeginTableSlicerCache` of
+  a table slicer) and slicers parts (`BrtBeginSlicer`) fill
+  `Spreadsheet::slicer_caches` and `Worksheet::slicers`, anchored by their
+  frames in the drawing, as a view without an origin: they are not written
+  back. `writer::xlsb::losses` lists a sheet's slicers as the new
+  `XlsbLoss::Slicers`, from xlsb or xlsx alike.
+
 ### Fixed
 
 - A renamed slicer or slicer cache is written consistently: a changed

@@ -345,9 +345,11 @@ with either kind of password (a range's list of Windows accounts aside), headers
 and fit-to-page flags, data validation, conditional formatting with its
 styles, tables, notes, pivot tables and their caches, the theme, and the
 drawings - charts, pictures, shapes - which xlsb keeps as the same XML
-parts xlsx has. What does not: slicers, threaded comments and form
-controls, which xlsb keeps in binary parts or records this reader does not
-open, and a pivot cache field's grouping, which reads as no grouping.
+parts xlsx has. Slicers and their caches, binary parts in xlsb, read into
+the model as a view only: they are not written back, to xlsb or xlsx. What
+does not read: threaded comments and form controls, which xlsb keeps in
+binary parts or records this reader does not open, and a pivot cache
+field's grouping, which reads as no grouping.
 
 Four sharp edges:
 
@@ -395,8 +397,8 @@ write_xlsb(&book, "report.xlsb")?;
 ```
 
 `writer::xlsb::losses` answers what a write would leave out, before you
-make it: form controls, sparklines and scenarios, which this writer does not
-make; a formula written as its value; a validation or conditional format
+make it: form controls, sparklines, slicers and scenarios, which this writer
+does not make; a formula written as its value; a validation or conditional format
 rule that neither record holds; a calculated column or a defined name whose
 formula the format cannot hold. The formulas are compiled by the code that
 writes them, so the list is what the file will lack.

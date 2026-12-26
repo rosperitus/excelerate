@@ -984,3 +984,21 @@ fn a_renamed_slicer_and_cache_are_written_everywhere_they_are_named() {
         }
     }
 }
+
+#[test]
+fn xlsb_says_it_loses_the_slicers() {
+    use excelerate::writer::xlsb::{XlsbLoss, losses};
+    let book = open("chart1.xlsx");
+    let lost: Vec<usize> = losses(&book)
+        .into_iter()
+        .filter_map(|l| match l {
+            XlsbLoss::Slicers { sheet } => Some(sheet),
+            _ => None,
+        })
+        .collect();
+    let with: Vec<usize> = (0..book.sheets().len())
+        .filter(|&i| !book.sheet(i).unwrap().slicers.is_empty())
+        .collect();
+    assert_ne!(with, [] as [usize; 0]);
+    assert_eq!(lost, with);
+}

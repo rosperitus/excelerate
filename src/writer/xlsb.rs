@@ -69,6 +69,13 @@ pub enum XlsbLoss {
         /// The sheet.
         sheet: usize,
     },
+    /// A sheet's slicers, all of them: xlsb keeps them, and their caches,
+    /// in binary parts this writer does not make. Their frames stay in the
+    /// drawing.
+    Slicers {
+        /// The sheet.
+        sheet: usize,
+    },
     /// A sheet's scenarios, all of them.
     Scenarios {
         /// The sheet.
@@ -132,8 +139,8 @@ pub enum XlsbLoss {
 /// formula is parsed and compiled.
 ///
 /// ponytail: the carried parts a sheet reaches that xlsb keeps in binary
-/// records of its own (a slicer, a timeline) and an `<extLst>` read from
-/// xlsx are not listed; telling them from what the model rewrites anyway
+/// records of its own (a timeline) and an `<extLst>` read from xlsx are not
+/// listed; telling them from what the model rewrites anyway
 /// takes the list of parts per role.
 #[must_use]
 pub fn losses(book: &Spreadsheet) -> Vec<XlsbLoss> {
@@ -148,6 +155,10 @@ pub fn losses(book: &Spreadsheet) -> Vec<XlsbLoss> {
             (
                 !sheet.sparklines.is_empty(),
                 XlsbLoss::Sparklines { sheet: index },
+            ),
+            (
+                !sheet.slicers.is_empty(),
+                XlsbLoss::Slicers { sheet: index },
             ),
             (
                 !sheet.scenarios.list.is_empty(),

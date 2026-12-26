@@ -22,6 +22,7 @@
 //! binary parts here, are left behind.
 
 mod pivot;
+mod slicer;
 
 use super::xls_formula::{self, Base, Book, BookKind, Context, Dialect};
 use super::xlsx::{find_workbook_part, read_relationships, rels_path_for, resolve};
@@ -166,6 +167,7 @@ pub fn read_xlsb_from<R: Read + Seek>(source: R) -> Result<Spreadsheet> {
 ///
 /// # Errors
 /// As [`read_xlsb`].
+#[expect(clippy::too_many_lines, reason = "one step per part, in reading order")]
 pub fn read_xlsb_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> Result<Spreadsheet> {
     let mut zip = zip::ZipArchive::new(source).map_err(|e| Error::Xlsb(e.to_string()))?;
     let expanded = zipxml::uncompressed_size(&mut zip);
@@ -268,6 +270,7 @@ pub fn read_xlsb_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> R
         });
         carry_parts(&mut sheet, &sheet_rels, folder);
         sheet.pivot_tables = pivot::reports(&mut zip, &sheet_rels, folder, &caches);
+        sheet.slicers = slicer::slicers(&mut zip, &sheet_rels, folder, &drawings);
         sheet.set_title(&entry.name)?;
         sheet.visibility = entry.visibility;
         sheet.shrink_to_fit();
@@ -279,6 +282,7 @@ pub fn read_xlsb_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> R
         .filter_map(|name| name.resolve(&context))
         .collect();
     book.pivot_caches = caches.into_iter().map(|(cache, _)| cache).collect();
+    book.slicer_caches = slicer::caches(&mut zip, &rels, base, &header.sheets);
     book.properties = super::xlsx::package_properties(&mut zip);
     carry_book_parts(&mut zip, &rels, base, &mut book);
     Ok(book)
@@ -964,6 +968,8 @@ fn protection(xf: &[u8]) -> crate::style::Protection {
 /// and whether it shows up as a tab.
 struct SheetEntry {
     name: String,
+    /// `iTabID`, the id a slicer cache names the sheet by.
+    tab_id: Option<u32>,
     rel_id: String,
     visibility: SheetVisibility,
 }
@@ -1096,6 +1102,7 @@ fn workbook(data: &[u8]) -> Result<WorkbookHeader> {
                 };
                 header.sheets.push(SheetEntry {
                     name,
+                    tab_id: u32_at(body, 4),
                     rel_id,
                     visibility: match u32_at(body, 0) {
                         Some(1) => SheetVisibility::Hidden,
