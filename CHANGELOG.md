@@ -24,6 +24,12 @@
   element stayed in `markup` and a program could not see or change it.
   A struct literal naming every field of `Title` or `Legend` needs the new
   field, or `..Default::default()`.
+- `Spreadsheet::heap_size` and `Worksheet::heap_size` estimate the heap a
+  book or a sheet holds, to the order of magnitude, as `model::HeapSize`:
+  the cells, and the rest a clone copies. Pictures and carried parts count
+  by their bytes, the rest of the model by the length of its `Debug` text.
+  `Worksheet::unshared_cell_bytes` tells what of the cells two copies of a
+  sheet no longer share, block by block, as an undo history needs.
 - Charts: `ChartAxis::major_gridlines` and `minor_gridlines`, whether an
   axis has them and their line, as `ShapeFormat`; and `font`, a
   `ChartFont`, on `ChartAxis`, `Title`, `Legend` and `DataLabels`, read

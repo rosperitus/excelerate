@@ -124,6 +124,29 @@ after a cell in the leftmost or rightmost column is removed does it walk the
 rows to narrow the span. `dimension_hint()` never walks: same rows, columns as
 an upper bound.
 
+`Spreadsheet::heap_size()` and `Worksheet::heap_size()` estimate the heap a
+book or a sheet holds, to the order of magnitude, as a `HeapSize`: `cells`,
+and `owned` - the rest, which a clone copies. The cells live in blocks of
+rows a clone shares until one of them changes, and
+`sheet.unshared_cell_bytes(&copy)` tells what of them two copies of a sheet
+no longer share: what an undo history keeping both pays over one. Pictures
+and carried parts count by their bytes; charts, shapes and the rest of the
+model by the length of their `Debug` text, which is within a few times of
+their allocations.
+
+```rust
+# use excelerate::model::Spreadsheet;
+let mut book = Spreadsheet::new();
+let before = book.clone();
+if let Some(sheet) = book.sheet_mut(0) {
+    sheet.set_at(1, 1, "edited")?;
+}
+let (now, then) = (book.sheet(0), before.sheet(0));
+let extra = now.zip(then).map_or(0, |(a, b)| a.unshared_cell_bytes(b));
+assert!(extra > 0 && extra <= book.heap_size().cells);
+# Ok::<(), excelerate::Error>(())
+```
+
 ## Column and row properties
 
 Columns are stored as *runs*, the way the file writes them (`<col min="1"

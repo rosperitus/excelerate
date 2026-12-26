@@ -438,3 +438,32 @@ fn objects_keep_their_stacking_order() {
     );
     assert_eq!(stacked(&rewrite(&more)), want);
 }
+
+#[test]
+fn a_book_with_a_megabyte_picture_is_estimated_at_a_megabyte_or_more() {
+    let mut book = Spreadsheet::new();
+    let empty = book.heap_size();
+    let mut data = PNG.to_vec();
+    data.resize(1 << 20, 0);
+    let image = Image::new(
+        data,
+        Anchor::OneCell {
+            from: at(0, 0),
+            width: 9525,
+            height: 9525,
+        },
+    )
+    .unwrap();
+    book.sheet_mut(0).unwrap().images.push(image);
+    let size = book.heap_size();
+    assert!(size.owned >= 1 << 20, "{size:?}");
+    assert!(size.total() < 2 << 20, "{size:?}");
+    assert_eq!(size.cells, empty.cells);
+    // A chart from Excel counts, and its cells are told apart from the rest.
+    let dashboard = open("chart1.xlsx");
+    let sheet = dashboard.sheet(0).unwrap();
+    let mut bare = sheet.clone();
+    bare.charts.clear();
+    assert!(sheet.heap_size().owned > bare.heap_size().owned + 10_000);
+    assert!(dashboard.heap_size().total() > sheet.heap_size().total());
+}

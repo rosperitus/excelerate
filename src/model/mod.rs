@@ -9,6 +9,7 @@
 pub mod autofilter;
 pub mod chart;
 pub mod control;
+mod heap;
 pub mod image;
 pub mod pivot;
 pub mod properties;
@@ -29,6 +30,7 @@ pub use autofilter::{
     AutoFilter, ColumnFilter, CustomFilter, DateGroup, FilterColumn, FilterOperator, SortCondition,
     SortState,
 };
+pub use heap::HeapSize;
 pub use properties::{CustomProperty, DocumentProperties, PropertyValue};
 pub use protection::{PasswordHash, ProtectedRange, SheetProtection, WorkbookProtection};
 
