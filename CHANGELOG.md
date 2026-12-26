@@ -4,6 +4,16 @@
 
 ### Added
 
+- Charts: `Chart::pivot_source`, the pivot table a pivot chart shows
+  (`c:pivotSource`) as `PivotSource`: the report's name as the file writes
+  it, `[Book1.xlsx]Sheet1!PivotTable1`, and `fmt_id`. Written after the
+  style and colour mapping and before the chart, so xlsx and xlsb keep it
+  through a rewrite; before, it stayed in `ChartMarkup::before_chart`.
+  `PivotSource::locate` finds the report in a workbook as a sheet and an
+  index into `Worksheet::pivot_tables`, ignoring the book part and case.
+  The field buttons (`c:pivotFmts`, `c14:pivotOptions`) stay carried
+  markup. A struct literal naming every field of `Chart` needs the new
+  field, or `..Default::default()`.
 - Charts: `Chart::view_3d`, the 3-D view (`c:view3D`) as `View3D`: tilt,
   turn, depth, height, right-angle axes and perspective, each `None` when
   the file leaves it out. Read clamped into the schema's ranges, written

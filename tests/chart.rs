@@ -1884,3 +1884,80 @@ fn a_zero_axis_id_names_no_axis_and_is_kept() {
             .contains(r#"<c:axId val="1"/><c:axId val="2"/><c:axId val="0"/></c:bar3DChart>"#)
     );
 }
+
+#[test]
+fn a_pivot_chart_names_its_report_and_keeps_it() {
+    use excelerate::model::chart::PivotSource;
+    // `pivot.xlsx` holds one pivot chart, saved by Excel.
+    let mut book = open("pivot.xlsx");
+    let (sheet, index) = (0..book.sheets().len())
+        .find_map(|s| {
+            let at = book
+                .sheet(s)
+                .unwrap()
+                .charts
+                .iter()
+                .position(|c| c.pivot_source.is_some());
+            at.map(|i| (s, i))
+        })
+        .expect("a pivot chart");
+    let chart = &book.sheet(sheet).unwrap().charts[index];
+    let source = chart.pivot_source.clone().unwrap();
+    assert_eq!(
+        source,
+        PivotSource {
+            name: "[_Задание4_Сводные_таблицы.xlsx]Исходная таблица2+решение!СводнаяТаблица1"
+                .into(),
+            fmt_id: 1,
+        }
+    );
+    assert!(!chart.markup.before_chart.contains("pivotSource"));
+    // The book part is the file Excel saved it under, so it is not compared.
+    let (at, table) = source.locate(&book).expect("the report is in the book");
+    assert_eq!(book.sheet(at).unwrap().title(), "Исходная таблица2+решение");
+    assert_eq!(
+        book.sheet(at).unwrap().pivot_tables[table].name,
+        "СводнаяТаблица1"
+    );
+    let path = chart_part(chart).to_owned();
+
+    // Changed, it is written from the model where the schema puts it: after
+    // the style, before the chart; the field buttons stay where they were.
+    book.sheet_mut(sheet).unwrap().charts[index]
+        .pivot_source
+        .as_mut()
+        .unwrap()
+        .fmt_id = 4;
+    let back = cycle(&book);
+    let read = back.sheet(sheet).unwrap().charts[index]
+        .pivot_source
+        .clone();
+    assert_eq!(read.as_ref().map(|s| s.fmt_id), Some(4));
+    assert_eq!(read.as_ref().map(|s| &s.name), Some(&source.name));
+    let text = text_of(&back, &path);
+    assert!(
+        text.contains(concat!(
+            r#"</mc:AlternateContent><c:pivotSource><c:name>[_Задание4_Сводные_таблицы.xlsx]"#,
+            r#"Исходная таблица2+решение!СводнаяТаблица1</c:name><c:fmtId val="4"/>"#,
+            r#"</c:pivotSource><c:chart>"#
+        )),
+        "{text}"
+    );
+    assert!(text.contains("<c:pivotFmts><c:pivotFmt>"), "{text}");
+    // xlsb keeps its charts as the same XML parts.
+    let mut bytes = Vec::new();
+    excelerate::writer::xlsb::write_xlsb_to(&book, Cursor::new(&mut bytes)).unwrap();
+    let binary = excelerate::reader::xlsb::read_xlsb_from(Cursor::new(bytes)).unwrap();
+    assert_eq!(
+        binary.sheet(sheet).unwrap().charts[index].pivot_source,
+        read
+    );
+
+    // A chart of plain cells does not grow one.
+    let mut book = open("chart2.xlsx");
+    assert_eq!(book.sheet(0).unwrap().charts[0].pivot_source, None);
+    book.sheet_mut(0).unwrap().charts[0].auto_title_deleted ^= true;
+    let back = cycle(&book);
+    assert_eq!(back.sheet(0).unwrap().charts[0].pivot_source, None);
+    assert!(!text_of(&back, chart_part(&back.sheet(0).unwrap().charts[0])).contains("pivotSource"));
+}

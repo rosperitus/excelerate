@@ -13,8 +13,9 @@ use crate::model::chart::{
     ChartAxis, ChartColor, ChartEx, ChartFont, ChartLines, ChartText, ColorBase, ColorTransform,
     DataLabel, DataLabels, DataPoint, DataSource, Dimension, DimensionRole, EditAs, ExLabels,
     ExLegend, ExPoint, ExSeries, Fill, GradientPath, GradientStop, Grouping, LabelPosition, Legend,
-    LegendPosition, LineFormat, ManualLayout, Marker, MarkerSymbol, Plot, PlotKind, RadarStyle,
-    ScatterStyle, Series, SeriesLayout, SeriesMarker, ShapeFormat, Title, UpDownBars, View3D,
+    LegendPosition, LineFormat, ManualLayout, Marker, MarkerSymbol, PivotSource, Plot, PlotKind,
+    RadarStyle, ScatterStyle, Series, SeriesLayout, SeriesMarker, ShapeFormat, Title, UpDownBars,
+    View3D,
 };
 use core::ops::Range;
 use quick_xml::Reader;
@@ -371,6 +372,14 @@ pub(crate) fn read_chart(xml: &str) -> Option<(Chart, String, String)> {
             out.text = Some(read_chart_font(&child));
         } else if seen_chart {
             out.markup.after_chart.push_str(child.outer);
+        } else if child.name == "pivotSource" {
+            out.pivot_source = Some(PivotSource {
+                name: child.child("name").map(|n| n.text()).unwrap_or_default(),
+                fmt_id: child
+                    .child("fmtId")
+                    .and_then(|n| n.val()?.trim().parse().ok())
+                    .unwrap_or(0),
+            });
         } else {
             out.markup.before_chart.push_str(child.outer);
         }

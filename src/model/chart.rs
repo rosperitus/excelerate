@@ -49,6 +49,10 @@ pub struct Chart {
     /// How a 3-D chart is turned and seen (`c:view3D`); `None` when the
     /// chart does not say, which leaves the application's defaults.
     pub view_3d: Option<View3D>,
+    /// The pivot table a pivot chart shows (`c:pivotSource`); `None` for a
+    /// chart of plain cells. Its field buttons (`c:pivotFmts`, the
+    /// `c14:pivotOptions` extension) stay in [`Chart::markup`].
+    pub pivot_source: Option<PivotSource>,
     /// The plots, in drawing order. A combination chart - columns with a line
     /// over them - has more than one.
     pub plots: Vec<Plot>,
@@ -106,6 +110,7 @@ impl Chart {
             title,
             auto_title_deleted,
             view_3d,
+            pivot_source,
             plots,
             axes,
             legend,
@@ -118,6 +123,7 @@ impl Chart {
         *title == other.title
             && *auto_title_deleted == other.auto_title_deleted
             && *view_3d == other.view_3d
+            && *pivot_source == other.pivot_source
             && *plots == other.plots
             && *axes == other.axes
             && *legend == other.legend
@@ -214,6 +220,59 @@ impl Chart {
         }
         out
     }
+}
+
+/// The pivot table behind a pivot chart (`c:pivotSource`).
+///
+/// [`crate::edit::refresh_pivot`] lays the chart's series out again from the
+/// report it names.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PivotSource {
+    /// The report as the file names it: `[Book1.xlsx]Sheet1!PivotTable1`,
+    /// the book part optional and the sheet quoted as in a formula when it
+    /// needs to be.
+    pub name: String,
+    /// Which of the report's chart formats the chart takes (`c:fmtId`).
+    pub fmt_id: u32,
+}
+
+impl PivotSource {
+    /// The pivot table [`PivotSource::name`] names in `book`, as the index of
+    /// its sheet and its index in [`crate::model::Worksheet::pivot_tables`].
+    ///
+    /// The book part in brackets is not compared: Excel writes the file
+    /// name the chart was saved under, which a copy or a rename leaves
+    /// behind. Sheet and report names compare as Excel's do, ignoring case.
+    #[must_use]
+    pub fn locate(&self, book: &crate::model::Spreadsheet) -> Option<(usize, usize)> {
+        let (sheet, table) = split_source(&self.name)?;
+        let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+        book.sheets().iter().enumerate().find_map(|(i, ws)| {
+            ws.pivot_tables
+                .iter()
+                .position(|p| same(&p.name, table) && same(ws.title(), &sheet))
+                .map(|t| (i, t))
+        })
+    }
+}
+
+/// The sheet and the report of a pivot source name, the book part dropped
+/// and a quoted sheet unquoted. The report is what follows the last `!`,
+/// since a sheet name may hold one.
+fn split_source(name: &str) -> Option<(String, &str)> {
+    let without_book = |s: &str| match s.strip_prefix('[').and_then(|r| r.split_once(']')) {
+        Some((_, rest)) => rest.to_owned(),
+        None => s.to_owned(),
+    };
+    let (sheet, table) = name.trim().rsplit_once('!')?;
+    // The quotes may wrap the book part, `'[Book1.xlsx]My Sheet'`, or
+    // follow it.
+    let sheet = without_book(sheet);
+    let sheet = match sheet.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        Some(quoted) => without_book(&quoted.replace("''", "'")),
+        None => sheet,
+    };
+    Some((sheet, table))
 }
 
 /// The 3-D view of a chart (`c:view3D`), what Excel's "3-D Rotation" sets.
@@ -2047,5 +2106,24 @@ impl DimensionRole {
             Self::ColorStrings => "colorStr",
             Self::EntityIds => "entityId",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_source;
+
+    #[test]
+    fn a_pivot_source_splits_into_sheet_and_report() {
+        let split = |s| split_source(s).map(|(sheet, table)| (sheet, table.to_owned()));
+        let want = |a: &str, b: &str| Some((a.to_owned(), b.to_owned()));
+        assert_eq!(
+            split("[Книга1.xlsx]Лист 1!Сводная1"),
+            want("Лист 1", "Сводная1")
+        );
+        assert_eq!(split("Sheet1!PivotTable1"), want("Sheet1", "PivotTable1"));
+        assert_eq!(split("'[B.xlsx]It''s!'!P"), want("It's!", "P"));
+        assert_eq!(split("[B.xlsx]'Q1 data'!P"), want("Q1 data", "P"));
+        assert_eq!(split("PivotTable1"), None);
     }
 }

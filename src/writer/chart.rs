@@ -522,7 +522,26 @@ pub(crate) fn render_chart(chart: &Chart) -> String {
     if fresh && m.before_chart.is_empty() {
         w.empty("roundedCorners", Some("0"));
     }
-    w.s.push_str(&m.before_chart);
+    // The pivot source follows the style and the colour mapping, and goes
+    // before protection, all of which the carried markup may hold.
+    let kept = children(&m.before_chart);
+    let at = kept
+        .iter()
+        .find(|n| {
+            !matches!(
+                n.name,
+                "date1904" | "lang" | "roundedCorners" | "AlternateContent" | "style" | "clrMapOvr"
+            )
+        })
+        .map_or(m.before_chart.len(), |n| n.span.start);
+    w.s.push_str(&m.before_chart[..at]);
+    if let Some(source) = &chart.pivot_source {
+        w.open("pivotSource");
+        let _ = write!(w.s, "<{p}name>{}</{p}name>", escape(&source.name), p = w.p);
+        w.empty("fmtId", Some(&source.fmt_id.to_string()));
+        w.close("pivotSource");
+    }
+    w.s.push_str(&m.before_chart[at..]);
     w.open("chart");
     if let Some(title) = &chart.title {
         w.title(title, fresh);
