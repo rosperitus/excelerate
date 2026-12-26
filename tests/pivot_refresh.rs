@@ -1,6 +1,6 @@
 //! Refreshing a pivot table: the report laid out in the cells.
 
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::io::{Cursor, Read};
 
@@ -253,4 +253,93 @@ fn a_field_shows_its_own_name() {
         assert_eq!(grid(back, 1, again), report);
         assert_eq!(grid(back, 1, page), [["Person", "(All)"]]);
     }
+}
+
+#[test]
+fn a_pivot_chart_follows_its_report() {
+    use excelerate::model::chart::{
+        Chart, ChartAxis, ChartText, DataSource, Grouping, PivotSource, Plot, PlotKind, Series,
+    };
+    let mut book = fixture();
+    let title = book.sheet(0).unwrap().title().to_owned();
+    let pivot = book.sheet(0).unwrap().pivot_tables[0].name.clone();
+    let mut plot = Plot::new(PlotKind::Line {
+        grouping: Grouping::Standard,
+        three_d: false,
+    });
+    // A stale series, laid out before the report changed: its look stays,
+    // its data does not.
+    plot.series.push(Series {
+        values: Some(DataSource::numbers("Old!$A$1:$A$9")),
+        ..Series::default()
+    });
+    plot.axis_ids = vec![1, 2];
+    let mut chart = Chart::default();
+    chart.plots = vec![plot];
+    chart.axes = vec![ChartAxis::category(1, 2), ChartAxis::value(2, 1)];
+    chart.pivot_source = Some(PivotSource {
+        name: format!("[Book1.xlsx]{title}!{pivot}"),
+        fmt_id: 0,
+    });
+    book.sheet_mut(0).unwrap().charts.push(chart);
+
+    // F1:J9: two row fields in outline form, a year across, subtotals
+    // and grand totals (see `a_pivot_written_without_its_cells_gets_them`).
+    refresh_pivot(&mut book, 0, 0, &PivotCaptions::default()).unwrap();
+    let chart = book.sheet(0).unwrap().charts.last().unwrap();
+    let series = &chart.plots[0].series;
+    // A series per year; the grand total column is not one.
+    assert_eq!(series.len(), 2);
+    let sheet = if title.chars().all(char::is_alphanumeric) {
+        title
+    } else {
+        format!("'{title}'")
+    };
+    assert_eq!(
+        series[0].name,
+        Some(ChartText::Reference {
+            formula: format!("{sheet}!$H$1:$H$2"),
+            cache: Some("2024".into()),
+        })
+    );
+    // The references span the report's body, totals included, as Excel's
+    // do; the caches hold the leaves only, and an empty cell is a gap.
+    assert_eq!(
+        series[1].values,
+        Some(DataSource::Numbers {
+            formula: Some(format!("{sheet}!$I$3:$I$9")),
+            format_code: None,
+            count: Some(4),
+            points: vec![(1, 300.0), (2, 250.0)],
+        })
+    );
+    assert_eq!(
+        series[0].values.as_ref().unwrap().formula(),
+        Some(format!("{sheet}!$H$3:$H$9").as_str())
+    );
+    let Some(DataSource::Levels { formula, markup }) = &series[0].categories else {
+        panic!("two row fields make categories of two levels");
+    };
+    assert_eq!(
+        formula.as_deref(),
+        Some(format!("{sheet}!$F$3:$G$9").as_str())
+    );
+    assert!(
+        markup.contains(concat!(
+            r#"<c:ptCount val="4"/><c:lvl><c:pt idx="0"><c:v>Болт</c:v></c:pt>"#,
+            r#"<c:pt idx="1"><c:v>Гайка</c:v></c:pt><c:pt idx="2"><c:v>Болт</c:v></c:pt>"#,
+            r#"<c:pt idx="3"><c:v>Гайка</c:v></c:pt></c:lvl><c:lvl><c:pt idx="0"><c:v>Север</c:v></c:pt>"#,
+            r#"<c:pt idx="2"><c:v>Юг</c:v></c:pt></c:lvl>"#
+        )),
+        "{markup}"
+    );
+    assert_eq!(series[1].index, 1);
+
+    // Written and read back, the chart reads what it was given.
+    let mut bytes = Vec::new();
+    write_xlsx_to(&book, Cursor::new(&mut bytes)).unwrap();
+    let back = read_xlsx_from(Cursor::new(bytes)).unwrap();
+    let again = back.sheet(0).unwrap().charts.last().unwrap();
+    assert_eq!(again.plots[0].series[1].values, series[1].values);
+    assert_eq!(again.plots[0].series[0].categories, series[0].categories);
 }

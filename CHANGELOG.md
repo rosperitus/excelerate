@@ -4,6 +4,16 @@
 
 ### Added
 
+- `edit::refresh_pivot` (and so `refresh_all_pivots`) lays out again the
+  series of every chart whose `pivot_source` names the refreshed report, as
+  Excel's pivot chart follows its report: a category per leaf row, a series
+  per leaf column, subtotals and grand totals left out. Two row fields or
+  more make categories of several levels (`DataSource::Levels`); a series
+  is named by its column labels joined with " - ", or by the total word of
+  `PivotCaptions::total` when no field is across. As in Excel's files, the
+  references span the report's headers and body, totals included, and the
+  caches hold the leaves only; each series keeps the look of the one that
+  stood in its place.
 - Charts: `Chart::pivot_source`, the pivot table a pivot chart shows
   (`c:pivotSource`) as `PivotSource`: the report's name as the file writes
   it, `[Book1.xlsx]Sheet1!PivotTable1`, and `fmt_id`. Written after the

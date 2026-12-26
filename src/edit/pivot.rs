@@ -56,6 +56,7 @@
 
 use crate::coordinate::{CellRef, Col, Range, Row};
 use crate::error::{CellError, Error, Result};
+use crate::model::chart::{ChartText, DataSource};
 use crate::model::pivot::{
     CacheField, DatePart, PivotAxis, PivotField, PivotForm, PivotTable, RangeGroup, Subtotal,
 };
@@ -428,6 +429,7 @@ pub fn refresh_pivot(
         )));
     }
     let cells = layout.cells(&def, &data, captions, &plans, &formulas_of(&cache_fields));
+    let feed = ChartFeed::new(&layout, &def, captions);
 
     def.location = Some(area);
     def.first_data_row = u32::try_from(layout.header_rows).unwrap_or(u32::MAX);
@@ -468,7 +470,239 @@ pub fn refresh_pivot(
     }
     unfold(&mut def, &folded);
     ws.pivot_tables[table] = def;
+    feed.apply(book, sheet, table, area);
     Ok(area)
+}
+
+/// What a pivot chart shows of a laid out report, as Excel draws it: a
+/// category per leaf row and a series per leaf column, no subtotal or grand
+/// total among them.
+struct ChartFeed {
+    /// Each leaf row: its line in the report and its labels, senior first.
+    rows: Vec<(usize, Vec<String>)>,
+    /// Each leaf column: its place in the report and its labels joined.
+    cols: Vec<(usize, String)>,
+    /// How many rows head the report; a series name references them all,
+    /// as Excel's do.
+    header_rows: usize,
+    /// How many rows follow the headers. Excel references them all, totals
+    /// included, and caches the leaves only.
+    body_rows: usize,
+    /// How many columns hold the row labels.
+    label_cols: usize,
+}
+
+impl ChartFeed {
+    fn new(layout: &Layout, def: &PivotTable, captions: &PivotCaptions) -> Self {
+        let label = |step: &Step| match step {
+            Step::Item(item) => item.name(captions),
+            Step::Data(i) => def
+                .data_fields
+                .get(*i)
+                .and_then(|d| d.name.clone())
+                .unwrap_or_default(),
+        };
+        // An axis with no field has one leaf, which Excel calls "Total".
+        let total = fill(&captions.total, "").trim().to_owned();
+        let labels = |e: &Entry| -> Vec<String> {
+            if e.path.is_empty() {
+                vec![total.clone()]
+            } else {
+                e.path.iter().map(label).collect()
+            }
+        };
+        let leaves = |entries: &[Entry]| -> Vec<(usize, Vec<String>)> {
+            entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.kind == Kind::Leaf)
+                .map(|(i, e)| (i, labels(e)))
+                .collect()
+        };
+        Self {
+            rows: leaves(&layout.rows)
+                .into_iter()
+                .map(|(i, l)| (layout.header_rows + i, l))
+                .collect(),
+            cols: leaves(&layout.cols)
+                .into_iter()
+                .map(|(i, l)| (layout.label_cols + i, l.join(" - ")))
+                .collect(),
+            header_rows: layout.header_rows,
+            body_rows: layout.rows.len(),
+            label_cols: layout.label_cols,
+        }
+    }
+
+    /// Lays the series of every chart showing report `table` of `sheet`
+    /// out again from the report now at `area`. Each series keeps the look
+    /// of the one that stood in its place; one past those gets the defaults.
+    fn apply(&self, book: &mut Spreadsheet, sheet: usize, table: usize, area: Range) {
+        let mut charts = Vec::new();
+        for (s, ws) in book.sheets().iter().enumerate() {
+            for (c, chart) in ws.charts.iter().enumerate() {
+                let source = chart.pivot_source.as_ref();
+                if source.and_then(|p| p.locate(book)) == Some((sheet, table)) {
+                    let prefix = chart.origin.as_ref().map_or("c", |o| o.prefix.as_str());
+                    charts.push((s, c, self.series(book, sheet, area, prefix)));
+                }
+            }
+        }
+        for (s, c, series) in charts {
+            let Some(chart) = book.sheet_mut(s).and_then(|ws| ws.charts.get_mut(c)) else {
+                continue;
+            };
+            if chart.plots.is_empty() {
+                continue;
+            }
+            // Each series goes back to the plot its place was in, so a
+            // combination chart stays one; the rest join the last plot.
+            let mut homes = Vec::new();
+            let mut old = Vec::new();
+            for (p, plot) in chart.plots.iter_mut().enumerate() {
+                homes.extend(std::iter::repeat_n(p, plot.series.len()));
+                old.append(&mut plot.series);
+            }
+            let last = chart.plots.len() - 1;
+            for (k, (name, categories, values)) in series.into_iter().enumerate() {
+                let mut one = old.get(k).cloned().unwrap_or_default();
+                let format_code = match &one.values {
+                    Some(DataSource::Numbers { format_code, .. }) => format_code.clone(),
+                    _ => None,
+                };
+                let index = u32::try_from(k).unwrap_or(u32::MAX);
+                one.index = index;
+                one.order = index;
+                one.name = Some(name);
+                one.categories = Some(categories);
+                one.values = Some(match values {
+                    DataSource::Numbers {
+                        formula,
+                        count,
+                        points,
+                        ..
+                    } => DataSource::Numbers {
+                        formula,
+                        format_code,
+                        count,
+                        points,
+                    },
+                    other => other,
+                });
+                let home = homes.get(k).copied().unwrap_or(last);
+                chart.plots[home].series.push(one);
+            }
+        }
+    }
+
+    /// The series the report at `area` gives: name, categories and values.
+    fn series(
+        &self,
+        book: &Spreadsheet,
+        sheet: usize,
+        area: Range,
+        prefix: &str,
+    ) -> Vec<(ChartText, DataSource, DataSource)> {
+        // A report with nothing to show draws no series.
+        let Some(ws) = book.sheet(sheet).filter(|_| !self.rows.is_empty()) else {
+            return Vec::new();
+        };
+        let at = |r: usize, c: usize| offset(area.start, r, c);
+        let quoted = super::quote_sheet_name(ws.title());
+        let reference = |from: Option<CellRef>, to: Option<CellRef>| {
+            let cell = |c: CellRef| format!("${}${}", c.col.to_letters(), c.row.one_based());
+            match (from, to) {
+                (Some(a), Some(b)) if a == b => format!("{quoted}!{}", cell(a)),
+                (Some(a), Some(b)) => format!("{quoted}!{}:{}", cell(a), cell(b)),
+                _ => String::new(),
+            }
+        };
+        let (top, bottom) = (
+            self.header_rows,
+            self.header_rows + self.body_rows.saturating_sub(1),
+        );
+        let count = u32::try_from(self.rows.len()).unwrap_or(u32::MAX);
+        let depth = self.rows.iter().map(|r| r.1.len()).max().unwrap_or(1);
+        let cat_formula = reference(at(top, 0), at(bottom, self.label_cols.saturating_sub(1)));
+        let categories = if depth > 1 {
+            DataSource::Levels {
+                markup: levels_markup(prefix, &cat_formula, &self.rows, depth),
+                formula: Some(cat_formula),
+            }
+        } else {
+            DataSource::Strings {
+                formula: Some(cat_formula),
+                count: Some(count),
+                points: (0u32..)
+                    .zip(&self.rows)
+                    .map(|(i, r)| (i, r.1.first().cloned().unwrap_or_default()))
+                    .collect(),
+            }
+        };
+        self.cols
+            .iter()
+            .map(|(col, name)| {
+                let points = (0u32..)
+                    .zip(&self.rows)
+                    .filter_map(|(i, (row, _))| match ws.get(at(*row, *col)?)?.value {
+                        CellValue::Number(n) => Some((i, n)),
+                        _ => None,
+                    })
+                    .collect();
+                (
+                    ChartText::Reference {
+                        formula: reference(
+                            at(0, *col),
+                            at(self.header_rows.saturating_sub(1), *col),
+                        ),
+                        cache: Some(name.clone()),
+                    },
+                    categories.clone(),
+                    DataSource::Numbers {
+                        formula: Some(reference(at(top, *col), at(bottom, *col))),
+                        format_code: None,
+                        count: Some(count),
+                        points,
+                    },
+                )
+            })
+            .collect()
+    }
+}
+
+/// Categories of several levels as Excel caches them: the innermost level
+/// first with a label per point, each outer one with a label where its
+/// group starts.
+fn levels_markup(p: &str, formula: &str, rows: &[(usize, Vec<String>)], depth: usize) -> String {
+    use core::fmt::Write as _;
+    use quick_xml::escape::escape;
+    let p = if p.is_empty() {
+        String::new()
+    } else {
+        format!("{p}:")
+    };
+    let mut out = format!(
+        "<{p}multiLvlStrRef><{p}f>{}</{p}f><{p}multiLvlStrCache><{p}ptCount val=\"{}\"/>",
+        escape(formula),
+        rows.len()
+    );
+    for level in (0..depth).rev() {
+        let _ = write!(out, "<{p}lvl>");
+        for (i, (_, labels)) in rows.iter().enumerate() {
+            let starts =
+                i == 0 || level + 1 == depth || rows[i - 1].1.get(..=level) != labels.get(..=level);
+            if let (true, Some(label)) = (starts, labels.get(level)) {
+                let _ = write!(
+                    out,
+                    "<{p}pt idx=\"{i}\"><{p}v>{}</{p}v></{p}pt>",
+                    escape(label.as_str())
+                );
+            }
+        }
+        let _ = write!(out, "</{p}lvl>");
+    }
+    let _ = write!(out, "</{p}multiLvlStrCache></{p}multiLvlStrRef>");
+    out
 }
 
 /// One level a field on an axis contributes: the column its labels come
