@@ -2066,3 +2066,98 @@ fn ignored_errors_survive_and_move_with_the_cells() {
     excelerate::edit::remove_rows(&mut moved, 0, excelerate::Row::new(1).unwrap(), 1).unwrap();
     assert_eq!(moved.sheet(0).unwrap().ignored_errors.len(), 1);
 }
+
+#[test]
+fn custom_views_survive_and_leave_the_sheets_own_view_alone() {
+    use excelerate::model::custom_view::{CustomSheetView, CustomWorkbookView};
+    use excelerate::model::{Pane, PanePosition, PaneState, Selection, SheetVisibility};
+    let guid = "{5D1E2C3B-0A4F-4E6D-9B8A-7C6D5E4F3A2B}".to_owned();
+    let mut book = Spreadsheet::new();
+    book.add_sheet(Worksheet::new("Second").unwrap()).unwrap();
+    book.custom_views.push(CustomWorkbookView {
+        name: "Печать".to_owned(),
+        guid: guid.clone(),
+        active_sheet: 1,
+        ..CustomWorkbookView::default()
+    });
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet.custom_views.push(CustomSheetView {
+        guid,
+        scale: 85,
+        top_left_cell: Some(at("C10")),
+        state: SheetVisibility::Hidden,
+        pane: Some(Pane {
+            x_split: 1,
+            y_split: 2,
+            top_left_cell: Some(at("B3")),
+            active_pane: PanePosition::BottomRight,
+            state: PaneState::Frozen,
+        }),
+        selections: vec![Selection {
+            pane: Some(PanePosition::BottomRight),
+            active_cell: Some(at("D12")),
+            sqref: vec![Range::parse("D12:E14").unwrap()],
+        }],
+        hidden_rows: true,
+        show_grid_lines: false,
+        print_area: true,
+        markup: concat!(
+            r#"<pageMargins left="0.25" right="0.25" top="0.5" bottom="0.5" header="0.3" footer="0.3"/>"#,
+            r#"<pageSetup paperSize="9" orientation="landscape"/>"#
+        )
+        .to_owned(),
+        ..CustomSheetView::default()
+    });
+    let back = cycle(&book);
+    let said = |b: &Spreadsheet| {
+        b.custom_views
+            .iter()
+            .map(|v| (v.name.clone(), v.guid.clone(), v.active_sheet))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(said(&back), said(&book));
+    // A view made in code gets the window the schema requires.
+    assert!(
+        back.custom_views[0]
+            .attributes
+            .iter()
+            .any(|(k, _)| k == "windowWidth")
+    );
+    let (read, made) = (back.sheet(0).unwrap(), book.sheet(0).unwrap());
+    assert_eq!(read.custom_views.len(), 1);
+    let view = &read.custom_views[0];
+    assert_eq!(
+        (
+            view.markup.contains("landscape"),
+            view.markup.contains("0.25")
+        ),
+        (true, true)
+    );
+    assert_eq!(
+        CustomSheetView {
+            markup: String::new(),
+            ..view.clone()
+        },
+        CustomSheetView {
+            markup: String::new(),
+            ..made.custom_views[0].clone()
+        }
+    );
+    // What the view says is not the sheet's own state.
+    assert_eq!(read.view.pane, None);
+    assert!(
+        read.view
+            .selections
+            .iter()
+            .all(|s| s.active_cell != Some(at("D12")))
+    );
+    assert!((read.margins.left - made.margins.left).abs() < 1e-9);
+    assert_eq!(read.page_setup, made.page_setup);
+
+    // The view's active sheet follows its tab.
+    let mut moved = back.clone();
+    excelerate::edit::move_sheet(&mut moved, 1, 0).unwrap();
+    assert_eq!(moved.custom_views[0].active_sheet, 0);
+    excelerate::edit::remove_sheet(&mut moved, 1).unwrap();
+    assert_eq!(moved.custom_views[0].active_sheet, 0);
+}

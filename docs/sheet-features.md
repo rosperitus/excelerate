@@ -307,6 +307,18 @@ share of the window, whether tabs and scroll bars show. Without these a
 rewritten file opens in a different state from the one it was saved in, which is
 what they are read for.
 
+## Custom views
+
+View, Custom Views keeps named states of the workbook. `Spreadsheet::custom_views`
+lists them (`CustomWorkbookView`: name, GUID, the sheet active in the view by
+tab index, the window as written) and `Worksheet::custom_views` says how each
+sheet looks in each (`CustomSheetView`, joined by the GUID: zoom, mode, top
+left cell, panes, selection, sheet state and the switches). Its print settings
+and filter travel as `markup`, the elements as the file wrote them. Which rows
+and columns a view hides, its print area and its filter criteria live in hidden
+defined names, `Z_<GUID>_.wvu.Rows`, `.Cols`, `.PrintArea`, `.FilterData`.
+xlsx reads and writes them; xlsb and xls do not (`XlsbLoss::CustomViews`).
+
 ## Background
 
 `background` is the picture Excel tiles behind the cells (Page Layout,

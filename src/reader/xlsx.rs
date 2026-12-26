@@ -212,6 +212,7 @@ fn read_package<R: Read + Seek>(
     book.workbook_properties = header.properties;
     book.calculation_properties = header.calculation;
     book.workbook_view = header.view;
+    book.custom_views = custom_workbook_views(header.custom_views, &header.tab_ids);
     book.protection = header.protection;
     // Read before the sheets: a report's page filters name their items by
     // index into these.
@@ -787,6 +788,7 @@ fn read_sheet_list<R: Read + Seek>(
     let mut external = Vec::new();
     let mut pivot_caches: Vec<(u32, String)> = Vec::new();
     let mut tab_ids = Vec::new();
+    let mut custom_views = Vec::new();
     loop {
         match reader.read_event() {
             Ok(Event::Empty(e) | Event::Start(e)) if e.local_name().as_ref() == "workbookPr" => {
@@ -827,6 +829,11 @@ fn read_sheet_list<R: Read + Seek>(
                 seen_view = true;
                 view = workbook_view(&e, &mut active);
             }
+            Ok(Event::Empty(e) | Event::Start(e))
+                if e.local_name().as_ref() == "customWorkbookView" =>
+            {
+                custom_views.push(custom_workbook_view(&e));
+            }
             Ok(Event::Empty(e) | Event::Start(e)) if e.local_name().as_ref() == "pivotCache" => {
                 if let (Some(id), Some(rel)) = (
                     attr(&e, "cacheId").and_then(|v| v.parse().ok()),
@@ -843,24 +850,7 @@ fn read_sheet_list<R: Read + Seek>(
                 }
             }
             Ok(Event::Empty(e) | Event::Start(e)) if e.local_name().as_ref() == "sheet" => {
-                let (mut name, mut rid, mut tab) = (None, None, None);
-                let mut state = SheetVisibility::Visible;
-                for attr in e.attributes().flatten() {
-                    let value = attr
-                        .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                        .unwrap_or_default()
-                        .into_owned();
-                    // The id attribute is namespaced (r:id), so match the local
-                    // part rather than the raw key.
-                    match attr.key.local_name().as_ref() {
-                        "name" => name = Some(value),
-                        "id" => rid = Some(value),
-                        "state" => state = SheetVisibility::parse(&value),
-                        "sheetId" => tab = value.parse().ok(),
-                        _ => {}
-                    }
-                }
-                if let (Some(name), Some(rid)) = (name, rid) {
+                if let Some((name, rid, state, tab)) = sheet_entry(&e) {
                     out.push((name, rid, state));
                     tab_ids.push(tab);
                 }
@@ -878,6 +868,7 @@ fn read_sheet_list<R: Read + Seek>(
         properties,
         calculation,
         view,
+        custom_views,
         protection,
         pivot_caches,
         external,
@@ -901,6 +892,67 @@ fn workbook_view(
     view
 }
 
+/// One `<sheet>` of the workbook: its name, the relationship id of its
+/// part, its visibility and its `sheetId`; `None` without a name or a part.
+fn sheet_entry(
+    e: &quick_xml::events::BytesStart<'_>,
+) -> Option<(String, String, SheetVisibility, Option<u32>)> {
+    let (mut name, mut rid, mut tab) = (None, None, None);
+    let mut state = SheetVisibility::Visible;
+    for attr in e.attributes().flatten() {
+        let value = attr
+            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+            .unwrap_or_default()
+            .into_owned();
+        // The id attribute is namespaced (r:id), so match the local part
+        // rather than the raw key.
+        match attr.key.local_name().as_ref() {
+            "name" => name = Some(value),
+            "id" => rid = Some(value),
+            "state" => state = SheetVisibility::parse(&value),
+            "sheetId" => tab = value.parse().ok(),
+            _ => {}
+        }
+    }
+    Some((name?, rid?, state, tab))
+}
+
+/// One `<customWorkbookView>`, with the `sheetId` it names as active.
+fn custom_workbook_view(
+    e: &quick_xml::events::BytesStart<'_>,
+) -> (crate::model::custom_view::CustomWorkbookView, Option<u32>) {
+    let mut view = crate::model::custom_view::CustomWorkbookView::default();
+    let mut sheet_id = None;
+    for (key, value) in attrs(e) {
+        match key.as_str() {
+            "name" => view.name = value,
+            "guid" => view.guid = value,
+            "activeSheetId" => sheet_id = value.parse().ok(),
+            _ => view.attributes.push((key, value)),
+        }
+    }
+    (view, sheet_id)
+}
+
+/// The workbook's custom views, each naming its active sheet by the tab
+/// index it has now: the `sheetId` the file used is numbered afresh on
+/// write.
+fn custom_workbook_views(
+    views: Vec<(crate::model::custom_view::CustomWorkbookView, Option<u32>)>,
+    tab_ids: &[Option<u32>],
+) -> Vec<crate::model::custom_view::CustomWorkbookView> {
+    views
+        .into_iter()
+        .map(|(mut view, id)| {
+            view.active_sheet = tab_ids
+                .iter()
+                .position(|tab| tab.is_some() && *tab == id)
+                .unwrap_or(0);
+            view
+        })
+        .collect()
+}
+
 /// What the workbook part says before its sheets are read.
 struct WorkbookHeader {
     /// Sheet names and the relationship ids their parts hang off.
@@ -918,6 +970,9 @@ struct WorkbookHeader {
     calculation: Vec<(String, String)>,
     /// The rest of the first `<workbookView>`.
     view: Vec<(String, String)>,
+    /// The custom views, with the `activeSheetId` each names still a
+    /// `sheetId`.
+    custom_views: Vec<(crate::model::custom_view::CustomWorkbookView, Option<u32>)>,
     /// What `<workbookProtection>` locks.
     protection: WorkbookProtection,
     /// The pivot caches the workbook declares: the id a report points at, and
@@ -2698,6 +2753,8 @@ fn parse_part<P: Read>(part: P, state: &mut SheetReader<'_>, path: &str) -> Resu
     // Where the `<extLst>` being copied out began, how deep it sits and
     // whether it is a rule's rather than the sheet's.
     let mut extension_start: Option<(u64, u32, bool)> = None;
+    // Where `<customSheetViews>` began, copied out the same way.
+    let mut views_start: Option<u64> = None;
     // Whether a `<cfRule>` of the sheet is open: its `<extLst>` is kept on
     // the rule. The `x14:cfRule` inside the sheet's own extensions shares
     // the local name, and is never looked at: nothing starts while copying.
@@ -2731,6 +2788,9 @@ fn parse_part<P: Read>(part: P, state: &mut SheetReader<'_>, path: &str) -> Resu
                         extension_start = Some((before, depth, in_rule));
                     }
                 }
+                if name.as_ref() == "customSheetViews" && depth == 1 && !empty {
+                    views_start = Some(before);
+                }
                 state.start(e, empty);
                 if !empty {
                     depth += 1;
@@ -2743,6 +2803,19 @@ fn parse_part<P: Read>(part: P, state: &mut SheetReader<'_>, path: &str) -> Resu
                 state.end(e.local_name().as_ref());
                 if extension_start.is_none() && e.local_name().as_ref() == "cfRule" {
                     in_rule = false;
+                }
+                if depth == 1
+                    && e.local_name().as_ref() == "customSheetViews"
+                    && let Some(start) = views_start.take()
+                {
+                    let bytes = reader
+                        .get_ref()
+                        .get_ref()
+                        .since(start, reader.buffer_position());
+                    state.sheet.custom_views = read_custom_sheet_views(
+                        &String::from_utf8_lossy(&bytes),
+                        &state.root_namespaces,
+                    );
                 }
                 if let Some((start, at, rule)) = extension_start
                     && at == depth
@@ -2758,7 +2831,7 @@ fn parse_part<P: Read>(part: P, state: &mut SheetReader<'_>, path: &str) -> Resu
             Event::Eof => break,
             _ => {}
         }
-        if extension_start.is_none() {
+        if extension_start.is_none() && views_start.is_none() {
             let at = reader.buffer_position();
             reader.get_mut().get_mut().forget_before(at);
         }
@@ -2990,7 +3063,10 @@ impl SheetReader<'_> {
         // of magnitude, so `start_cell` goes first.
         let name = e.local_name();
         let name = name.as_ref();
-        if name == "extLst" && !empty {
+        // The custom views repeat the sheet's own panes, selections, margins
+        // and filter: they are copied out whole by `parse_part`, and read as
+        // the sheet's they overwrote its own.
+        if matches!(name, "extLst" | "customSheetViews") && !empty {
             self.ext_depth += 1;
         }
         if self.ext_depth > 0 {
@@ -3405,7 +3481,7 @@ impl SheetReader<'_> {
     /// plus the two elements that commit what they gathered.
     // TODO: too many flags by now; a small stack of open elements would replace them.
     fn end(&mut self, name: &str) {
-        if name == "extLst" {
+        if matches!(name, "extLst" | "customSheetViews") {
             self.ext_depth = self.ext_depth.saturating_sub(1);
             return;
         }
@@ -4381,6 +4457,103 @@ fn read_selection(e: &quick_xml::events::BytesStart<'_>) -> Selection {
     }
 }
 
+/// The views of `<customSheetViews>`, its text whole. `namespaces` are the
+/// sheet root's, which the carried children are made to declare.
+fn read_custom_sheet_views(
+    xml: &str,
+    namespaces: &[(String, String)],
+) -> Vec<crate::model::custom_view::CustomSheetView> {
+    use crate::model::custom_view::CustomSheetView;
+    let mut views: Vec<CustomSheetView> = Vec::new();
+    let mut reader = Reader::from_str(xml);
+    let mut depth = 0u32;
+    // Where the carried child being read began.
+    let mut carried: Option<usize> = None;
+    loop {
+        let before = usize::try_from(reader.buffer_position()).unwrap_or(usize::MAX);
+        let event = match reader.read_event() {
+            Ok(Event::Eof) | Err(_) => break,
+            Ok(event) => event,
+        };
+        let after = usize::try_from(reader.buffer_position()).unwrap_or(usize::MAX);
+        match &event {
+            Event::Start(e) | Event::Empty(e) => {
+                let empty = matches!(event, Event::Empty(_));
+                match (depth, e.local_name().as_ref()) {
+                    (1, "customSheetView") => views.push(read_custom_sheet_view(e)),
+                    (2, "pane") => {
+                        if let Some(view) = views.last_mut() {
+                            view.pane = Some(read_pane(e));
+                        }
+                    }
+                    (2, "selection") => {
+                        if let Some(view) = views.last_mut() {
+                            view.selections.push(read_selection(e));
+                        }
+                    }
+                    (2, _) if empty => {
+                        carry_view_child(&mut views, xml.get(before..after), namespaces);
+                    }
+                    (2, _) => carried = Some(before),
+                    _ => {}
+                }
+                if !empty {
+                    depth += 1;
+                }
+            }
+            Event::End(_) => {
+                depth = depth.saturating_sub(1);
+                if depth == 2
+                    && let Some(start) = carried.take()
+                {
+                    carry_view_child(&mut views, xml.get(start..after), namespaces);
+                }
+            }
+            _ => {}
+        }
+    }
+    views
+}
+
+/// Appends a child of a custom view to the view's carried markup.
+fn carry_view_child(
+    views: &mut [crate::model::custom_view::CustomSheetView],
+    text: Option<&str>,
+    namespaces: &[(String, String)],
+) {
+    if let (Some(view), Some(text)) = (views.last_mut(), text) {
+        view.markup
+            .push_str(&self_contained(text.trim_start(), namespaces));
+    }
+}
+
+/// The attributes of one `<customSheetView>`.
+fn read_custom_sheet_view(
+    e: &quick_xml::events::BytesStart<'_>,
+) -> crate::model::custom_view::CustomSheetView {
+    let mut view = crate::model::custom_view::CustomSheetView {
+        guid: attr(e, "guid").unwrap_or_default(),
+        scale: attr(e, "scale").and_then(|v| v.parse().ok()).unwrap_or(100),
+        view: attr(e, "view")
+            .map(|v| SheetViewType::parse(&v))
+            .unwrap_or_default(),
+        top_left_cell: attr(e, "topLeftCell").and_then(|v| CellRef::parse(&v).ok()),
+        state: attr(e, "state")
+            .map(|v| SheetVisibility::parse(&v))
+            .unwrap_or_default(),
+        color_id: attr(e, "colorId")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(64),
+        ..Default::default()
+    };
+    for (name, slot) in view.switches_mut() {
+        if let Some(value) = attr(e, name) {
+            *slot = is_true(&value);
+        }
+    }
+    view
+}
+
 /// Reads the attributes of a `<dataValidation>` element; its formulas are
 /// child elements and are filled in as they are read.
 fn read_data_validation(e: &quick_xml::events::BytesStart<'_>) -> DataValidation {
@@ -5130,6 +5303,46 @@ mod tests {
                 .map(|c| c.value.clone()),
             Some(CellValue::Number(5.0))
         );
+    }
+
+    #[test]
+    fn a_custom_view_is_read_as_its_own_and_not_as_the_sheets() {
+        // As Excel writes a view: a frozen pane, its print settings and its
+        // filter. Read as the sheet's, they replaced the sheet's own pane,
+        // margins and filter.
+        let book = read_xlsx_from(Cursor::new(package(concat!(
+            r#"<sheetData/><customSheetViews>"#,
+            r#"<customSheetView guid="{A1B2C3D4-0000-4000-8000-000000000001}" scale="70" "#,
+            r#"showGridLines="0" filter="1" showAutoFilter="1" hiddenRows="1" topLeftCell="A3">"#,
+            r#"<pane ySplit="2" topLeftCell="A3" activePane="bottomLeft" state="frozen"/>"#,
+            r#"<selection pane="bottomLeft" activeCell="B5" sqref="B5"/>"#,
+            r#"<pageMargins left="0.1" right="0.1" top="0.1" bottom="0.1" header="0" footer="0"/>"#,
+            r#"<pageSetup paperSize="9" orientation="landscape"/>"#,
+            r#"<autoFilter ref="A1:C9"><filterColumn colId="0"><filters><filter val="x"/></filters>"#,
+            r#"</filterColumn></autoFilter></customSheetView></customSheetViews>"#,
+            r#"<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>"#
+        ))))
+        .expect("package reads");
+        let sheet = book.sheet(0).expect("one sheet");
+        assert_eq!(sheet.view.pane, None);
+        assert_eq!(sheet.view.selections, Vec::new());
+        assert!(sheet.auto_filter.is_none());
+        assert_eq!(sheet.page_setup, crate::model::PageSetup::default());
+        assert!((sheet.margins.left - 0.7).abs() < 1e-9);
+        let [view] = sheet.custom_views.as_slice() else {
+            panic!("one view, got {:?}", sheet.custom_views);
+        };
+        assert_eq!(view.guid, "{A1B2C3D4-0000-4000-8000-000000000001}");
+        assert_eq!(
+            (view.scale, view.show_grid_lines, view.hidden_rows),
+            (70, false, true)
+        );
+        assert_eq!((view.filter, view.show_auto_filter), (true, true));
+        assert_eq!(view.top_left_cell, CellRef::parse("A3").ok());
+        assert_eq!(view.pane.as_ref().map(|p| p.y_split), Some(2));
+        assert_eq!(view.selections.len(), 1);
+        assert!(view.markup.starts_with("<pageMargins"));
+        assert!(view.markup.ends_with("</autoFilter>"));
     }
 
     #[test]

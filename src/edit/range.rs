@@ -343,6 +343,9 @@ pub fn move_sheet(book: &mut Spreadsheet, from: usize, to: usize) -> Result<()> 
     for name in &mut book.defined_names {
         name.sheet = name.sheet.map(|index| renumber(index, from, to));
     }
+    for view in &mut book.custom_views {
+        view.active_sheet = renumber(view.active_sheet, from, to);
+    }
     let active = renumber(book.active_index(), from, to);
     book.set_active(active)
 }

@@ -9,6 +9,7 @@
 pub mod autofilter;
 pub mod chart;
 pub mod control;
+pub mod custom_view;
 mod heap;
 pub mod image;
 pub mod pivot;
@@ -1821,6 +1822,9 @@ pub struct Worksheet {
     pub view: SheetView,
     /// Restrictions on what may be typed into cells, drop-downs included.
     pub data_validations: Vec<DataValidation>,
+    /// How the sheet looks in each of the workbook's custom views
+    /// (`<customSheetViews>`): see [`crate::model::custom_view`].
+    pub custom_views: Vec<custom_view::CustomSheetView>,
     /// The cells whose error-checking rules Excel was told to skip, its
     /// Ignore Error (`<ignoredErrors>`), in file order.
     pub ignored_errors: Vec<IgnoredError>,
@@ -2588,6 +2592,9 @@ pub struct Spreadsheet {
     /// `activeTab` is [`Spreadsheet::set_active`], and the window's position
     /// and size are left out: they are the geometry of someone else's screen.
     pub workbook_view: Vec<(String, String)>,
+    /// The workbook's custom views (`<customWorkbookViews>`), View, Custom
+    /// Views: see [`crate::model::custom_view`].
+    pub custom_views: Vec<custom_view::CustomWorkbookView>,
     /// What changing the workbook's shape refuses.
     pub protection: WorkbookProtection,
     /// Parts attached to the workbook, such as links to other workbooks.
@@ -2652,6 +2659,7 @@ impl Default for Spreadsheet {
             workbook_properties: Vec::new(),
             calculation_properties: Vec::new(),
             workbook_view: Vec::new(),
+            custom_views: Vec::new(),
             protection: WorkbookProtection::default(),
             attachments: Vec::new(),
             doc_props: Vec::new(),

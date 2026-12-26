@@ -277,6 +277,9 @@ fn the_losses_of_a_write_are_listed_and_are_what_the_file_lacks() {
     sheet
         .ignored_errors
         .push(excelerate::model::IgnoredError::default());
+    sheet
+        .custom_views
+        .push(excelerate::model::custom_view::CustomSheetView::default());
     book.defined_names.push(DefinedName {
         name: "Inc".into(),
         sheet: None,
@@ -303,6 +306,7 @@ fn the_losses_of_a_write_are_listed_and_are_what_the_file_lacks() {
                 rule: 1
             },
             XlsbLoss::Name { index: 1 },
+            XlsbLoss::CustomViews,
         ]
     );
 

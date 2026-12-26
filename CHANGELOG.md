@@ -4,6 +4,15 @@
 
 ### Added
 
+- Custom views (`model::custom_view`): `Spreadsheet::custom_views`
+  (`CustomWorkbookView`, `<customWorkbookViews>`: name, GUID, the active
+  sheet as a tab index, the other attributes as written) and
+  `Worksheet::custom_views` (`CustomSheetView`, `<customSheetViews>`: GUID,
+  zoom, mode, top left cell, state, panes, selection, the switches, and the
+  print settings and filter carried as `markup`). Read and written in xlsx;
+  `edit::move_sheet` and `edit::remove_sheet` keep a view's active sheet on
+  its tab. xlsb does not write them (`XlsbLoss::CustomViews`), xls neither.
+
 - `Worksheet::ignored_errors`: Excel's Ignore Error (`<ignoredErrors>`), an
   `IgnoredError` per `<ignoredError>` with its cells and a flag for each
   error-checking rule (`evalError`, `twoDigitTextYear`,
@@ -166,6 +175,9 @@
   `XlsbLoss::Slicers`, from xlsb or xlsx alike.
 
 ### Fixed
+
+- xlsx: the panes, selection, margins, page setup, page breaks and filter of
+  a custom view are no longer read as the sheet's own, which replaced them.
 
 - A renamed slicer or slicer cache is written consistently: a changed
   `Slicer::name` renames the frame in the drawing (`sle:slicer` and the

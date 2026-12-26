@@ -536,6 +536,37 @@ fn workbook_view_attrs(book: &Spreadsheet) -> String {
     s
 }
 
+/// Renders `<customWorkbookViews>`, or nothing for a book without custom
+/// views. `activeSheetId` is a `sheetId`, which this writer numbers from 1 in
+/// tab order.
+fn custom_workbook_views_xml(book: &Spreadsheet) -> String {
+    let mut s = String::new();
+    if !book.custom_views.is_empty() {
+        s.push_str("<customWorkbookViews>");
+        for view in &book.custom_views {
+            let _ = write!(
+                s,
+                r#"<customWorkbookView name="{}" guid="{}""#,
+                escape(&view.name),
+                escape(&view.guid)
+            );
+            // Both are required; a view made in code gets Excel's window.
+            for (name, fallback) in [("windowWidth", "28800"), ("windowHeight", "12300")] {
+                if !view.attributes.iter().any(|(key, _)| key == name) {
+                    let _ = write!(s, r#" {name}="{fallback}""#);
+                }
+            }
+            for (name, value) in &view.attributes {
+                let _ = write!(s, r#" {}="{}""#, escape(name), escape(value));
+            }
+            let sheet = view.active_sheet.min(book.sheets().len().saturating_sub(1));
+            let _ = write!(s, r#" activeSheetId="{}"/>"#, sheet + 1);
+        }
+        s.push_str("</customWorkbookViews>");
+    }
+    s
+}
+
 fn workbook(book: &Spreadsheet) -> String {
     let mut s = format!(
         concat!(
@@ -615,6 +646,8 @@ fn workbook(book: &Spreadsheet) -> String {
         }
         s.push_str("/>");
     }
+    // `<customWorkbookViews>` follows `<calcPr>`.
+    s.push_str(&custom_workbook_views_xml(book));
     // `<pivotCaches>` names the caches the reports read from. The parts
     // travel unparsed, but without this element the workbook does not point at
     // them and every pivot in it is broken.
@@ -1353,6 +1386,8 @@ fn worksheet(
     // `<sheetProtection>`, `<protectedRanges>` and `<autoFilter>` all sit
     // between the cells and the merges in the schema's fixed order.
     s.push_str(&guards_xml(sheet));
+    // `<customSheetViews>` comes after the filter and before the merges.
+    s.push_str(&custom_sheet_views_xml(&sheet.custom_views));
 
     if !sheet.merges.is_empty() {
         let _ = write!(s, r#"<mergeCells count="{}">"#, sheet.merges.len());
@@ -2776,7 +2811,21 @@ fn sheet_views_xml(view: &crate::model::SheetView) -> String {
         return s;
     }
     s.push('>');
-    if let Some(p) = &view.pane {
+    s.push_str(&pane_and_selections_xml(
+        view.pane.as_ref(),
+        &view.selections,
+    ));
+    s.push_str("</sheetView></sheetViews>");
+    s
+}
+
+/// The `<pane>` and `<selection>` children of a sheet view or a custom one.
+fn pane_and_selections_xml(
+    pane: Option<&crate::model::Pane>,
+    selections: &[crate::model::Selection],
+) -> String {
+    let mut s = String::new();
+    if let Some(p) = pane {
         s.push_str("<pane");
         if p.x_split > 0 {
             let _ = write!(s, r#" xSplit="{}""#, p.x_split);
@@ -2794,7 +2843,7 @@ fn sheet_views_xml(view: &crate::model::SheetView) -> String {
             p.state.as_str()
         );
     }
-    for sel in &view.selections {
+    for sel in selections {
         s.push_str("<selection");
         if let Some(pane) = sel.pane {
             let _ = write!(s, r#" pane="{}""#, pane.as_str());
@@ -2807,7 +2856,50 @@ fn sheet_views_xml(view: &crate::model::SheetView) -> String {
         }
         s.push_str("/>");
     }
-    s.push_str("</sheetView></sheetViews>");
+    s
+}
+
+/// Renders `<customSheetViews>`, or nothing for a sheet in no custom view.
+fn custom_sheet_views_xml(views: &[crate::model::custom_view::CustomSheetView]) -> String {
+    if views.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from("<customSheetViews>");
+    let mut base = crate::model::custom_view::CustomSheetView::default();
+    for view in views {
+        let _ = write!(s, r#"<customSheetView guid="{}""#, escape(&view.guid));
+        if view.scale != 100 {
+            let _ = write!(s, r#" scale="{}""#, view.scale);
+        }
+        if view.color_id != 64 {
+            let _ = write!(s, r#" colorId="{}""#, view.color_id);
+        }
+        let mut switches = view.clone();
+        for ((name, on), (_, default)) in
+            switches.switches_mut().into_iter().zip(base.switches_mut())
+        {
+            if *on != *default {
+                let _ = write!(s, r#" {name}="{}""#, u8::from(*on));
+            }
+        }
+        if let Some(state) = view.state.as_str() {
+            let _ = write!(s, r#" state="{state}""#);
+        }
+        if view.view != crate::model::SheetViewType::Normal {
+            let _ = write!(s, r#" view="{}""#, view.view.as_str());
+        }
+        if let Some(cell) = view.top_left_cell {
+            let _ = write!(s, r#" topLeftCell="{cell}""#);
+        }
+        s.push('>');
+        s.push_str(&pane_and_selections_xml(
+            view.pane.as_ref(),
+            &view.selections,
+        ));
+        s.push_str(&view.markup);
+        s.push_str("</customSheetView>");
+    }
+    s.push_str("</customSheetViews>");
     s
 }
 

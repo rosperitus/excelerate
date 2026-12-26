@@ -81,6 +81,10 @@ pub enum XlsbLoss {
         /// The sheet.
         sheet: usize,
     },
+    /// The workbook's custom views and each sheet's part in them
+    /// (`Spreadsheet::custom_views`, `Worksheet::custom_views`), all of
+    /// them: `BrtUserBookView` and `BrtBeginUserShView` are not written.
+    CustomViews,
     /// A sheet's skipped error-checking rules (`ignored_errors`), all of
     /// them: `BrtCellIgnoreEC` is not written.
     IgnoredErrors {
@@ -236,6 +240,9 @@ pub fn losses(book: &Spreadsheet) -> Vec<XlsbLoss> {
             .filter(|(_, compiled)| compiled.is_none())
             .map(|(index, _)| XlsbLoss::Name { index }),
     );
+    if !book.custom_views.is_empty() || book.sheets().iter().any(|s| !s.custom_views.is_empty()) {
+        out.push(XlsbLoss::CustomViews);
+    }
     out
 }
 

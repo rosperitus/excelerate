@@ -993,6 +993,12 @@ pub fn remove_sheet(book: &mut Spreadsheet, sheet: usize) -> Result<()> {
             name.sheet = Some(index - 1);
         }
     }
+    // A custom view active on the sheet falls back to the one before it.
+    for view in &mut book.custom_views {
+        if view.active_sheet >= sheet {
+            view.active_sheet = view.active_sheet.saturating_sub(1);
+        }
+    }
     book.take_sheet(sheet);
     Ok(())
 }
