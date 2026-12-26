@@ -52,6 +52,162 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::io::{Seek, Write};
 
+/// Something of a workbook [`write_xlsb`] leaves out or writes as less
+/// than it is, as [`losses`] lists it. Sheets are by index, and the rest by
+/// their place in the sheet's list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum XlsbLoss {
+    /// A sheet's form controls, all of them: xlsb keeps them in records
+    /// this writer does not make.
+    Controls {
+        /// The sheet.
+        sheet: usize,
+    },
+    /// A sheet's sparklines, all of them, for the same reason.
+    Sparklines {
+        /// The sheet.
+        sheet: usize,
+    },
+    /// A sheet's scenarios, all of them.
+    Scenarios {
+        /// The sheet.
+        sheet: usize,
+    },
+    /// A cell formula no BIFF12 formula holds, as a `LAMBDA` called in
+    /// place: the cell is written as the value it came out as.
+    Formula {
+        /// The sheet.
+        sheet: usize,
+        /// The cell.
+        cell: CellRef,
+    },
+    /// A data validation whose formula neither record holds, as one calling
+    /// `LAMBDA`: it is not written.
+    Validation {
+        /// The sheet.
+        sheet: usize,
+        /// Its place in `data_validations`.
+        index: usize,
+    },
+    /// A conditional format rule whose formula neither record holds: it is
+    /// not written.
+    ConditionalRule {
+        /// The sheet.
+        sheet: usize,
+        /// The block's place in `conditional_formats`.
+        format: usize,
+        /// The rule's place in the block.
+        rule: usize,
+    },
+    /// A table's calculated column formula the format cannot hold: the
+    /// column is written without it.
+    CalculatedColumn {
+        /// The sheet.
+        sheet: usize,
+        /// The table's place in `tables`.
+        table: usize,
+        /// The column's place in the table.
+        column: usize,
+    },
+    /// A defined name whose formula the format cannot hold: it is written
+    /// as `#REF!`.
+    Name {
+        /// Its place in `defined_names`.
+        index: usize,
+    },
+}
+
+/// What [`write_xlsb`] would leave out of `book`, in sheet order; empty when
+/// it writes everything the model holds. The formulas are compiled by the
+/// code that writes them, so a rule is listed exactly when writing drops it.
+///
+/// It costs about what working out the parts of a write does: every
+/// formula is parsed and compiled.
+///
+/// ponytail: the carried parts a sheet reaches that xlsb keeps in binary
+/// records of its own (a slicer, a timeline) and an `<extLst>` read from
+/// xlsx are not listed; telling them from what the model rewrites anyway
+/// takes the list of parts per role.
+#[must_use]
+pub fn losses(book: &Spreadsheet) -> Vec<XlsbLoss> {
+    let plan = Plan::new(book, crate::progress::Options::default().thread_budget());
+    let mut out = Vec::new();
+    for (index, sheet) in book.sheets().iter().enumerate() {
+        let whole = [
+            (
+                !sheet.controls.is_empty(),
+                XlsbLoss::Controls { sheet: index },
+            ),
+            (
+                !sheet.sparklines.is_empty(),
+                XlsbLoss::Sparklines { sheet: index },
+            ),
+            (
+                !sheet.scenarios.list.is_empty(),
+                XlsbLoss::Scenarios { sheet: index },
+            ),
+        ];
+        out.extend(
+            whole
+                .into_iter()
+                .filter_map(|(lost, loss)| lost.then_some(loss)),
+        );
+        let mut cells: Vec<CellRef> = plan
+            .values
+            .keys()
+            .filter(|(s, _)| *s == index)
+            .map(|(_, at)| *at)
+            .collect();
+        cells.sort_unstable_by_key(|at| (at.row, at.col));
+        out.extend(
+            cells
+                .into_iter()
+                .map(|cell| XlsbLoss::Formula { sheet: index, cell }),
+        );
+        out.extend(
+            (0..sheet.data_validations.len())
+                .filter(|at| !plan.validations.contains_key(&(index, *at)))
+                .map(|at| XlsbLoss::Validation {
+                    sheet: index,
+                    index: at,
+                }),
+        );
+        for (format, cf) in sheet.conditional_formats.iter().enumerate() {
+            out.extend(
+                (0..cf.rules.len())
+                    .filter(|rule| !plan.cf_rules.contains_key(&(index, format, *rule)))
+                    .map(|rule| XlsbLoss::ConditionalRule {
+                        sheet: index,
+                        format,
+                        rule,
+                    }),
+            );
+        }
+        for (t, table) in sheet.tables.iter().enumerate() {
+            for (c, column) in table.columns.iter().enumerate() {
+                if column.calculated_formula.is_some()
+                    && !plan.calculated.contains_key(&(index, t, c))
+                {
+                    out.push(XlsbLoss::CalculatedColumn {
+                        sheet: index,
+                        table: t,
+                        column: c,
+                    });
+                }
+            }
+        }
+    }
+    out.extend(
+        plan.names
+            .iter()
+            .enumerate()
+            .filter(|(_, compiled)| compiled.is_none())
+            .map(|(index, _)| XlsbLoss::Name { index }),
+    );
+    out
+}
+
 /// Record numbers this writer uses.
 mod record {
     pub const ROW_HDR: u16 = 0;

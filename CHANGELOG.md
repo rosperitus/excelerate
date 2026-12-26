@@ -13,6 +13,12 @@
   through names: `SectionColor::Red` and the seven other names, in any
   case, or `SectionColor::Index(n)` for `[ColorN]`, 1 to 56. It chooses the
   section as `format` does.
+- `writer::xlsb::losses` lists what `write_xlsb` would leave out of a
+  workbook, as `XlsbLoss`: a sheet's form controls, sparklines and
+  scenarios, a cell formula written as its value, a validation or
+  conditional format rule no record holds (one calling `LAMBDA`), a
+  calculated column formula and a defined name written as `#REF!`. It
+  compiles the formulas by the code that writes them.
 
 ### Fixed
 

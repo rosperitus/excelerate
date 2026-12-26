@@ -207,3 +207,121 @@ fn the_package_says_which_of_the_two_it_is_itself() {
     let book = excelerate::reader::read_bytes(&bytes, None).unwrap();
     assert_eq!(book.sheets().len(), 4, "read from bytes, with no name");
 }
+
+/// `writer::xlsb::losses` lists what writing leaves out, by the code that
+/// writes it, and the written file is indeed without each of them.
+#[test]
+#[expect(clippy::too_many_lines, reason = "one book with every loss")]
+fn the_losses_of_a_write_are_listed_and_are_what_the_file_lacks() {
+    use excelerate::model::chart::Anchor;
+    use excelerate::model::control::{ControlKind, FormControl};
+    use excelerate::model::scenario::Scenario;
+    use excelerate::model::sparkline::{Sparkline, SparklineGroup, SparklineKind};
+    use excelerate::model::{
+        CfRule, CfRuleType, ConditionalFormat, DataValidation, DefinedName, ValidationType,
+        Worksheet,
+    };
+    use excelerate::writer::xlsb::{XlsbLoss, losses, write_xlsb_to};
+    use excelerate::{CellRef, at};
+
+    let mut book = Spreadsheet::empty();
+    let mut sheet = Worksheet::new("Sheet1").unwrap();
+    sheet.set(at!("A1"), 1.0);
+    sheet.set(at!("A2"), CellValue::formula("A1+1"));
+    let rule = |formula: &str| DataValidation {
+        sqref: vec![Range::parse("B1").unwrap()],
+        kind: ValidationType::Custom,
+        formula1: formula.into(),
+        ..DataValidation::default()
+    };
+    sheet.data_validations = vec![rule("A1>0")];
+    let cf = |formula: &str| CfRule {
+        kind: CfRuleType::Expression,
+        formulas: vec![formula.into()],
+        ..CfRule::default()
+    };
+    sheet.conditional_formats.push(ConditionalFormat {
+        sqref: vec![Range::parse("C1").unwrap()],
+        rules: vec![cf("A1>0")],
+    });
+    book.add_sheet(sheet).unwrap();
+    book.defined_names.push(DefinedName {
+        name: "Kept".into(),
+        sheet: None,
+        formula: "Sheet1!$A$1".into(),
+        hidden: false,
+        comment: None,
+    });
+    let clean = book.clone();
+    assert_eq!(losses(&clean), [], "nothing is lost from a plain book");
+
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet.data_validations.push(rule("LAMBDA(x,x>0)(A1)"));
+    sheet.conditional_formats[0]
+        .rules
+        .push(cf("LAMBDA(x,x>0)(A1)"));
+    sheet.set(at!("A3"), CellValue::formula("LAMBDA(x,x+1)(A1)"));
+    sheet
+        .controls
+        .push(FormControl::new(ControlKind::CheckBox, Anchor::default()));
+    let mut group = SparklineGroup::new(SparklineKind::Line);
+    group.sparklines.push(Sparkline {
+        data: Some("Sheet1!A1:A2".into()),
+        location: at!("D1"),
+    });
+    sheet.sparklines.push(group);
+    sheet.scenarios.list.push(Scenario {
+        name: "Best".into(),
+        ..Scenario::default()
+    });
+    book.defined_names.push(DefinedName {
+        name: "Inc".into(),
+        sheet: None,
+        formula: "LAMBDA(x,x+1)".into(),
+        hidden: false,
+        comment: None,
+    });
+    let lost = losses(&book);
+    assert_eq!(
+        lost,
+        [
+            XlsbLoss::Controls { sheet: 0 },
+            XlsbLoss::Sparklines { sheet: 0 },
+            XlsbLoss::Scenarios { sheet: 0 },
+            XlsbLoss::Formula {
+                sheet: 0,
+                cell: CellRef::parse("A3").unwrap()
+            },
+            XlsbLoss::Validation { sheet: 0, index: 1 },
+            XlsbLoss::ConditionalRule {
+                sheet: 0,
+                format: 0,
+                rule: 1
+            },
+            XlsbLoss::Name { index: 1 },
+        ]
+    );
+
+    let mut bytes = Vec::new();
+    write_xlsb_to(&book, std::io::Cursor::new(&mut bytes)).unwrap();
+    let back = excelerate::reader::xlsb::read_xlsb_from(std::io::Cursor::new(bytes)).unwrap();
+    let ws = back.sheet(0).unwrap();
+    assert!(ws.controls.is_empty() && ws.sparklines.is_empty());
+    assert_eq!(ws.scenarios.list, []);
+    assert!(
+        !matches!(
+            ws.get(at!("A3")).map(|c| &c.value),
+            Some(CellValue::Formula { .. })
+        ),
+        "the formula is written as its value"
+    );
+    assert_eq!(ws.data_validations.len(), 1);
+    assert_eq!(ws.data_validations[0].formula1, "A1>0");
+    assert_eq!(ws.conditional_formats[0].rules.len(), 1);
+    assert_eq!(ws.conditional_formats[0].rules[0].formulas, ["A1>0"]);
+    assert_eq!(back.defined_names[0].formula, "Sheet1!$A$1");
+    assert_eq!(
+        back.defined_names[1].formula, "#REF!",
+        "the name lost its formula"
+    );
+}

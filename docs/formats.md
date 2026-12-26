@@ -390,6 +390,22 @@ write_xlsb(&book, "report.xlsb")?;
 # Ok::<(), excelerate::Error>(())
 ```
 
+`writer::xlsb::losses` answers what a write would leave out, before you
+make it: form controls, sparklines and scenarios, which this writer does not
+make; a formula written as its value; a validation or conditional format
+rule that neither record holds; a calculated column or a defined name whose
+formula the format cannot hold. The formulas are compiled by the code that
+writes them, so the list is what the file will lack.
+
+```rust
+use excelerate::writer::xlsb::{XlsbLoss, losses};
+
+let mut book = excelerate::model::Spreadsheet::default();
+let sheet = book.sheet_mut(0).unwrap();
+sheet.set(excelerate::at!("A1"), excelerate::model::CellValue::formula("LAMBDA(x,x+1)(2)"));
+assert!(matches!(losses(&book)[..], [XlsbLoss::Formula { sheet: 0, .. }]));
+```
+
 A pivot table is always written from the model, as a report Excel lays out
 again when it opens the file: its cache goes without records and is marked
 to refresh on load. A cache field's grouping and a calculated field are not
