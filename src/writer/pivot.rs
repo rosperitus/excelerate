@@ -79,6 +79,24 @@ fn write_caches(book: &mut Spreadsheet) {
         if cache.is_unchanged() {
             continue;
         }
+        // Given an id for slicers and nothing else, the cache keeps its
+        // part and its records, the id added to its `<extLst>`.
+        if let (Some(read), Some(id)) = (cache.origin.as_deref(), cache.slicer_id)
+            && read.slicer_id.is_none()
+            && (read.id, &read.source, &read.fields, &read.definition_part)
+                == (
+                    cache.id,
+                    &cache.source,
+                    &cache.fields,
+                    &cache.definition_part,
+                )
+            && let Some(text) =
+                part_text(book, &cache.definition_part).map(|t| with_slicer_id(t, id))
+        {
+            let path = cache.definition_part.clone();
+            set_part(book, &path, Some(CACHE_TYPE), text);
+            continue;
+        }
         let mut path = cache.definition_part.clone();
         if path.is_empty() {
             path = free_path(book, "xl/pivotCache/pivotCacheDefinition", "xml");
@@ -255,18 +273,32 @@ fn render_cache(cache: &PivotCache) -> String {
     }
     s.push_str("</cacheFields>");
     if let Some(id) = cache.slicer_id {
-        let _ = write!(
-            s,
-            concat!(
-                r#"<extLst><ext uri="{{725AE2AE-9491-48be-B2B4-4EB974FC3084}}" "#,
-                r#"xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">"#,
-                r#"<x14:pivotCacheDefinition pivotCacheId="{}"/></ext></extLst>"#
-            ),
-            id
-        );
+        let _ = write!(s, "<extLst>{}</extLst>", slicer_id_ext(id));
     }
     s.push_str("</pivotCacheDefinition>");
     s
+}
+
+/// A cache definition's text with `pivotCacheId` added in its `<extLst>`.
+fn with_slicer_id(text: &str, id: u32) -> String {
+    let ext = slicer_id_ext(id);
+    let close = text.rfind("</").unwrap_or(text.len());
+    match text[..close].rfind("</extLst>") {
+        Some(at) => format!("{}{ext}{}", &text[..at], &text[at..]),
+        None => format!("{}<extLst>{ext}</extLst>{}", &text[..close], &text[close..]),
+    }
+}
+
+/// The `<ext>` naming a cache's id for slicers.
+fn slicer_id_ext(id: u32) -> String {
+    format!(
+        concat!(
+            r#"<ext uri="{{725AE2AE-9491-48be-B2B4-4EB974FC3084}}" "#,
+            r#"xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">"#,
+            r#"<x14:pivotCacheDefinition pivotCacheId="{}"/></ext>"#
+        ),
+        id
+    )
 }
 
 /// Whether a shared item is one the source no longer has.

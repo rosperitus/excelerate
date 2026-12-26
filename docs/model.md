@@ -527,8 +527,19 @@ cache once no slicer shows it; the filter stays.
 The parts travel as they came, with the model's changes spliced in: a
 changed selection, caption, column count, style or button height, and the
 sheet ids a cache names its reports' sheets by, which a rewrite numbers
-again. A slicer's anchor is read only, and a slicer or cache made in code is
-not written.
+again, and a changed anchor, which moves or sizes the frame in the drawing.
+
+`edit::add_pivot_slicer(&mut book, sheet, &pivot, "Region", anchor)` and
+`edit::add_table_slicer(&mut book, sheet, "Sales", "Region", anchor)` make a
+slicer as Excel's Insert Slicer does - its cache with the defined name
+beside it, its entry in the sheet's slicers part, its frame in the drawing,
+the links and `<extLst>` entries - and return its index in the sheet's
+`slicers`. A `Slicer` or `SlicerCache` pushed into the model by hand is not
+written.
+
+A refresh keeps a shared item the source no longer has in its place
+(`CacheField::missing_items`), as Excel does, so a slicer's buttons, which
+point at shared items by index, keep their values.
 
 ## Document properties
 

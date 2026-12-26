@@ -27,6 +27,19 @@
   `Slicer::anchor` changed moves or sizes the frame: the drawing takes the
   new anchor around the frame as it came, and an untouched drawing goes
   back byte for byte.
+- `edit::add_pivot_slicer` and `edit::add_table_slicer` make a slicer as
+  Excel's Insert Slicer does, on a field of a pivot table or a column of a
+  table, and return its index in the sheet's `slicers`: the cache part
+  (`x14:tabular` with the pivot cache's `pivotCacheId` and the items,
+  pressed as the report filters them, or `x15:tableSlicerCache`), its
+  relationship, its entry in the workbook's `x14`/`x15:slicerCaches`, the
+  defined name `Slicer_<field>` standing for `#N/A`, the sheet's slicers
+  part (new or added to) with its relationship and `x14:slicerList` entry,
+  the frame in the drawing (new or added to) - a graphic frame in
+  `mc:AlternateContent` with the fallback shape - and the content types.
+  A pivot field the cache lists no items for gets them from the source; a
+  pivot cache without an id for slicers is given one, added to its part's
+  `<extLst>` when nothing else about it changed.
 - Charts: `DataSource::levels` parses the cache of categories of several
   levels (`DataSource::Levels`, carried as markup): each level innermost
   first, as `(point index, label)`, an outer level labelled where its group

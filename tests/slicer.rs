@@ -600,3 +600,209 @@ fn a_moved_slicer_takes_its_frame_with_it() {
     // Written again, nothing moves.
     assert_eq!(parts(&write(&back))[drawing], *xml);
 }
+
+/// The content type `[Content_Types].xml` gives a part.
+fn content_type<'a>(files: &'a HashMap<String, String>, part: &str) -> Option<&'a str> {
+    let types = &files["[Content_Types].xml"];
+    let at = types.find(&format!(r#"PartName="/{part}""#))?;
+    let tag = &types[at..at + types[at..].find("/>")?];
+    let from = tag.find(r#"ContentType=""#)? + 13;
+    Some(&tag[from..from + tag[from..].find('"')?])
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one slicer followed through every part it needs"
+)]
+fn a_pivot_slicer_made_in_code_is_written_as_excel_writes_one() {
+    use excelerate::edit::{PivotCaptions, add_pivot_slicer, select_slicer_items, slicer_items};
+    use excelerate::model::chart::{Anchor, Marker};
+    use excelerate::model::slicer::SlicerPivot;
+    let mut book = open("chart1.xlsx");
+    let control = book
+        .sheets()
+        .iter()
+        .position(|s| s.title() == "Control")
+        .unwrap();
+    let marker = |col, row| Marker {
+        col: Col::new(col).unwrap(),
+        col_offset: 0,
+        row: Row::new(row).unwrap(),
+        row_offset: 0,
+    };
+    let anchor = Anchor::TwoCell {
+        from: marker(8, 2),
+        to: marker(11, 16),
+        edit_as: None,
+    };
+    let pivot = SlicerPivot {
+        sheet: "Control".into(),
+        name: "PivotTable2".into(),
+    };
+    // A field Excel's cache lists no items for: the slicer lists them.
+    let at = add_pivot_slicer(&mut book, control, &pivot, "num month", anchor).unwrap();
+    assert_eq!(at, 0);
+    // The dashboard has slicers: a second one there joins its part.
+    let year = add_pivot_slicer(&mut book, 0, &pivot, "Year", Anchor::default()).unwrap();
+    assert_eq!(year, 3);
+    assert_eq!(book.slicer_caches.len(), 4);
+    let names: Vec<&str> = book.slicer_caches.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Slicer_Month",
+            "Slicer_Year",
+            "Slicer_Num_Month",
+            "Slicer_Year1"
+        ]
+    );
+    let slicer = &book.sheet(control).unwrap().slicers[0];
+    assert_eq!(
+        (slicer.name.as_str(), slicer.cache.as_str()),
+        ("Num Month", "Slicer_Num_Month")
+    );
+    assert_eq!(book.sheet(0).unwrap().slicers[3].name, "Year 14");
+    let months: Vec<(String, bool)> = (1..=12).map(|m| (m.to_string(), true)).collect();
+    assert_eq!(slicer_items(&book, 2).unwrap(), months);
+    // The report hides 2028 and 2030: so does the new slicer.
+    let pair = |l: &str, s| (l.to_owned(), s);
+    assert_eq!(
+        slicer_items(&book, 3).unwrap(),
+        [pair("2028", false), pair("2029", true), pair("2030", false)]
+    );
+    assert!(add_pivot_slicer(&mut book, 0, &pivot, "Nothing", Anchor::default()).is_err());
+
+    let bytes = write(&book);
+    let files = parts(&bytes);
+    let workbook = &files["xl/workbook.xml"];
+    assert!(workbook.contains(r#"<definedName name="Slicer_Num_Month">#N/A</definedName>"#));
+    let rels = &files["xl/_rels/workbook.xml.rels"];
+    let caches: Vec<String> = extension_ids(workbook)
+        .iter()
+        .map(|id| target(rels, id).unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        caches,
+        [
+            "slicerCaches/slicerCache1.xml",
+            "slicerCaches/slicerCache2.xml",
+            "slicerCaches/slicerCache3.xml",
+            "slicerCaches/slicerCache4.xml"
+        ]
+    );
+    let cache = &files["xl/slicerCaches/slicerCache3.xml"];
+    assert!(cache.contains(concat!(
+        r#"name="Slicer_Num_Month" sourceName="Num Month"><pivotTables>"#,
+        r#"<pivotTable tabId="16" name="PivotTable2"/></pivotTables><data>"#,
+        r#"<tabular pivotCacheId="731325375"><items count="12"><i x="0" s="1"/>"#
+    )));
+    assert_eq!(
+        content_type(&files, "xl/slicerCaches/slicerCache3.xml"),
+        Some("application/vnd.ms-excel.slicerCache+xml")
+    );
+    // The pivot cache now lists the months' numbers, still under its id.
+    let definition = &files["xl/pivotCache/pivotCacheDefinition1.xml"];
+    assert!(definition.contains(r#"<s v="12"/>"#));
+    assert!(definition.contains(r#"pivotCacheId="731325375""#));
+
+    // The sheet without slicers got a part and the list naming it.
+    let sheet = &files["xl/worksheets/sheet16.xml"];
+    let sheet_rels = &files["xl/worksheets/_rels/sheet16.xml.rels"];
+    let ids = extension_ids(sheet);
+    assert_eq!(ids.len(), 1);
+    let part = target(sheet_rels, &ids[0]).unwrap();
+    let part = format!("xl/slicers/{}", part.rsplit('/').next().unwrap());
+    assert!(files[&part].contains(
+        r#"<slicer name="Num Month" cache="Slicer_Num_Month" caption="Num Month" rowHeight="241300"/>"#
+    ));
+    assert_eq!(
+        content_type(&files, &part),
+        Some("application/vnd.ms-excel.slicer+xml")
+    );
+    assert!(
+        files["xl/slicers/slicer1.xml"].contains(r#"<slicer name="Year 14" cache="Slicer_Year1""#)
+    );
+    let drawing = sheet_rels
+        .split("<Relationship ")
+        .find(|r| r.contains("/drawing\""))
+        .and_then(|r| r.split("Target=\"../drawings/").nth(1))
+        .and_then(|r| r.split('"').next())
+        .unwrap();
+    let xml = &files[&format!("xl/drawings/{drawing}")];
+    assert!(xml.contains(r#"<sle:slicer xmlns:sle="http://schemas.microsoft.com/office/drawing/2010/slicer" name="Num Month"/>"#), "{xml}");
+    assert!(xml.contains("<mc:Fallback"));
+
+    let mut back = read_xlsx_from(Cursor::new(bytes)).unwrap();
+    assert_eq!(back.slicer_caches.len(), 4);
+    assert_eq!(slicer_items(&back, 2).unwrap(), months);
+    let slicer = &back.sheet(control).unwrap().slicers[0];
+    assert_eq!(slicer.anchor, Some(anchor));
+    assert_eq!(slicer.row_height, Some(241_300));
+    assert_eq!(back.sheet(0).unwrap().slicers.len(), 4);
+    // Written again, the slicer parts do not move.
+    let again = parts(&write(&back));
+    for (name, xml) in &files {
+        if name.contains("slicer") {
+            assert_eq!(&again[name], xml, "{name}");
+        }
+    }
+    // And the new slicer filters its report.
+    select_slicer_items(&mut back, 2, &["3", "4"], &PivotCaptions::default()).unwrap();
+    let ws = back.sheet(control).unwrap();
+    let report = ws
+        .pivot_tables
+        .iter()
+        .find(|t| t.name == "PivotTable2")
+        .unwrap();
+    assert_eq!(report.fields[2].hidden_items.len(), 10);
+}
+
+#[test]
+fn a_table_slicer_made_in_code_is_written_as_excel_writes_one() {
+    use excelerate::edit::{PivotCaptions, add_table_slicer, select_slicer_items, slicer_items};
+    use excelerate::model::chart::Anchor;
+    use excelerate::model::slicer::SlicerSource;
+    // Sales over A1:C5: Region, Quarter, Sales; no drawing yet.
+    let mut book = open("fixtures/table.xlsx");
+    let at = add_table_slicer(&mut book, 0, "Sales", "Region", Anchor::default()).unwrap();
+    assert_eq!(at, 0);
+    assert!(add_table_slicer(&mut book, 0, "Sales", "Nothing", Anchor::default()).is_err());
+    assert!(add_table_slicer(&mut book, 0, "Nothing", "Region", Anchor::default()).is_err());
+    let bytes = write(&book);
+    let files = parts(&bytes);
+    let workbook = &files["xl/workbook.xml"];
+    assert!(workbook.contains(r#"<ext uri="{46BE6895-7355-4a93-B00E-2C351335B9C9}""#));
+    assert!(workbook.contains(r#"<definedName name="Slicer_Region">#N/A</definedName>"#));
+    let sheet = &files["xl/worksheets/sheet1.xml"];
+    assert!(sheet.contains(r#"<ext uri="{3A4CF648-6AED-40f4-86FF-DC5316D8AED3}""#));
+    assert!(sheet.contains("<drawing r:id="));
+    let cache = files
+        .iter()
+        .find(|(n, _)| n.starts_with("xl/slicerCaches/"))
+        .unwrap()
+        .1;
+    assert!(
+        cache.contains(r#"<x15:tableSlicerCache tableId="1" column="1"/>"#),
+        "{cache}"
+    );
+
+    let mut back = read_xlsx_from(Cursor::new(bytes)).unwrap();
+    assert_eq!(
+        back.slicer_caches[0].source,
+        SlicerSource::Table {
+            table: 1,
+            column: 1
+        }
+    );
+    assert_eq!(
+        back.sheet(0).unwrap().slicers[0].anchor,
+        Some(Anchor::default())
+    );
+    select_slicer_items(&mut back, 0, &["South"], &PivotCaptions::default()).unwrap();
+    let pair = |l: &str, s| (l.to_owned(), s);
+    assert_eq!(
+        slicer_items(&back, 0).unwrap(),
+        [pair("North", false), pair("South", true)]
+    );
+}

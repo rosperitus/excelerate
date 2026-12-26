@@ -13,6 +13,7 @@ mod data;
 mod extension;
 mod filter;
 mod flash;
+mod new_slicer;
 mod outline;
 mod paste;
 mod pivot;
@@ -27,6 +28,7 @@ pub use data::{
 };
 pub use filter::filter_table;
 pub use flash::{FlashFill, flash_fill};
+pub use new_slicer::{add_pivot_slicer, add_table_slicer};
 pub use outline::{
     MAX_OUTLINE_LEVEL, OutlineGroup, SubtotalFunction, Subtotals, collapse_columns, collapse_rows,
     column_groups, expand_columns, expand_rows, group_columns, group_rows, row_groups,

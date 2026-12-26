@@ -1317,6 +1317,34 @@ fn shared_items(
     shared
 }
 
+/// Lists the shared items of field `field` of the cache at `cache` from
+/// its source, as a refresh does for a field on an axis: those it had keep
+/// their places, new ones follow. `own` is the sheet of a report that reads
+/// the cache, where a source without a sheet is. A field past the source's
+/// columns is left alone.
+pub(crate) fn list_items(
+    book: &mut Spreadsheet,
+    cache: usize,
+    own: usize,
+    field: usize,
+) -> Result<()> {
+    let epoch = book.epoch;
+    let (sheet, source) = source_of(book, cache, own)?;
+    let src = book
+        .sheet(sheet)
+        .ok_or(Error::SheetIndexOutOfRange(sheet))?;
+    let count = headings(src, source)?.len();
+    if field >= count {
+        return Ok(());
+    }
+    let data = records(src, source, count, &[field])?;
+    let Some(slot) = book.pivot_caches[cache].fields.get_mut(field) else {
+        return Ok(());
+    };
+    (slot.shared_items, slot.missing_items) = in_place(&data[field], &slot.shared_items, epoch);
+    Ok(())
+}
+
 /// A column's items with those `before` names in their places, the ones
 /// the column no longer has among them, and the rest after them as
 /// [`arranged`] orders them; beside it, the items kept that the column no
