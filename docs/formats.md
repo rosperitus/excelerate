@@ -162,7 +162,11 @@ stored, while GIF, SVG and metafiles cannot, and such a picture is left out of
 the xls file. Form controls - buttons, check boxes, option buttons, drop-downs,
 lists, scroll bars, spinners, group boxes and labels - keep their caption,
 linked cell, source range, check state and scroll values; a button's macro is
-not written. The arrows Excel draws for an auto filter are drop-downs in the
+not written. Pictures are stacked in the order of `drawing_order`. The sheet
+background is a `BITMAP` record holding a 24-bit bitmap: the writer makes one
+out of a BMP or PNG background (transparency laid over white) and leaves a
+JPEG, GIF, TIFF or metafile one out, since the crate decodes neither; the
+reader gives it back as a BMP. The arrows Excel draws for an auto filter are drop-downs in the
 file too, and are not read as controls. Excel has not opened these files yet;
 ONLYOFFICE draws the pictures, the check box and the button where they belong.
 

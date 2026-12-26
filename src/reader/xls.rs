@@ -41,10 +41,10 @@ use crate::error::{Error, Result};
 use crate::model::DefinedName;
 use crate::model::chart::{Anchor, Marker};
 use crate::model::control::{CheckState, ControlKind, FormControl, ScrollValues};
-use crate::model::image::Image;
+use crate::model::image::{Background, Image};
 use crate::model::{
-    CellValue, ColumnRun, ExternalBook, ExternalSheet, Pane, PanePosition, PaneState, Selection,
-    Spreadsheet, Worksheet,
+    CellValue, ColumnRun, DrawingRef, ExternalBook, ExternalSheet, Pane, PanePosition, PaneState,
+    Selection, Spreadsheet, Worksheet,
 };
 use crate::shared::codepage;
 use crate::shared::date::Epoch;
@@ -125,6 +125,8 @@ mod record {
     pub const OBJ: u16 = 0x005D;
     /// The text of a drawn object; the characters follow in `CONTINUE`.
     pub const TXO: u16 = 0x01B6;
+    /// The sheet's background picture; the rest follows in `CONTINUE`.
+    pub const BITMAP: u16 = 0x00E9;
 }
 
 /// Reads a workbook from a file.
@@ -311,7 +313,77 @@ impl Drawing {
             .collect();
         sheet.controls = controls;
         sheet.images = images;
+        // The drawing holds its shapes back to front.
+        sheet.drawing_order = (0..sheet.images.len()).map(DrawingRef::Image).collect();
     }
+}
+
+/// A record's data with that of the `CONTINUE` records after it; `at` moves
+/// past them.
+fn continued(stream: &[u8], first: &[u8], at: &mut usize) -> Vec<u8> {
+    let mut data = first.to_vec();
+    while let Some(next) = record_at(stream, *at)
+        && next.id == record::CONTINUE
+    {
+        data.extend_from_slice(next.data);
+        *at = next.next;
+    }
+    data
+}
+
+/// The picture a `BITMAP` record and the `CONTINUE` records after it hold,
+/// `at` moved past them: its format, two reserved bytes, the
+/// length, then the image. A bitmap (format 9) is a DIB without the file
+/// header, which is put back; anything else is taken for an image file of
+/// its own.
+fn background(stream: &[u8], first: &[u8], at: &mut usize) -> Option<Background> {
+    let data = continued(stream, first, at);
+    let length = usize::try_from(u32_at(&data, 4)).ok()?;
+    let image = data.get(8..8usize.checked_add(length)?)?;
+    if u16_at(&data, 0) != 0x0009 {
+        return Background::new(image.to_vec());
+    }
+    let header = u32_at(image, 0);
+    let (bits, colors, compression) = if header == 12 {
+        (u16_at(image, 10), 0, 0)
+    } else {
+        (u16_at(image, 14), u32_at(image, 32), u32_at(image, 16))
+    };
+    // A 24-bit core bitmap, which Excel writes, goes out with the 40-byte
+    // header every program reads; the pixel rows are the same.
+    let (dib, palette) = if header == 12 && bits == 24 {
+        let mut info = Vec::with_capacity(40 + image.len());
+        info.extend_from_slice(&40u32.to_le_bytes());
+        info.extend_from_slice(&i32::from(u16_at(image, 4)).to_le_bytes());
+        info.extend_from_slice(&i32::from(u16_at(image, 6)).to_le_bytes());
+        info.extend_from_slice(&1u16.to_le_bytes());
+        info.extend_from_slice(&24u16.to_le_bytes());
+        info.extend_from_slice(&[0; 24]);
+        info.extend_from_slice(image.get(12..)?);
+        (info, 0)
+    } else {
+        let entries = match (bits, colors) {
+            (1..=8, 0) => 1 << bits,
+            (1..=8, n) => n.min(256),
+            _ => 0,
+        };
+        let entry = if header == 12 { 3 } else { 4 };
+        let masks = if header == 40 && compression == 3 {
+            12
+        } else {
+            0
+        };
+        (image.to_vec(), entries * entry + masks)
+    };
+    let offset = 14u32.checked_add(u32_at(&dib, 0))?.checked_add(palette)?;
+    let size = u32::try_from(dib.len()).ok()?.checked_add(14)?;
+    let mut bmp = Vec::with_capacity(dib.len() + 14);
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&size.to_le_bytes());
+    bmp.extend_from_slice(&[0; 4]);
+    bmp.extend_from_slice(&offset.to_le_bytes());
+    bmp.extend_from_slice(&dib);
+    Background::new(bmp)
 }
 
 /// `DEFCOLWIDTH` as a column width: characters of the 7-pixel digit plus
@@ -822,6 +894,7 @@ impl<'a> Reader<'a> {
                 record::DEFAULTROWHEIGHT if u16_at(record.data, 0) & 2 == 0 => {
                     sheet.default_row_height = Some(f64::from(u16_at(record.data, 2)) / 20.0);
                 }
+                record::BITMAP => sheet.background = background(self.stream, record.data, &mut at),
                 record::MSODRAWING | record::OBJ | record::TXO => {
                     self.drawing_record(&mut drawing, &record, &mut at);
                 }

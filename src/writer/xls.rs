@@ -9,7 +9,10 @@
 //! What is written: values of every type, shared strings (split over
 //! `CONTINUE` records where they do not fit), the whole cell format - number
 //! format, font, fill, borders, alignment and protection - merges, column
-//! widths and row heights, and the workbook's base date.
+//! widths and row heights, and the workbook's base date. Pictures and form
+//! controls go out through `writer::xls_drawing`, pictures stacked in
+//! [`Worksheet::drawings_in_order`] order, and the sheet background as a
+//! `BITMAP` record (`writer::xls_background`).
 //!
 //! Colours go through the 56-entry palette (`shared::palette`): a
 //! colour the default palette has keeps its entry, one it lacks takes over an
@@ -47,7 +50,7 @@ use std::io::Write;
 
 /// The largest payload one record may carry; anything longer continues in a
 /// `CONTINUE` record.
-const MAX_PAYLOAD: usize = 8224;
+pub(super) const MAX_PAYLOAD: usize = 8224;
 
 /// The first index a format of our own may take; below it the format numbers
 /// are Excel's own.
@@ -571,6 +574,10 @@ fn substream(sheet: &Worksheet, index: usize, plan: &Plan) -> Vec<u8> {
         record(&mut out, 0x0010, &delta.to_le_bytes()); // DELTA
     }
     outline_records(&mut out, sheet);
+    // The background comes after the page setup, before the columns.
+    if let Some(background) = &sheet.background {
+        super::xls_background::write(background, &mut out);
+    }
 
     record(&mut out, 0x0200, &dimension);
 

@@ -1814,7 +1814,8 @@ pub struct Worksheet {
     /// [`crate::model::image`].
     pub images: Vec<image::Image>,
     /// The picture tiled behind the cells, Excel's Page Layout, Background:
-    /// `<picture>` of xlsx, `BrtBkHim` of xlsb. `None` for none.
+    /// `<picture>` of xlsx, `BrtBkHim` of xlsb, `BITMAP` of xls (written
+    /// from BMP and PNG only). `None` for none.
     pub background: Option<image::Background>,
     /// The objects drawn on the sheet, back to front: the order of the
     /// anchors in its drawing, which is the order Excel stacks them in. The

@@ -15,7 +15,7 @@ use super::comment::{column_pixels, row_pixels};
 use super::control::pixel_anchor;
 use super::xls_formula::{self, Compiled, Links, Place};
 use crate::model::control::{CheckState, ControlKind, FormControl};
-use crate::model::{Spreadsheet, Worksheet};
+use crate::model::{DrawingRef, Spreadsheet, Worksheet};
 use crate::shared::escher::{blip_of, header};
 use std::collections::HashMap;
 
@@ -68,7 +68,16 @@ impl Art {
         let mut known: HashMap<&[u8], u32> = HashMap::new();
         for (index, sheet) in book.sheets().iter().enumerate() {
             let mut objects = Vec::new();
-            for (i, image) in sheet.images.iter().enumerate() {
+            // Pictures back to front as the model stacks them; BIFF8 stacks
+            // shapes in the order of the drawing. Controls go on top.
+            let pictures = sheet
+                .drawings_in_order()
+                .into_iter()
+                .filter_map(|r| match r {
+                    DrawingRef::Image(i) => Some(i),
+                    _ => None,
+                });
+            for (i, image) in pictures.filter_map(|i| Some((i, sheet.images.get(i)?))) {
                 if blip_of(image.format, &image.data).is_none() {
                     continue;
                 }

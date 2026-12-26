@@ -618,3 +618,100 @@ fn links_to_other_workbooks_recalculate_from_their_cache() {
     recalculate(&mut again, None, &Options::default());
     assert_eq!(linked(&again), stored);
 }
+
+/// A Windows bitmap of `width` by `height` pixels, 24 bits, bottom-up, every
+/// pixel a colour of its own.
+fn bitmap(width: u16, height: u16) -> Vec<u8> {
+    let stride = (usize::from(width) * 3).div_ceil(4) * 4;
+    let pixels = stride * usize::from(height);
+    let mut bmp = Vec::new();
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&u32::try_from(54 + pixels).unwrap().to_le_bytes());
+    bmp.extend_from_slice(&[0; 4]);
+    bmp.extend_from_slice(&54u32.to_le_bytes());
+    bmp.extend_from_slice(&40u32.to_le_bytes());
+    bmp.extend_from_slice(&i32::from(width).to_le_bytes());
+    bmp.extend_from_slice(&i32::from(height).to_le_bytes());
+    bmp.extend_from_slice(&1u16.to_le_bytes());
+    bmp.extend_from_slice(&24u16.to_le_bytes());
+    bmp.extend_from_slice(&[0; 24]);
+    for y in 0..height {
+        let mut row: Vec<u8> = (0..width)
+            .flat_map(|x| [x.to_le_bytes()[0], y.to_le_bytes()[0], 0x80])
+            .collect();
+        row.resize(stride, 0);
+        bmp.extend_from_slice(&row);
+    }
+    bmp
+}
+
+/// The background goes out as a `BITMAP` record, continued where it does
+/// not fit in one, and comes back as the same picture.
+#[test]
+fn a_sheet_background_survives_our_writer() {
+    use excelerate::model::image::{Background, ImageFormat};
+    let mut book = Spreadsheet::new();
+    // 30 000 bytes of pixels: the record and three `CONTINUE`s.
+    let bmp = bitmap(100, 100);
+    book.sheet_mut(0).unwrap().background = Background::new(bmp.clone());
+    let back = rewrite(&book);
+    let got = back.sheet(0).unwrap().background.clone().unwrap();
+    assert_eq!(got.format, ImageFormat::Bmp);
+    assert_eq!(got.data, bmp);
+    assert_eq!(rewrite(&back).sheet(0).unwrap().background, Some(got));
+
+    // A PNG is turned into a bitmap of the same pixels.
+    let path = format!(
+        "{}/tests/fixtures/pictures.xlsx",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let pictures = excelerate::reader::read(path).unwrap();
+    let png = pictures
+        .sheets()
+        .iter()
+        .flat_map(|s| &s.images)
+        .find(|i| i.format == ImageFormat::Png)
+        .map(|i| i.data.clone());
+    if let Some(png) = png {
+        book.sheet_mut(0).unwrap().background = Background::new(png);
+        let back = rewrite(&book);
+        let got = back.sheet(0).unwrap().background.as_ref().unwrap();
+        assert_eq!(got.format, ImageFormat::Bmp);
+    } else {
+        panic!("pictures.xlsx holds a PNG");
+    }
+}
+
+/// Pictures are written back to front as the model stacks them, and read
+/// in that order.
+#[test]
+fn pictures_keep_their_stacking_order() {
+    use excelerate::model::DrawingRef;
+    use excelerate::model::chart::{Anchor, Marker};
+    let mut book = Spreadsheet::new();
+    let sheet = book.sheet_mut(0).unwrap();
+    for name in ["front", "back"] {
+        let anchor = Anchor::OneCell {
+            from: Marker::default(),
+            width: 95250,
+            height: 95250,
+        };
+        let mut image = excelerate::model::image::Image::new(bitmap(2, 2), anchor).unwrap();
+        name.clone_into(&mut image.name);
+        sheet.images.push(image);
+    }
+    sheet.drawing_order = vec![DrawingRef::Image(1), DrawingRef::Image(0)];
+
+    let back = rewrite(&book);
+    let sheet = back.sheet(0).unwrap();
+    let names: Vec<&str> = sheet
+        .drawings_in_order()
+        .into_iter()
+        .map(|r| match r {
+            DrawingRef::Image(i) => sheet.images[i].name.as_str(),
+            _ => "?",
+        })
+        .collect();
+    assert_eq!(names, ["back", "front"]);
+    assert_eq!(sheet.drawing_order.len(), 2, "the reader fills the order");
+}

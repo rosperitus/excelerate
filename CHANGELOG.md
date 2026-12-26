@@ -74,6 +74,15 @@
 
 ### Fixed
 
+- xls: the sheet background (`Worksheet::background`) is written as a
+  `BITMAP` record, a 24-bit bitmap continued over `CONTINUE` records, and
+  read back as a BMP. A BMP of 24 or 32 bits and a PNG are turned into the
+  bitmap, transparency over white; a JPEG, GIF, TIFF or metafile
+  background, an interlaced PNG, a palette BMP and a picture over 16 M
+  pixels are left out, as before.
+- xls: pictures are written back to front in `Worksheet::drawings_in_order`
+  order, and the reader fills `drawing_order`, so the stacking order
+  survives an xls file. Before, they went out in list order.
 - A number format whose first or second section states a condition, as
   `[>100]0;[<=0]0;0`, picks the section by it, not by the sign: 50 went to
   the first section with 150. The first section takes the values its
