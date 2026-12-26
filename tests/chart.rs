@@ -1498,13 +1498,13 @@ fn chart_text_and_label_number_formats_are_read_and_written() {
     // The chart space carries an empty txPr; Excel's default font reads as
     // "nothing set".
     let font = chart.text.clone().expect("the chart has text properties");
-    assert_eq!((font.size, font.bold, font.italic), (None, false, false));
+    assert_eq!((font.size, font.bold, font.italic), (None, None, None));
     assert_eq!(font.name, None);
 
     let mut font = font;
     font.size = Some(14.0);
-    font.bold = true;
-    font.italic = true;
+    font.bold = Some(true);
+    font.italic = Some(true);
     font.name = Some("Arial".to_owned());
     font.color = Some(ChartColor::rgb(0xFF_0000));
     chart.text = Some(font);
@@ -1518,7 +1518,7 @@ fn chart_text_and_label_number_formats_are_read_and_written() {
     let chart = &back.sheet(0).unwrap().charts[0];
     let font = chart.text.as_ref().expect("text properties are written");
     assert_eq!(font.size, Some(14.0));
-    assert!(font.bold && font.italic);
+    assert_eq!((font.bold, font.italic), (Some(true), Some(true)));
     assert_eq!(font.name.as_deref(), Some("Arial"));
     assert_eq!(font.color, Some(ChartColor::rgb(0xFF_0000)));
     let labels = chart.plots[0].labels.as_ref().unwrap();
@@ -1588,7 +1588,7 @@ fn gridlines_and_the_fonts_of_axes_titles_legends_and_labels() {
     let red = ChartColor::rgb(0xFF_0000);
     let font = |size| ChartFont {
         size: Some(size),
-        bold: true,
+        bold: Some(true),
         color: Some(red.clone()),
         ..ChartFont::default()
     };
@@ -1598,7 +1598,7 @@ fn gridlines_and_the_fonts_of_axes_titles_legends_and_labels() {
         let was = axis.font.take().unwrap();
         axis.font = Some(ChartFont {
             size: Some(14.0),
-            bold: true,
+            bold: Some(true),
             ..was
         });
         axis.minor_gridlines = Some(ShapeFormat::default());
@@ -1655,6 +1655,73 @@ fn gridlines_and_the_fonts_of_axes_titles_legends_and_labels() {
     let part_path = chart_part(got).to_owned();
     let again = cycle(&back);
     assert_eq!(part(&again, &part_path), part(&back, &part_path));
+}
+
+/// `b="0"` switches off bold that an outer level turns on; an absent `b`
+/// inherits it. The two read and write as different values.
+#[test]
+fn a_font_tells_bold_off_from_bold_unset() {
+    use excelerate::model::chart::ChartFont;
+    let book = open("chart2.xlsx");
+    let chart = &book.sheet(0).unwrap().charts[0];
+    // Excel's file: every axis says `b` and `i="0"`, the chart space says
+    // nothing.
+    let said: Vec<_> = chart
+        .axes
+        .iter()
+        .map(|a| a.font.as_ref().map(|f| (f.bold, f.italic)))
+        .collect();
+    assert!(said.contains(&Some((Some(false), Some(false)))), "{said:?}");
+    assert!(
+        said.iter()
+            .all(|s| s.is_some_and(|(b, i)| b.is_some() && i == Some(false)))
+    );
+    let text = chart.text.as_ref().unwrap();
+    assert_eq!((text.bold, text.italic), (None, None));
+
+    let mut changed = book.clone();
+    let chart = &mut changed.sheet_mut(0).unwrap().charts[0];
+    chart.text.as_mut().unwrap().bold = Some(true);
+    chart.legend.as_mut().unwrap().font = Some(ChartFont {
+        bold: Some(false),
+        ..ChartFont::default()
+    });
+    let labels = chart.plots[0]
+        .labels
+        .get_or_insert_with(DataLabels::default);
+    labels.deleted = false;
+    labels.show_value = true;
+    labels.font = Some(ChartFont {
+        size: Some(8.0),
+        ..ChartFont::default()
+    });
+
+    let back = cycle(&changed);
+    let got = &back.sheet(0).unwrap().charts[0];
+    let flags = |f: &Option<ChartFont>| f.as_ref().map(|f| (f.bold, f.italic));
+    assert_eq!(flags(&got.text), Some((Some(true), None)));
+    assert_eq!(
+        flags(&got.legend.as_ref().unwrap().font),
+        Some((Some(false), None))
+    );
+    assert_eq!(
+        flags(&got.plots[0].labels.as_ref().unwrap().font),
+        Some((None, None))
+    );
+    let again: Vec<_> = got
+        .axes
+        .iter()
+        .map(|a| a.font.as_ref().map(|f| (f.bold, f.italic)))
+        .collect();
+    assert_eq!(again, said);
+    let xml = String::from_utf8_lossy(part(&back, chart_part(got))).into_owned();
+    let legend = &xml[xml.find("<c:legend>").unwrap()..xml.find("</c:legend>").unwrap()];
+    assert!(legend.contains(r#"b="0""#), "{legend}");
+    let labels = &xml[xml.find("<c:dLbls>").unwrap()..xml.find("</c:dLbls>").unwrap()];
+    assert!(
+        !labels.contains(" b=") && !labels.contains(" i="),
+        "{labels}"
+    );
 }
 
 #[test]

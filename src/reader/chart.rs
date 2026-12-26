@@ -909,8 +909,8 @@ pub(crate) fn read_chart_font(node: &Node<'_>) -> ChartFont {
             .and_then(|v| v.parse::<f64>().ok())
             .filter(|v| v.is_finite())
             .map(|v| v / 100.0),
-        bold: def.attr("b").is_some_and(is_true),
-        italic: def.attr("i").is_some_and(is_true),
+        bold: def.attr("b").map(is_true),
+        italic: def.attr("i").map(is_true),
         name: def.child("latin").and_then(|n| n.attr_text("typeface")),
         color,
         source: Some(node.outer.to_owned()),

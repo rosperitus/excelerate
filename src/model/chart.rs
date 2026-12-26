@@ -1628,10 +1628,11 @@ impl LegendPosition {
 pub struct ChartFont {
     /// Size in points.
     pub size: Option<f64>,
-    /// Bold text.
-    pub bold: bool,
-    /// Italic text.
-    pub italic: bool,
+    /// Bold text: `Some(false)` switches off bold an outer level turns on,
+    /// `None` (no `b` attribute) inherits it.
+    pub bold: Option<bool>,
+    /// Italic text, inherited the same way as [`ChartFont::bold`].
+    pub italic: Option<bool>,
     /// The Latin typeface.
     pub name: Option<String>,
     /// The colour of the text.

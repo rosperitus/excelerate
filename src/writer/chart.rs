@@ -1538,11 +1538,10 @@ fn chart_text(p: &str, font: Option<&ChartFont>, read: &str) -> String {
             if let Some(size) = font.size {
                 let _ = write!(attrs, r#" sz="{:.0}""#, size * 100.0);
             }
-            if font.bold {
-                attrs.push_str(r#" b="1""#);
-            }
-            if font.italic {
-                attrs.push_str(r#" i="1""#);
+            for (name, on) in [("b", font.bold), ("i", font.italic)] {
+                if let Some(on) = on {
+                    let _ = write!(attrs, r#" {name}="{}""#, u8::from(on));
+                }
             }
             let color = font.color.as_ref().map_or_else(String::new, |c| {
                 format!("<a:solidFill>{}</a:solidFill>", color_xml(c))
@@ -1570,16 +1569,14 @@ fn patched_text(read: &Node<'_>, font: &ChartFont) -> Option<String> {
     }
     let start = read.inner_start + p.inner_start + ppr.inner_start + def.span.start;
     let end = start.checked_add(def.outer.len())?;
-    let flag = |on: bool, name: &str| {
-        (on || def.attr(name).is_some()).then(|| String::from(if on { "1" } else { "0" }))
-    };
+    let flag = |on: Option<bool>| on.map(|on| u8::from(on).to_string());
     let mut tag = set_attr(
         def.tag,
         "sz",
         font.size.map(|size| format!("{:.0}", size * 100.0)),
     );
-    tag = set_attr(&tag, "b", flag(font.bold, "b"));
-    tag = set_attr(&tag, "i", flag(font.italic, "i"));
+    tag = set_attr(&tag, "b", flag(font.bold));
+    tag = set_attr(&tag, "i", flag(font.italic));
     // The fill follows `a:ln`; the typeface goes before the East Asian and
     // complex script ones and what follows them.
     let mut kids: Vec<(&str, String)> = def

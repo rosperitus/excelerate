@@ -83,6 +83,13 @@
 
 ### Changed
 
+- Breaking: `ChartFont::bold` and `ChartFont::italic` are `Option<bool>`,
+  not `bool`. `None` is a `c:txPr` without the `b` or `i` attribute, which
+  inherits from the level above; `Some(false)` is `b="0"`, which switches
+  off bold the chart font (`Chart::text`) turns on. The xlsx reader reads
+  the attribute as it is and the writer writes it only when it is `Some`.
+  Before, an absent attribute and `b="0"` both read as `false`, and a font
+  built in code could not say "not bold" over a bold chart font.
 - Reading a shared string table past 8 MB parses it on several threads,
   cut where an `<si>` begins, the way the rows of a large sheet are. A
   70 MB, million-row workbook whose strings take 257 MB of XML reads in

@@ -209,7 +209,8 @@ high-low lines and up/down bars, and the box of the chart, the plot area, the
 title and the legend (`format` on each) are fields of the model, and so are
 an axis's major and minor gridlines (`ChartAxis::major_gridlines`,
 `minor_gridlines`: present or not, and their line) and the fonts - size,
-bold, italic, typeface, colour, as `ChartFont` - of the whole chart
+bold, italic, typeface, colour, as `ChartFont`, bold and italic `None`
+when inherited - of the whole chart
 (`Chart::text`), of an axis, a title, the legend and data labels (`font` on
 each, the element's `c:txPr`). Each keeps the element it was read from, so
 pictures, effects, the rotation of labels and extensions the model does not
