@@ -904,6 +904,16 @@ pub fn rename_sheet(book: &mut Spreadsheet, sheet: usize, to: &str) -> Result<()
             }
         }))
     });
+    // A pivot chart names its report by sheet, and Excel renames it there too.
+    for index in 0..book.sheets().len() {
+        let charts = book
+            .sheet_mut(index)
+            .into_iter()
+            .flat_map(|s| &mut s.charts);
+        for source in charts.filter_map(|c| c.pivot_source.as_mut()) {
+            source.rename_sheet(&from, to, quote_sheet_name);
+        }
+    }
     Ok(())
 }
 

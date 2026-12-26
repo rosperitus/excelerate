@@ -100,6 +100,10 @@
 
 ### Fixed
 
+- `edit::rename_sheet` renames the sheet in the `PivotSource::name` of
+  every pivot chart, as Excel does; before, `PivotSource::locate` found no
+  report after a rename. The book part stays, and a bare sheet stays bare
+  as Excel writes it, a quoted one quoted again.
 - Charts: a changed 3-D chart whose plot lists `<c:axId val="0"/>`, as
   Excel saves a 3-D column, line or area chart with no series axis, is
   written again. The check before writing took `0` for an axis the chart

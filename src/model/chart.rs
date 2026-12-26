@@ -254,6 +254,36 @@ impl PivotSource {
                 .map(|t| (i, t))
         })
     }
+
+    /// Points the name at `to` when it names the sheet `from`, as
+    /// [`crate::edit::rename_sheet`] does for every chart in the book.
+    ///
+    /// The book part stays. Excel writes the sheet bare even when a formula
+    /// would quote it (`[Book1.xlsx]My data!PivotTable1`), so a bare name
+    /// stays bare and a quoted one is quoted again by `quote`.
+    pub(crate) fn rename_sheet(&mut self, from: &str, to: &str, quote: impl Fn(&str) -> String) {
+        let Some((sheet, table)) = split_source(&self.name) else {
+            return;
+        };
+        if sheet.to_lowercase() != from.to_lowercase() {
+            return;
+        }
+        let trimmed = self.name.trim();
+        let quoted = trimmed
+            .rsplit_once('!')
+            .is_some_and(|(sheet, _)| sheet.ends_with('\''));
+        let book = trimmed
+            .trim_start_matches('\'')
+            .strip_prefix('[')
+            .and_then(|r| r.split_once(']'))
+            .map_or(String::new(), |(book, _)| format!("[{book}]"));
+        let sheet = format!("{book}{to}");
+        self.name = if quoted {
+            format!("{}!{table}", quote(&sheet))
+        } else {
+            format!("{sheet}!{table}")
+        };
+    }
 }
 
 /// The sheet and the report of a pivot source name, the book part dropped
@@ -2111,7 +2141,7 @@ impl DimensionRole {
 
 #[cfg(test)]
 mod tests {
-    use super::split_source;
+    use super::{PivotSource, split_source};
 
     #[test]
     fn a_pivot_source_splits_into_sheet_and_report() {
@@ -2125,5 +2155,22 @@ mod tests {
         assert_eq!(split("'[B.xlsx]It''s!'!P"), want("It's!", "P"));
         assert_eq!(split("[B.xlsx]'Q1 data'!P"), want("Q1 data", "P"));
         assert_eq!(split("PivotTable1"), None);
+    }
+
+    #[test]
+    fn a_rename_keeps_the_book_and_the_quoting() {
+        let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
+        let renamed = |name: &str| {
+            let mut source = PivotSource {
+                name: name.into(),
+                fmt_id: 0,
+            };
+            source.rename_sheet("old", "It's", quote);
+            source.name
+        };
+        assert_eq!(renamed("[B.xlsx]Old!P"), "[B.xlsx]It's!P");
+        assert_eq!(renamed("'[B.xlsx]Old'!P"), "'[B.xlsx]It''s'!P");
+        assert_eq!(renamed("[B.xlsx]'Old'!P"), "'[B.xlsx]It''s'!P");
+        assert_eq!(renamed("Other!P"), "Other!P");
     }
 }

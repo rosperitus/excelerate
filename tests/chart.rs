@@ -1961,3 +1961,38 @@ fn a_pivot_chart_names_its_report_and_keeps_it() {
     assert_eq!(back.sheet(0).unwrap().charts[0].pivot_source, None);
     assert!(!text_of(&back, chart_part(&back.sheet(0).unwrap().charts[0])).contains("pivotSource"));
 }
+
+#[test]
+fn renaming_a_sheet_renames_it_in_the_pivot_source_of_a_chart() {
+    let mut book = open("pivot.xlsx");
+    let (sheet, index) = (0..book.sheets().len())
+        .find_map(|s| {
+            let at = book.sheet(s).unwrap().charts.iter();
+            at.clone()
+                .position(|c| c.pivot_source.is_some())
+                .map(|i| (s, i))
+        })
+        .expect("a pivot chart");
+    let source = book.sheet(sheet).unwrap().charts[index]
+        .pivot_source
+        .clone()
+        .unwrap();
+    let (at, table) = source.locate(&book).unwrap();
+    excelerate::edit::rename_sheet(&mut book, at, "It's data").unwrap();
+    let renamed = book.sheet(sheet).unwrap().charts[index]
+        .pivot_source
+        .clone()
+        .unwrap();
+    // The book part stays, and the sheet stays bare, as Excel wrote it.
+    assert_eq!(
+        renamed.name,
+        "[_Задание4_Сводные_таблицы.xlsx]It's data!СводнаяТаблица1"
+    );
+    assert_eq!(renamed.locate(&book), Some((at, table)));
+    let back = cycle(&book);
+    let read = back.sheet(sheet).unwrap().charts[index]
+        .pivot_source
+        .clone()
+        .unwrap();
+    assert_eq!(read.locate(&back), Some((at, table)));
+}

@@ -376,6 +376,9 @@ names. A 3D range `Sheet1:Sheet3!A1` narrows to what is left when an end sheet
 goes and is untouched when a middle one does: both ends are still there, the
 span just covers one sheet fewer.
 
+Renaming also follows the sheet into the report name of every pivot chart
+(`Chart::pivot_source`), so the chart still finds its pivot table.
+
 Renaming all 38 sheets of a 19,826-formula workbook takes 360 ms; removing one
 takes 10 ms.
 
