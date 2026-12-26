@@ -80,6 +80,10 @@
 
 ### Fixed
 
+- Charts: a changed 3-D chart whose plot lists `<c:axId val="0"/>`, as
+  Excel saves a 3-D column, line or area chart with no series axis, is
+  written again. The check before writing took `0` for an axis the chart
+  lacks and refused it; it now names no axis and is written back as read.
 - xls: the sheet background (`Worksheet::background`) is written as a
   `BITMAP` record, a 24-bit bitmap continued over `CONTINUE` records, and
   read back as a BMP. A BMP of 24 or 32 bits and a PNG are turned into the

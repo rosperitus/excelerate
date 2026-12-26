@@ -466,7 +466,8 @@ pub struct Plot {
     /// The series, in the order the file lists them.
     pub series: Vec<Series>,
     /// Ids of the axes this plot is drawn against, from [`Chart::axes`].
-    /// Two for a flat chart, three for a 3-D one; none for a pie.
+    /// Two for a flat chart, three for a 3-D one; none for a pie. `0` names
+    /// no axis: Excel writes it third for a 3-D chart without a series axis.
     pub axis_ids: Vec<u32>,
     /// Data labels for every series of the plot that has none of its own.
     pub labels: Option<DataLabels>,

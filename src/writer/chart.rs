@@ -110,11 +110,12 @@ fn is_modelled(book: &Spreadsheet, part: &str) -> bool {
 
 fn check(chart: &Chart) -> Result<()> {
     for plot in &chart.plots {
-        let missing = plot
-            .axis_ids
-            .iter()
+        // `0` is no axis: Excel's third id of a 3-D plot with no series axis.
+        let ids = plot.axis_ids.iter().filter(|&&id| id != 0);
+        let missing = ids
+            .clone()
             .any(|id| !chart.axes.iter().any(|a| a.id == *id));
-        if plot.kind.has_axes() && (plot.axis_ids.len() < 2 || missing) {
+        if plot.kind.has_axes() && (ids.count() < 2 || missing) {
             return Err(Error::Xlsx(format!(
                 "chart {:?}: a {:?} plot needs two axes the chart has",
                 chart.name, plot.kind

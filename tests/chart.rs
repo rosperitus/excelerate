@@ -1848,3 +1848,39 @@ fn the_three_d_view_is_read_and_rewritten() {
     let back = cycle(&book);
     assert_eq!(back.sheet(0).unwrap().charts[0].view_3d, None);
 }
+
+/// A 3-D column chart with no series axis, as Excel saves one: the plot's
+/// third `axId` is `0`, which names no axis.
+const NO_SERIES_AXIS: &str = concat!(
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+    r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" "#,
+    r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" "#,
+    r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">"#,
+    r#"<c:chart><c:autoTitleDeleted val="1"/><c:plotArea><c:layout/>"#,
+    r#"<c:bar3DChart><c:barDir val="col"/><c:grouping val="clustered"/>"#,
+    r#"<c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numRef><c:f>Sheet1!$B$2:$B$3</c:f>"#,
+    r#"</c:numRef></c:val></c:ser><c:axId val="1"/><c:axId val="2"/><c:axId val="0"/></c:bar3DChart>"#,
+    r#"<c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/>"#,
+    r#"<c:axPos val="b"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling>"#,
+    r#"<c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/>"#,
+    r#"<c:crossAx val="1"/></c:valAx></c:plotArea><c:plotVisOnly val="1"/></c:chart></c:chartSpace>"#,
+);
+
+#[test]
+fn a_zero_axis_id_names_no_axis_and_is_kept() {
+    let (mut book, path) = with_chart_part(NO_SERIES_AXIS);
+    assert_eq!(
+        book.sheet(0).unwrap().charts[0].plots[0].axis_ids,
+        [1, 2, 0]
+    );
+    book.sheet_mut(0).unwrap().charts[0].auto_title_deleted = false;
+    let back = cycle(&book);
+    assert_eq!(
+        back.sheet(0).unwrap().charts[0].plots[0].axis_ids,
+        [1, 2, 0]
+    );
+    assert!(
+        text_of(&back, &path)
+            .contains(r#"<c:axId val="1"/><c:axId val="2"/><c:axId val="0"/></c:bar3DChart>"#)
+    );
+}
