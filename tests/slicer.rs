@@ -550,3 +550,53 @@ fn an_item_gone_from_the_source_keeps_its_place_in_the_cache() {
         }
     }
 }
+
+#[test]
+fn a_moved_slicer_takes_its_frame_with_it() {
+    use excelerate::model::chart::{Anchor, Marker};
+    let path = format!("{}/tests/chart1.xlsx", env!("CARGO_MANIFEST_DIR"));
+    let original = raw(&std::fs::read(path).unwrap());
+    let drawing = "xl/drawings/drawing1.xml";
+    // Untouched, the drawing holding the frames goes back as it came.
+    let mut book = open("chart1.xlsx");
+    assert_eq!(raw(&write(&book))[drawing], original[drawing]);
+
+    let marker = |col, row| Marker {
+        col: Col::new(col).unwrap(),
+        col_offset: 0,
+        row: Row::new(row).unwrap(),
+        row_offset: 0,
+    };
+    let moved = Anchor::TwoCell {
+        from: marker(20, 40),
+        to: marker(26, 52),
+        edit_as: None,
+    };
+    let sizes = Anchor::OneCell {
+        from: marker(2, 3),
+        width: 1_828_800,
+        height: 2_743_200,
+    };
+    let ws = book.sheet_mut(0).unwrap();
+    ws.slicers[0].anchor = Some(moved);
+    ws.slicers[2].anchor = Some(sizes);
+    let written = write(&book);
+    let files = parts(&written);
+    let xml = &files[drawing];
+    // The frame keeps its slicer, its fallback and its id.
+    let month = xml.find(r#"<sle:slicer xmlns:sle="http://schemas.microsoft.com/office/drawing/2010/slicer" name="Month"/>"#).unwrap();
+    let object = &xml[xml[..month].rfind("<xdr:twoCellAnchor").unwrap()..month];
+    assert!(object.contains("<xdr:col>20</xdr:col>"), "{object}");
+    assert!(object.contains(r#"<xdr:cNvPr id="181" name="Month">"#));
+    assert!(!object.contains("editAs="), "{object}");
+    let back = read_xlsx_from(Cursor::new(written)).unwrap();
+    let ws = back.sheet(0).unwrap();
+    assert_eq!(ws.slicers[0].anchor, Some(moved));
+    assert_eq!(
+        ws.slicers[1].anchor,
+        book.sheet(0).unwrap().slicers[1].anchor
+    );
+    assert_eq!(ws.slicers[2].anchor, Some(sizes));
+    // Written again, nothing moves.
+    assert_eq!(parts(&write(&back))[drawing], *xml);
+}

@@ -218,6 +218,20 @@ pub(crate) fn frames(xml: &str) -> Vec<(String, Anchor)> {
     out
 }
 
+/// Where the drawing object holding the frame of the slicer `name` sits
+/// in a drawing's text.
+pub(crate) fn frame_span(xml: &str, name: &str) -> Option<core::ops::Range<usize>> {
+    let root = children(xml).into_iter().find(|n| n.name == "wsDr")?;
+    let object = root.children().into_iter().find(|o| {
+        o.inner.contains("/drawing/2010/slicer")
+            && frames(&format!("<wsDr>{}</wsDr>", o.outer))
+                .iter()
+                .any(|(n, _)| n == name)
+    })?;
+    let start = root.inner_start + object.span.start;
+    Some(start..start + object.outer.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

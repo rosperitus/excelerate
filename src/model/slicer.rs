@@ -40,11 +40,8 @@ pub struct Slicer {
     /// `None` takes the workbook's default.
     pub style: Option<String>,
     /// Where the frame sits, as the sheet's drawing anchors it; `None` when
-    /// no frame names the slicer.
-    ///
-    /// ponytail: read only - a moved anchor is not written back; the frame
-    /// is spliced into the drawing the way a chart's is when that is asked
-    /// for.
+    /// no frame names the slicer. A changed anchor moves or sizes the frame
+    /// in the drawing; the rest of the frame goes back as it came.
     pub anchor: Option<Anchor>,
     /// Where it was read from; `None` for one made in code.
     pub origin: Option<SlicerOrigin>,

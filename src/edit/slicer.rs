@@ -359,15 +359,7 @@ fn cut(text: &str, span: core::ops::Range<usize>) -> Option<String> {
 
 /// A drawing without the object holding the frame of the slicer `name`.
 fn without_frame(xml: &str, name: &str) -> Option<String> {
-    let root = children(xml).into_iter().find(|n| n.name == "wsDr")?;
-    let object = root.children().into_iter().find(|o| {
-        o.inner.contains("/drawing/2010/slicer")
-            && crate::reader::slicer::frames(&format!("<wsDr>{}</wsDr>", o.outer))
-                .iter()
-                .any(|(n, _)| n == name)
-    })?;
-    let start = root.inner_start + object.span.start;
-    cut(xml, start..start + object.outer.len())
+    cut(xml, crate::reader::slicer::frame_span(xml, name)?)
 }
 
 /// A slicers part without the slicer `name`.

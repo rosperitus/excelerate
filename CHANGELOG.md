@@ -24,7 +24,9 @@
   a table slicer's column - and `edit::remove_slicer` deletes a slicer, its
   part entry and frame, and its cache with the defined name once no slicer
   shows it. `edit::rename_sheet` renames the sheets a cache names.
-  Not yet: a slicer made in code, a moved anchor.
+  `Slicer::anchor` changed moves or sizes the frame: the drawing takes the
+  new anchor around the frame as it came, and an untouched drawing goes
+  back byte for byte.
 - Charts: `DataSource::levels` parses the cache of categories of several
   levels (`DataSource::Levels`, carried as markup): each level innermost
   first, as `(point index, label)`, an outer level labelled where its group

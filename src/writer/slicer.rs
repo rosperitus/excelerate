@@ -5,10 +5,15 @@
 //! and its pivot tables again when the sheet ids they are named by are no
 //! longer the ones the writer gives (it numbers sheets from 1 in tab order).
 //! A slicers part takes the start tag of a slicer whose caption, layout or
-//! style changed. An untouched slicer in a book whose sheets kept their ids
-//! goes back byte for byte.
+//! style changed. A drawing takes the anchor of a frame whose slicer was
+//! moved or sized, the rest of the frame as it came. An untouched slicer in
+//! a book whose sheets kept their ids goes back byte for byte.
+//!
+//! ponytail: the fallback shape a moved frame carries for Excel 2007 keeps
+//! its old offset and size; only an application without slicers shows it.
 
 use super::chart::{part_text, set_attr, set_part};
+use super::image::reanchor;
 use super::xmlesc::escape;
 use crate::model::Spreadsheet;
 use crate::model::slicer::{Slicer, SlicerCache, SlicerSource};
@@ -43,6 +48,33 @@ pub(super) fn prepare(book: Cow<'_, Spreadsheet>) -> Cow<'_, Spreadsheet> {
         let Some(text) = text else { continue };
         let out = slicer_edit(&text, &origin.read.name, slicer).unwrap_or(text);
         edits.push((origin.part.clone(), out));
+    }
+    for sheet in book.sheets() {
+        let moved = sheet.slicers.iter().filter_map(|s| {
+            let origin = s.origin.as_ref()?;
+            let anchor = s.anchor.filter(|a| Some(*a) != origin.read.anchor)?;
+            Some((origin.read.name.as_str(), anchor))
+        });
+        for (name, anchor) in moved {
+            let drawings = sheet.attachments.iter().filter(|a| a.role() == "drawing");
+            for path in drawings.map(|a| a.target.as_str()) {
+                let text = match edits.iter().position(|(p, _)| p == path) {
+                    Some(at) => edits.swap_remove(at).1,
+                    None => match part_text(&book, path) {
+                        Some(text) => text.to_owned(),
+                        None => continue,
+                    },
+                };
+                let out = match crate::reader::slicer::frame_span(&text, name) {
+                    Some(span) => {
+                        let object = reanchor(&text[span.clone()], anchor);
+                        splice(&text, vec![(span, object)])
+                    }
+                    None => text,
+                };
+                edits.push((path.to_owned(), out));
+            }
+        }
     }
     if edits.is_empty() {
         return book;
