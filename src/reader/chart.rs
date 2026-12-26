@@ -430,6 +430,8 @@ fn read_title(node: &Node<'_>) -> Title {
             .flatten()
         {
             out.layout = Some(layout);
+        } else if child.name == "spPr" {
+            out.format = Some(read_shape_format(&child));
         } else {
             out.markup.push_str(child.outer);
         }
@@ -487,6 +489,8 @@ fn read_legend(node: &Node<'_>) -> Legend {
             .flatten()
         {
             out.layout = Some(layout);
+        } else if child.name == "spPr" {
+            out.format = Some(read_shape_format(&child));
         } else {
             out.markup.push_str(child.outer);
         }

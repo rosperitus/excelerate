@@ -402,8 +402,11 @@ pub struct Title {
     pub text: Option<ChartText>,
     /// Where it was put by hand; `None` - where Excel puts it.
     pub layout: Option<ManualLayout>,
-    /// Overlay, formatting and a layout the model does not read, carried as
-    /// written.
+    /// Fill and outline of its box (`c:spPr`); `None` - neither, as Excel
+    /// draws a new title.
+    pub format: Option<ShapeFormat>,
+    /// Overlay, text formatting and a layout the model does not read,
+    /// carried as written.
     pub markup: String,
 }
 
@@ -1544,8 +1547,11 @@ pub struct Legend {
     pub position: LegendPosition,
     /// Where it was put by hand.
     pub layout: Option<ManualLayout>,
-    /// Hidden entries, overlay, formatting and a layout the model does not
-    /// read, carried as written.
+    /// Fill and outline of its box (`c:spPr`); `None` - neither, as Excel
+    /// draws a new legend.
+    pub format: Option<ShapeFormat>,
+    /// Hidden entries, overlay, text formatting and a layout the model does
+    /// not read, carried as written.
     pub markup: String,
 }
 

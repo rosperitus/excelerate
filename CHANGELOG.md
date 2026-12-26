@@ -19,6 +19,11 @@
   conditional format rule no record holds (one calling `LAMBDA`), a
   calculated column formula and a defined name written as `#REF!`. It
   compiles the formulas by the code that writes them.
+- Charts: `Title::format` and `Legend::format`, the fill and outline of
+  their box (`c:spPr`), read and written like a series' format. Before, the
+  element stayed in `markup` and a program could not see or change it.
+  A struct literal naming every field of `Title` or `Legend` needs the new
+  field, or `..Default::default()`.
 
 ### Fixed
 

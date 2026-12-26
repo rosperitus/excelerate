@@ -16,7 +16,7 @@ use super::xlsx::relative_target;
 use super::xmlesc::escape;
 use crate::error::{Error, Result};
 use crate::model::chart::{Anchor, ChartText, DataSource, Marker, Plot, PlotKind, Series, Title};
-use crate::model::chart::{BarDirection, Chart, ChartAxis, ManualLayout};
+use crate::model::chart::{BarDirection, Chart, ChartAxis, Legend, ManualLayout};
 use crate::model::chart::{
     ChartColor, ChartFont, ColorBase, DataLabel, DataLabels, DataPoint, Fill, GradientPath,
     GradientStop, LabelPosition, LineFormat, SeriesMarker, ShapeFormat, UpDownBars,
@@ -556,34 +556,7 @@ pub(crate) fn render_chart(chart: &Chart) -> String {
     w.s.push_str(&m.after_axes[tail..]);
     w.close("plotArea");
     if let Some(legend) = &chart.legend {
-        w.open("legend");
-        w.empty("legendPos", Some(legend.position.as_str()));
-        let markup = if legend.layout.is_some() {
-            without_layout(&legend.markup, &w.p)
-        } else {
-            legend.markup.clone()
-        };
-        // The layout goes after the hidden entries and before the rest.
-        let (open, close) = (
-            format!("<{}legendEntry", w.p),
-            format!("</{}legendEntry>", w.p),
-        );
-        let mut entries = 0;
-        while markup[entries..].starts_with(&open) {
-            let Some(end) = markup[entries..].find(&close) else {
-                break;
-            };
-            entries += end + close.len();
-        }
-        w.s.push_str(&markup[..entries]);
-        if let Some(layout) = &legend.layout {
-            w.manual_layout(layout);
-        }
-        if fresh && markup.is_empty() {
-            w.empty("overlay", Some("0"));
-        }
-        w.s.push_str(&markup[entries..]);
-        w.close("legend");
+        w.legend(legend, fresh);
     }
     if fresh && m.after_legend.is_empty() {
         w.empty("plotVisOnly", Some("1"));
@@ -598,6 +571,21 @@ pub(crate) fn render_chart(chart: &Chart) -> String {
     w.s.push_str(&m.after_chart);
     w.close("chartSpace");
     w.s
+}
+
+/// The carried markup of a title or a legend (past its hidden entries) with
+/// its `c:spPr` in place: after the layout and the overlay, before the text
+/// formatting and the extension list.
+fn with_format(markup: &str, p: &str, format: Option<&ShapeFormat>) -> String {
+    let Some(format) = format else {
+        return markup.to_owned();
+    };
+    let at = [format!("<{p}txPr"), format!("<{p}extLst")]
+        .iter()
+        .filter_map(|tag| markup.find(tag.as_str()))
+        .min()
+        .unwrap_or(markup.len());
+    [&markup[..at], &shape_format(p, format), &markup[at..]].concat()
 }
 
 /// Carried markup without its `c:layout`, which a layout set by hand
@@ -668,6 +656,41 @@ impl Out {
         );
     }
 
+    fn legend(&mut self, legend: &Legend, fresh: bool) {
+        self.open("legend");
+        self.empty("legendPos", Some(legend.position.as_str()));
+        let markup = if legend.layout.is_some() {
+            without_layout(&legend.markup, &self.p)
+        } else {
+            legend.markup.clone()
+        };
+        // The layout goes after the hidden entries and before the rest.
+        let (open, close) = (
+            format!("<{}legendEntry", self.p),
+            format!("</{}legendEntry>", self.p),
+        );
+        let mut entries = 0;
+        while markup[entries..].starts_with(&open) {
+            let Some(end) = markup[entries..].find(&close) else {
+                break;
+            };
+            entries += end + close.len();
+        }
+        self.s.push_str(&markup[..entries]);
+        if let Some(layout) = &legend.layout {
+            self.manual_layout(layout);
+        }
+        if fresh && markup.is_empty() {
+            self.empty("overlay", Some("0"));
+        }
+        self.s.push_str(&with_format(
+            &markup[entries..],
+            &self.p,
+            legend.format.as_ref(),
+        ));
+        self.close("legend");
+    }
+
     fn title(&mut self, title: &Title, fresh: bool) {
         self.open("title");
         if let Some(text) = &title.text {
@@ -691,7 +714,8 @@ impl Out {
         if fresh && markup.is_empty() {
             self.empty("overlay", Some("0"));
         }
-        self.s.push_str(&markup);
+        self.s
+            .push_str(&with_format(&markup, &self.p, title.format.as_ref()));
         self.close("title");
     }
 

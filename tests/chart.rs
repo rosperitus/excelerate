@@ -1524,3 +1524,44 @@ fn chart_text_and_label_number_formats_are_read_and_written() {
     let labels = chart.plots[0].labels.as_ref().unwrap();
     assert_eq!(labels.number_format, Some(("0.0%".to_owned(), false)));
 }
+
+/// The box of a title and of a legend has a fill and an outline of its own
+/// (`c:spPr`), read into the model and written back in the place the
+/// schema gives it: after the overlay, before the text formatting.
+#[test]
+fn a_title_and_a_legend_keep_their_fill_and_outline() {
+    let mut book = open("chart2.xlsx");
+    let chart = &mut book.sheet_mut(0).unwrap().charts[0];
+    assert_eq!(chart.title.as_ref().unwrap().format, None);
+    assert_eq!(chart.legend.as_ref().unwrap().format, None);
+    let red = ChartColor::rgb(0xFF_0000);
+    let boxed = ShapeFormat {
+        line: Some(LineFormat {
+            fill: Some(Fill::Solid(ChartColor::rgb(0x00_00FF))),
+            width: Some(12_700),
+        }),
+        ..ShapeFormat::solid(red.clone())
+    };
+    chart.title.as_mut().unwrap().format = Some(ShapeFormat::solid(red.clone()));
+    chart.legend.as_mut().unwrap().format = Some(boxed.clone());
+
+    let back = cycle(&book);
+    let after = &back.sheet(0).unwrap().charts[0];
+    let title = after.title.as_ref().unwrap().format.as_ref().unwrap();
+    assert_eq!(title.fill, Some(Fill::Solid(red)));
+    let legend = after.legend.as_ref().unwrap().format.as_ref().unwrap();
+    assert_eq!((&legend.fill, &legend.line), (&boxed.fill, &boxed.line));
+    let xml = String::from_utf8_lossy(part(&back, chart_part(after))).into_owned();
+    let legend_xml = &xml[xml.find("<c:legend>").unwrap()..xml.find("</c:legend>").unwrap()];
+    let (format, text) = (
+        legend_xml.find("<c:spPr>").unwrap(),
+        legend_xml.find("<c:txPr>").unwrap(),
+    );
+    assert!(legend_xml.find("<c:overlay").unwrap() < format && format < text);
+    // Read back, the chart is unchanged, and a second write keeps both.
+    assert!(after.is_unchanged());
+    assert_eq!(
+        cycle(&back).sheet(0).unwrap().charts,
+        back.sheet(0).unwrap().charts
+    );
+}
