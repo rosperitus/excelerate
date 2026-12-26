@@ -153,6 +153,20 @@ assert_eq!(format(Value::Number(1234.5), "#,##0.00", Epoch::Windows1900), "1,234
 Pass the workbook's epoch: a Mac workbook counts from 1904, and reading its
 dates as 1900 shifts everything by 1,462 days.
 
+The text is half of what a format says: `[Red]`, `[Blue]` or `[Color10]` in
+the section a value falls into paint it. `style::format::color` answers that
+colour, choosing the section as `format` does, conditions such as `[>100]`
+included:
+
+```rust
+use excelerate::style::format::{SectionColor, Value, color};
+
+let code = "[Blue][>100]0;[Red][<=0]0;0";
+assert_eq!(color(Value::Number(150.0), code), Some(SectionColor::Blue));
+assert_eq!(color(Value::Number(-3.0), code), Some(SectionColor::Red));
+assert_eq!(color(Value::Number(50.0), code), None);
+```
+
 Russian number formats, where the space groups digits and the comma is the
 decimal point (`# ##0,00`), are a known gap: the space reads as a literal.
 Russian date codes (`ДД.ММ.ГГГГ`) and month names do work.

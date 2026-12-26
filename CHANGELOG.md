@@ -9,6 +9,19 @@
   calling thread; the default is unchanged, the cores up to sixteen.
   `writer::xlsb::write_xlsb_to_with`, `writer::ods::write_ods_to_with` and
   `formula::eval::Dependencies::of_with` take the options for that.
+- `style::format::color` answers the colour the section a value is shown
+  through names: `SectionColor::Red` and the seven other names, in any
+  case, or `SectionColor::Index(n)` for `[ColorN]`, 1 to 56. It chooses the
+  section as `format` does.
+
+### Fixed
+
+- A number format whose first or second section states a condition, as
+  `[>100]0;[<=0]0;0`, picks the section by it, not by the sign: 50 went to
+  the first section with 150. The first section takes the values its
+  condition holds for, then the second; the rest go to the third when both
+  state one, else to the section without one. A section that holds only
+  negatives, as `[<0]`, drops the minus as the negative section does.
 
 ### Changed
 

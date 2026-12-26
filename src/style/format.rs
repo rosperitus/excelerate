@@ -2,9 +2,10 @@
 //!
 //!
 //! A format string is up to four sections separated by `;`, applied by the
-//! value's sign: positive, negative, zero, text. With fewer sections Excel
-//! falls back in a specific way - see `Sections::pick`, which is where most
-//! of the subtlety of this module lives.
+//! value's sign: positive, negative, zero, text, or by a condition the first
+//! two state, as `[>100]`. With fewer sections Excel falls back in a specific
+//! way - see `Sections::pick`, which is where most of the subtlety of this
+//! module lives. [`color`] answers the colour the chosen section names.
 //!
 //! Within a section, the characters that matter are the digit placeholders
 //! (`0`, `#`, `?`), the decimal point, the thousands separator, the date and
@@ -316,6 +317,11 @@ impl<'a> Sections<'a> {
             }
             Value::Number(n) => n,
         };
+        let first = self.parts.first().and_then(|s| Condition::of(s));
+        let second = self.parts.get(1).and_then(|s| Condition::of(s));
+        if first.is_some() || second.is_some() {
+            return self.pick_by_condition(n, first, second);
+        }
         match self.parts.len() {
             0 | 1 => (self.parts.first().copied().unwrap_or(GENERAL), false),
             2 if n < 0.0 => (self.parts[1], true),
@@ -325,6 +331,192 @@ impl<'a> Sections<'a> {
             _ => (self.parts[2], false),
         }
     }
+
+    /// Chooses the section when the first or second states a condition, as
+    /// `[>100]` or `[<=0]`: the first takes the values its condition holds
+    /// for, then the second; the rest go to the third when both state one,
+    /// else to the section without one. A section whose values can only be
+    /// zero or negative, as `[<0]`, supplies its own minus, the way the plain
+    /// negative section does; one like `[<=100]` keeps the value's.
+    fn pick_by_condition(
+        &self,
+        n: f64,
+        first: Option<Condition>,
+        second: Option<Condition>,
+    ) -> (&'a str, bool) {
+        let (index, range) = match (first, second) {
+            (Some(c), _) if c.holds(n) => (0, first),
+            (_, Some(c)) if c.holds(n) => (1, second),
+            (Some(_), Some(_)) => (2, None),
+            (Some(c), None) => (1, Some(c.negated())),
+            (None, _) => (0, second.map(Condition::negated)),
+        };
+        // Two sections that both state a condition neither holds for fall
+        // back to the first, as there is no third.
+        let section = self
+            .parts
+            .get(index)
+            .or_else(|| self.parts.first())
+            .copied()
+            .unwrap_or(GENERAL);
+        let negate = n < 0.0 && range.is_some_and(Condition::non_positive);
+        (section, negate)
+    }
+}
+
+/// The `[...]` tags of a section, outside quotes and escapes, without
+/// their brackets.
+fn tags(section: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut chars = section.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => {
+                for (_, q) in chars.by_ref() {
+                    if q == '"' {
+                        break;
+                    }
+                }
+            }
+            '\\' | '_' | '*' => {
+                chars.next();
+            }
+            '[' => {
+                for (j, b) in chars.by_ref() {
+                    if b == ']' {
+                        out.push(&section[i + 1..j]);
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A comparison a section states in brackets: `[>100]`, `[<=0]`, `[<>5]`.
+#[derive(Debug, Clone, Copy)]
+struct Condition {
+    op: Comparison,
+    limit: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Comparison {
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+    Ne,
+}
+
+impl Condition {
+    /// The first condition among a section's tags.
+    fn of(section: &str) -> Option<Self> {
+        tags(section).into_iter().find_map(|tag| {
+            let (op, limit) = [
+                ("<=", Comparison::Le),
+                (">=", Comparison::Ge),
+                ("<>", Comparison::Ne),
+                ("<", Comparison::Lt),
+                (">", Comparison::Gt),
+                ("=", Comparison::Eq),
+            ]
+            .into_iter()
+            .find_map(|(prefix, op)| Some((op, tag.strip_prefix(prefix)?)))?;
+            let limit = limit.trim().parse().ok()?;
+            Some(Self { op, limit })
+        })
+    }
+
+    fn holds(self, n: f64) -> bool {
+        match self.op {
+            Comparison::Lt => n < self.limit,
+            Comparison::Le => n <= self.limit,
+            Comparison::Gt => n > self.limit,
+            Comparison::Ge => n >= self.limit,
+            Comparison::Eq => (n - self.limit).abs() < f64::EPSILON,
+            Comparison::Ne => (n - self.limit).abs() >= f64::EPSILON,
+        }
+    }
+
+    /// The values this one does not hold for.
+    fn negated(self) -> Self {
+        let op = match self.op {
+            Comparison::Lt => Comparison::Ge,
+            Comparison::Le => Comparison::Gt,
+            Comparison::Gt => Comparison::Le,
+            Comparison::Ge => Comparison::Lt,
+            Comparison::Eq => Comparison::Ne,
+            Comparison::Ne => Comparison::Eq,
+        };
+        Self { op, ..self }
+    }
+
+    /// Whether it holds for no positive value.
+    fn non_positive(self) -> bool {
+        matches!(self.op, Comparison::Lt | Comparison::Le) && self.limit <= 0.0
+    }
+}
+
+/// A colour a format section names, as `[Red]` or `[Color10]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SectionColor {
+    /// `[Black]`.
+    Black,
+    /// `[Blue]`.
+    Blue,
+    /// `[Cyan]`.
+    Cyan,
+    /// `[Green]`.
+    Green,
+    /// `[Magenta]`.
+    Magenta,
+    /// `[Red]`.
+    Red,
+    /// `[White]`.
+    White,
+    /// `[Yellow]`.
+    Yellow,
+    /// `[ColorN]`: an index into the workbook's palette, 1 to 56.
+    Index(u8),
+}
+
+/// The colour of the section a value is shown through, chosen as
+/// [`format()`] chooses it, conditions such as `[>100]` included; `None`
+/// when that section names none. The names are read in any case, and text
+/// takes the fourth section (or a lone one with `@`), as in [`format()`].
+///
+/// ```
+/// use excelerate::style::format::{SectionColor, Value, color};
+/// let code = "[Blue][>100]0;[Red][<=0]0;0";
+/// assert_eq!(color(Value::Number(150.0), code), Some(SectionColor::Blue));
+/// assert_eq!(color(Value::Number(-1.0), code), Some(SectionColor::Red));
+/// assert_eq!(color(Value::Number(50.0), code), None);
+/// ```
+#[must_use]
+pub fn color(value: Value<'_>, code: &str) -> Option<SectionColor> {
+    let code = latin_codes(code);
+    let (section, _) = Sections::split(&code).pick(value);
+    tags(section).into_iter().find_map(|tag| {
+        let tag = tag.to_ascii_lowercase();
+        Some(match tag.as_str() {
+            "black" => SectionColor::Black,
+            "blue" => SectionColor::Blue,
+            "cyan" => SectionColor::Cyan,
+            "green" => SectionColor::Green,
+            "magenta" => SectionColor::Magenta,
+            "red" => SectionColor::Red,
+            "white" => SectionColor::White,
+            "yellow" => SectionColor::Yellow,
+            _ => {
+                let n: u8 = tag.strip_prefix("color")?.parse().ok()?;
+                (1..=56).contains(&n).then_some(SectionColor::Index(n))?
+            }
+        })
+    })
 }
 
 /// Applies a text section: `@` stands for the value, everything else is literal.
@@ -1746,5 +1938,46 @@ mod tests {
             format(Value::Number(2.0), "0 шт.", Epoch::Windows1900),
             "2 шт."
         );
+    }
+
+    /// A section with a condition takes the values it names, whatever their
+    /// sign; the rest go to the section after, as Excel picks them.
+    #[test]
+    fn conditions_choose_the_section() {
+        let code = r#"[>100]"big "0;[<=0]"low "0;"mid "0"#;
+        assert_eq!(render(150.0, code), "big 150");
+        assert_eq!(render(50.0, code), "mid 50");
+        // `<=0` covers only negatives and zero: its minus is the section's.
+        assert_eq!(render(-5.0, code), "low 5");
+        assert_eq!(render(0.0, code), "low 0");
+        // One condition: everything else goes to the second section, and a
+        // negative keeps its minus, since that section holds positives too.
+        assert_eq!(render(150.0, "[>100]0.0;0"), "150.0");
+        assert_eq!(render(-7.0, "[>100]0.0;0"), "-7");
+        assert_eq!(render(5.0, "[<=100]0"), "5");
+    }
+
+    /// The colour of the section a value is shown through, chosen the way
+    /// [`format`] chooses it.
+    #[test]
+    fn section_colour_follows_the_section() {
+        use super::{SectionColor, color};
+        let n = |v: f64, code: &str| color(Value::Number(v), code);
+        assert_eq!(n(-1.0, "0;[Red]-0"), Some(SectionColor::Red));
+        assert_eq!(n(1.0, "0;[Red]-0"), None);
+        assert_eq!(n(0.0, "[blue]0;[RED]0;[Green]0"), Some(SectionColor::Green));
+        assert_eq!(n(-1.0, "[Color10]0"), Some(SectionColor::Index(10)));
+        assert_eq!(n(1.0, "[Color57]0"), None);
+        assert_eq!(n(1.0, "[$-409][Magenta]0"), Some(SectionColor::Magenta));
+        assert_eq!(n(1.0, r#""[Red]"0"#), None);
+        let code = "[Red][>100]0;[Blue][<=0]0;[Yellow]0";
+        assert_eq!(n(150.0, code), Some(SectionColor::Red));
+        assert_eq!(n(-3.0, code), Some(SectionColor::Blue));
+        assert_eq!(n(50.0, code), Some(SectionColor::Yellow));
+        let t = |code: &str| color(Value::Text("x"), code);
+        assert_eq!(t("0;0;0;[Cyan]@"), Some(SectionColor::Cyan));
+        assert_eq!(t("[White]@"), Some(SectionColor::White));
+        assert_eq!(t("[Red]0"), None);
+        assert_eq!(t("[Red]0;0;0"), None);
     }
 }
