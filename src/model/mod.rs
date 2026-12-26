@@ -1791,6 +1791,9 @@ pub struct Worksheet {
     /// The pictures on the sheet, read and written both: see
     /// [`crate::model::image`].
     pub images: Vec<image::Image>,
+    /// The picture tiled behind the cells, Excel's Page Layout, Background:
+    /// `<picture>` of xlsx, `BrtBkHim` of xlsb. `None` for none.
+    pub background: Option<image::Background>,
     /// The shapes on the sheet - boxes, arrows, callouts, text boxes - read
     /// and written both: see [`crate::model::shape`].
     pub shapes: Vec<shape::Shape>,

@@ -324,6 +324,7 @@ mod record {
     pub const LIST_CC_FMLA: u16 = 351;
     pub const DRAWING: u16 = 550;
     pub const LEGACY_DRAWING: u16 = 551;
+    pub const BK_HIM: u16 = 562;
     pub const BEGIN_COMMENTS: u16 = 628;
     pub const END_COMMENTS: u16 = 629;
     pub const BEGIN_COMMENT_AUTHORS: u16 = 630;
@@ -422,8 +423,8 @@ pub fn write_xlsb_to_with<W: Write + Seek>(
     // Drawings, pictures, shapes and the boxes behind notes are the same XML
     // in xlsb as in xlsx, so they are brought in line with the model the
     // same way.
-    let prepared = super::comment::prepare(super::shape::prepare(super::image::prepare(
-        super::chart_ex::prepare(super::chart::prepare(book)?)?,
+    let prepared = super::comment::prepare(super::shape::prepare(super::image::backgrounds(
+        super::image::prepare(super::chart_ex::prepare(super::chart::prepare(book)?)?),
     )));
     let prepared = super::properties::prepare(prepared);
     let book: &Spreadsheet = &prepared;
@@ -1895,9 +1896,11 @@ fn drawings(out: &mut Vec<u8>, sheet: &Worksheet) {
     let first = RelIds::of(sheet).carried;
     // `BrtDrawing` comes before `BrtLegacyDrawing`, whatever order the
     // relationships are in.
+    // `BrtBkHim`, the background, follows them.
     for (role, id) in [
         ("drawing", record::DRAWING),
         ("vmlDrawing", record::LEGACY_DRAWING),
+        ("image", record::BK_HIM),
     ] {
         if let Some(i) = carried_of(sheet).position(|a| a.role() == role) {
             let mut body = Vec::new();
@@ -3527,7 +3530,7 @@ fn carried_of(sheet: &Worksheet) -> impl Iterator<Item = &crate::model::Attachme
     sheet.attachments.iter().filter(|a| {
         matches!(
             a.role(),
-            "drawing" | "vmlDrawing" | "printerSettings" | "threadedComment"
+            "drawing" | "vmlDrawing" | "printerSettings" | "threadedComment" | "image"
         )
     })
 }

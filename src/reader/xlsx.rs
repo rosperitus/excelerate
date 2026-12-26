@@ -341,7 +341,30 @@ fn read_whole_sheet<R: Read + Seek>(
     sheet.images = read_sheet_images(zip, &drawings);
     sheet.shapes = read_sheet_shapes(&drawings, context.theme);
     sheet.attachments = attachments(&links, sheet_base, &["hyperlink", "comments", "table"]);
+    if sheet.background.is_some() {
+        // The background is modelled; the writer relates its bytes anew.
+        sheet.attachments.retain(|a| a.role() != "image");
+    }
     Ok(sheet)
+}
+
+/// The background a sheet's relationship `id` points at, its bytes read;
+/// `None` for an id that is not an image in the package, or one of a
+/// format Excel does not show.
+pub(crate) fn read_background<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    links: &HashMap<String, Relationship>,
+    base: &str,
+    id: &str,
+) -> Option<crate::model::image::Background> {
+    use crate::model::image::{Background, ImageFormat};
+    let rel = links
+        .get(id)
+        .filter(|r| !r.external && r.kind.ends_with("/image"))?;
+    let path = resolve(base, &rel.target);
+    let data = super::zipxml::read_bytes(zip, &path).ok()?;
+    let format = ImageFormat::sniff(&data).or_else(|| ImageFormat::from_extension(&path))?;
+    Some(Background { format, data })
 }
 
 /// Reads `sheets` on `threads` threads, each through its own clone of
@@ -2531,6 +2554,9 @@ fn read_sheet<R: Read + Seek>(
         None => parse_part(part, &mut state, path)?,
     }
     let mut sheet = state.sheet;
+    if let Some(id) = state.picture {
+        sheet.background = read_background(zip, links, state.sheet_dir, &id);
+    }
     for dv in &mut sheet.data_validations {
         for formula in [&mut dv.formula1, &mut dv.formula2] {
             shown(formula);
@@ -2764,6 +2790,8 @@ struct SheetReader<'a> {
     /// `<x14:conditionalFormatting>` read as a `<conditionalFormatting>`
     /// becomes a rule with no range that the writer then puts in the sheet.
     ext_depth: u32,
+    /// The relationship id of `<picture>`, the sheet's background.
+    picture: Option<String>,
 
     /// Where finished rows go, when the caller asked for them one at a time.
     stream: Option<RowStream<'a>>,
@@ -2812,6 +2840,7 @@ impl<'a> SheetReader<'a> {
             in_filter: false,
             root_namespaces: Vec::new(),
             ext_depth: 0,
+            picture: None,
             stream,
             row: None,
         }
@@ -3009,6 +3038,12 @@ impl SheetReader<'_> {
             "pageSetUpPr" => {
                 self.sheet.properties.fit_to_page =
                     attr(e, "fitToPage").is_some_and(|v| is_true(&v));
+            }
+            "picture" => {
+                self.picture = attrs(e)
+                    .into_iter()
+                    .find(|(k, _)| k == "id")
+                    .map(|(_, v)| v);
             }
             "hyperlink" => {
                 if let Some(link) = read_hyperlink(e, self.links) {

@@ -24,6 +24,11 @@
   element stayed in `markup` and a program could not see or change it.
   A struct literal naming every field of `Title` or `Legend` needs the new
   field, or `..Default::default()`.
+- `Worksheet::background`, the picture tiled behind a sheet's cells, as
+  `image::Background` (the bytes and the format), read from and written to
+  xlsx (`<picture r:id>`) and xlsb (`BrtBkHim`). Before, xlsx carried the
+  media part but dropped `<picture>`, so Excel showed no background, and
+  xlsb lost it whole.
 - Pivot tables: `PivotField::name`, the name a field is shown by (Excel's
   Field Settings, Custom Name), read from and written to `<pivotField name>`
   and xlsb's `irstName` of `BrtBeginSXVD`. `edit::refresh_pivot` puts it

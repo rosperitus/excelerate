@@ -65,7 +65,7 @@ pub fn write_xlsx_to_with<W: Write + Seek>(
     // Controls go into the VML after the comment boxes, and the sheet parts
     // take the `<controls>` element each sheet's new ones need.
     let (prepared, controls) = super::control::prepare(super::comment::prepare(
-        super::shape::prepare(super::image::prepare(charts)),
+        super::shape::prepare(super::image::backgrounds(super::image::prepare(charts))),
     ));
     let prepared = super::external::prepare(super::properties::prepare(prepared));
     let (prepared, mark) = super::metadata::prepare(prepared);
@@ -1659,6 +1659,10 @@ fn attached_parts_xml(sheet: &crate::model::Worksheet, controls: &str) -> String
             _ => continue,
         };
         let _ = write!(s, r#"<{tag} r:id="rId{}"/>"#, first + i);
+    }
+    // The background follows the drawings and comes before the controls.
+    if let Some(i) = sheet.attachments.iter().position(|a| a.role() == "image") {
+        let _ = write!(s, r#"<picture r:id="rId{}"/>"#, first + i);
     }
     s.push_str(controls);
     // `<tableParts>` is last but for `<extLst>`. Without the element the part
@@ -3310,7 +3314,7 @@ mod tests {
     }
 
     /// The order `CT_Worksheet` fixes, as far as this writer emits it.
-    const WORKSHEET_ORDER: [&str; 24] = [
+    const WORKSHEET_ORDER: [&str; 25] = [
         "sheetPr",
         "dimension",
         "sheetViews",
@@ -3334,6 +3338,7 @@ mod tests {
         "colBreaks",
         "drawing",
         "legacyDrawing",
+        "picture",
         "tableParts",
     ];
 
@@ -3415,6 +3420,7 @@ mod tests {
         });
         for kind in [
             "http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
             "http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing",
             "http://schemas.openxmlformats.org/officeDocument/2006/relationships/table",
         ] {

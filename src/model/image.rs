@@ -74,6 +74,26 @@ impl Image {
     }
 }
 
+/// A picture tiled behind a sheet's cells, on screen only: Excel does not
+/// print it. It has no anchor, name or alt text, only the image file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Background {
+    /// What kind of file [`Background::data`] is.
+    pub format: ImageFormat,
+    /// The image file itself.
+    pub data: Vec<u8>,
+}
+
+impl Background {
+    /// A background from the bytes of an image file, its format told by the
+    /// bytes themselves; `None` for bytes that are not one Excel shows.
+    #[must_use]
+    pub fn new(data: Vec<u8>) -> Option<Self> {
+        let format = ImageFormat::sniff(&data)?;
+        Some(Self { format, data })
+    }
+}
+
 /// An image file format Excel can show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]

@@ -110,6 +110,7 @@ mod record {
     pub const PRINT_OPTIONS: u16 = 477;
     pub const PAGE_SETUP: u16 = 478;
     pub const HLINK: u16 = 494;
+    pub const BK_HIM: u16 = 562;
     pub const SHEET_PROTECTION: u16 = 535;
     pub const SHEET_PROTECTION_ISO: u16 = 678;
     pub const RANGE_PROTECTION: u16 = 536;
@@ -236,6 +237,12 @@ pub fn read_xlsb_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> R
         conditional_formats(&mut sheet, &bytes, &context);
         let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
         sheet.tables = sheet_tables(&mut zip, &bytes, &sheet_rels, folder, &context);
+        // `BrtBkHim` names the background's relationship.
+        if let Some((_, body)) = records(&bytes).find(|(id, _)| *id == record::BK_HIM)
+            && let Some((id, _)) = wide_string(body, 0)
+        {
+            sheet.background = super::xlsx::read_background(&mut zip, &sheet_rels, folder, &id);
+        }
         if let Some(rel) = sheet_rels
             .values()
             .find(|r| !r.external && r.kind.ends_with("/comments"))

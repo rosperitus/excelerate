@@ -42,6 +42,35 @@ pub(super) fn prepare(book: Cow<'_, Spreadsheet>) -> Cow<'_, Spreadsheet> {
     Cow::Owned(book)
 }
 
+/// The workbook with each sheet's background a media part related to the
+/// sheet as an image, which the sheet's `<picture>` (`BrtBkHim` in xlsb)
+/// points at. A background carried unmodelled gives way to the model's.
+pub(super) fn backgrounds(book: Cow<'_, Spreadsheet>) -> Cow<'_, Spreadsheet> {
+    if book.sheets().iter().all(|s| s.background.is_none()) {
+        return book;
+    }
+    let mut book = book.into_owned();
+    for index in 0..book.sheets().len() {
+        let Some(background) = book.sheet(index).and_then(|s| s.background.clone()) else {
+            continue;
+        };
+        let path = free_path(&book, "xl/media/image", background.format.extension());
+        book.parts.push(crate::model::OpaquePart {
+            path: path.clone(),
+            content_type: Some(background.format.content_type().to_owned()),
+            data: background.data,
+        });
+        if let Some(sheet) = book.sheet_mut(index) {
+            sheet.attachments.retain(|a| a.role() != "image");
+            sheet.attachments.push(Attachment {
+                kind: format!("{REL_NS}/image"),
+                target: path,
+            });
+        }
+    }
+    Cow::Owned(book)
+}
+
 /// Whether a drawing holds a picture the sheet no longer has.
 fn lost_pictures(book: &Spreadsheet, sheet: &Worksheet, drawing: &str) -> bool {
     let Some(xml) = part_text(book, drawing) else {

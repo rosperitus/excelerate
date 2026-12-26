@@ -286,6 +286,15 @@ share of the window, whether tabs and scroll bars show. Without these a
 rewritten file opens in a different state from the one it was saved in, which is
 what they are read for.
 
+## Background
+
+`background` is the picture Excel tiles behind the cells (Page Layout,
+Background): an `image::Background` with the image file's bytes and its
+format, `Background::new(bytes)` telling the format from the bytes. It is
+read from and written to xlsx (`<picture>`) and xlsb (`BrtBkHim`); xls,
+ods and the rest leave it out. Excel shows it on screen and does not
+print it.
+
 ## Sheet visibility
 
 ```rust

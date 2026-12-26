@@ -308,3 +308,49 @@ fn inserted_rows_move_a_picture_without_touching_it() {
     let back = rewrite(&book);
     assert_eq!(back.sheets()[0].images[0].anchor, image.anchor);
 }
+
+#[test]
+fn a_sheet_background_round_trips_xlsx_and_xlsb() {
+    use excelerate::model::image::Background;
+    use std::io::Read as _;
+    let mut book = Spreadsheet::new();
+    book.sheet_mut(0).unwrap().set_at(1, 1, "under").unwrap();
+    book.sheet_mut(0).unwrap().background = Background::new(PNG.to_vec());
+    let want = book.sheet(0).unwrap().background.clone();
+    assert_eq!(want.as_ref().map(|b| b.format), Some(ImageFormat::Png));
+
+    let mut bytes = Vec::new();
+    write_xlsx_to(&book, Cursor::new(&mut bytes)).unwrap();
+    let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    let mut xml = String::new();
+    zip.by_name("xl/worksheets/sheet1.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    assert!(xml.contains(r#"<picture r:id="rId1"/>"#), "{xml}");
+    let back = read_xlsx_from(Cursor::new(bytes)).unwrap();
+    assert_eq!(back.sheet(0).unwrap().background, want);
+    // Written again, the background is one media part, not two.
+    let again = rewrite(&back);
+    assert_eq!(again.sheet(0).unwrap().background, want);
+    let media = |b: &Spreadsheet| {
+        b.parts
+            .iter()
+            .filter(|p| p.path.starts_with("xl/media/"))
+            .count()
+    };
+    assert_eq!(media(&again), 0, "the background is modelled, not carried");
+
+    let mut bytes = Vec::new();
+    excelerate::writer::write_xlsb_to(&book, Cursor::new(&mut bytes)).unwrap();
+    let binary = excelerate::reader::xlsb::read_xlsb_from(Cursor::new(bytes)).unwrap();
+    assert_eq!(binary.sheet(0).unwrap().background, want);
+
+    // Taken away, it leaves nothing behind.
+    let mut gone = back;
+    gone.sheet_mut(0).unwrap().background = None;
+    let mut bytes = Vec::new();
+    write_xlsx_to(&gone, Cursor::new(&mut bytes)).unwrap();
+    let zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    assert!(zip.file_names().all(|n| !n.starts_with("xl/media/")));
+}
