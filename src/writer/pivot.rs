@@ -239,7 +239,11 @@ fn render_cache(cache: &PivotCache) -> String {
             } else {
                 let _ = write!(s, r#"<sharedItems count="{}">"#, field.shared_items.len());
                 for item in &field.shared_items {
-                    let _ = write!(s, r#"<s v="{}"/>"#, escape(item));
+                    let _ = write!(s, r#"<s v="{}""#, escape(item));
+                    if is_missing(field, item) {
+                        s.push_str(r#" u="1""#);
+                    }
+                    s.push_str("/>");
                 }
                 s.push_str("</sharedItems>");
             }
@@ -249,8 +253,28 @@ fn render_cache(cache: &PivotCache) -> String {
         }
         s.push_str("</cacheField>");
     }
-    s.push_str("</cacheFields></pivotCacheDefinition>");
+    s.push_str("</cacheFields>");
+    if let Some(id) = cache.slicer_id {
+        let _ = write!(
+            s,
+            concat!(
+                r#"<extLst><ext uri="{{725AE2AE-9491-48be-B2B4-4EB974FC3084}}" "#,
+                r#"xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">"#,
+                r#"<x14:pivotCacheDefinition pivotCacheId="{}"/></ext></extLst>"#
+            ),
+            id
+        );
+    }
+    s.push_str("</pivotCacheDefinition>");
     s
+}
+
+/// Whether a shared item is one the source no longer has.
+fn is_missing(field: &CacheField, item: &str) -> bool {
+    field
+        .missing_items
+        .iter()
+        .any(|m| m.eq_ignore_ascii_case(item))
 }
 
 /// The cache's fields as the file spells them. A date grouping with several
@@ -300,6 +324,7 @@ pub(super) fn expand_fields(cache: &PivotCache) -> CacheFields<'_> {
                 name: part.field_name().into(),
                 number_format: Some(0),
                 shared_items: Vec::new(),
+                missing_items: Vec::new(),
                 formula: None,
                 grouping: Some(Grouping {
                     parts: vec![*part],
@@ -645,11 +670,14 @@ fn render_fields(s: &mut String, table: &PivotTable, fields: &CacheFields<'_>) {
             let _ = write!(s, r#"><items count="{items}">"#);
             for x in item_order(model, &field.shared_items) {
                 let item = &field.shared_items[x];
+                s.push_str("<item");
                 if hidden.iter().any(|h| h.eq_ignore_ascii_case(item)) {
-                    let _ = write!(s, r#"<item h="1" x="{x}"/>"#);
-                } else {
-                    let _ = write!(s, r#"<item x="{x}"/>"#);
+                    s.push_str(r#" h="1""#);
                 }
+                if is_missing(&field, item) {
+                    s.push_str(r#" m="1""#);
+                }
+                let _ = write!(s, r#" x="{x}"/>"#);
             }
             if items > shared {
                 s.push_str(r#"<item t="default"/>"#);

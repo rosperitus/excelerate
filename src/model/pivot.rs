@@ -439,6 +439,13 @@ pub struct CacheField {
     /// The distinct values the cache remembers for it, when it lists them.
     /// A cache written with `saveData="false"` lists none.
     pub shared_items: Vec<String>,
+    /// The shared items the source no longer has, as text: a refresh keeps
+    /// them in their places, so a slicer's buttons and a report's items,
+    /// which point at shared items by index, still mean the same ones. The
+    /// report does not show them. The file marks them `u="1"`, and the
+    /// report's items `m="1"`, as Excel does while the cache's
+    /// `missingItemsLimit` is unset.
+    pub missing_items: Vec<String>,
     /// A calculated field's formula, without the leading `=`: arithmetic -
     /// `+`, `-`, `*`, `/`, parentheses, numbers - over the other fields'
     /// values of the same row, named as the cache names them. A name with a
@@ -468,6 +475,10 @@ pub struct PivotCache {
     /// points at a part, so the path is what ties the two together when the
     /// workbook is written again.
     pub definition_part: String,
+    /// The id slicers know the cache by: `pivotCacheId` of
+    /// `x14:pivotCacheDefinition`, which a slicer cache's `x14:tabular`
+    /// names. `None` for a cache no slicer has been made on.
+    pub slicer_id: Option<u32>,
     /// The cache as it was read, to compare with; `None` for one made in code.
     pub origin: Option<Box<Self>>,
 }
@@ -481,6 +492,7 @@ impl PivotCache {
                 && read.source == self.source
                 && read.fields == self.fields
                 && read.definition_part == self.definition_part
+                && read.slicer_id == self.slicer_id
         })
     }
 }

@@ -1334,8 +1334,9 @@ pub(crate) struct ReadPivot {
     pub(crate) table: PivotTable,
     /// Per field, the `x` of each `<item>`: an index into the cache field's
     /// shared items; `None` for a subtotal item. Beside it, whether the item
-    /// is hidden (`h="1"`).
-    pub(crate) items: Vec<Vec<(Option<usize>, bool)>>,
+    /// is hidden (`h="1"`), and whether the source no longer has it
+    /// (`m="1"`), which leaves it out of the field's order.
+    pub(crate) items: Vec<Vec<(Option<usize>, bool, bool)>>,
     /// Per page filter, its field and the index of the item it shows.
     pub(crate) pages: Vec<(usize, usize)>,
 }
@@ -1357,7 +1358,7 @@ impl ReadPivot {
                 .items
                 .get(field)
                 .and_then(|items| items.get(item))
-                .and_then(|&(x, _)| x)
+                .and_then(|&(x, _, _)| x)
                 .and_then(|x| text(field, x));
             if let Some(f) = self.table.fields.get_mut(field) {
                 f.page_item = item;
@@ -1366,10 +1367,14 @@ impl ReadPivot {
         for (field, items) in self.items.iter().enumerate() {
             let hidden = items
                 .iter()
-                .filter(|&&(_, hidden)| hidden)
-                .filter_map(|&(x, _)| text(field, x?))
+                .filter(|&&(_, hidden, _)| hidden)
+                .filter_map(|&(x, _, _)| text(field, x?))
                 .collect();
-            let order = items.iter().filter_map(|&(x, _)| text(field, x?)).collect();
+            let order = items
+                .iter()
+                .filter(|&&(_, _, missing)| !missing)
+                .filter_map(|&(x, _, _)| text(field, x?))
+                .collect();
             if let Some(f) = self.table.fields.get_mut(field) {
                 f.hidden_items = hidden;
                 f.items = order;
@@ -1385,7 +1390,7 @@ fn read_pivot_table<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, path: &str) ->
     let xml = read_part(zip, path)?;
     let mut reader = Reader::from_str(&xml);
     let mut out = PivotTable::default();
-    let mut items: Vec<Vec<(Option<usize>, bool)>> = Vec::new();
+    let mut items: Vec<Vec<(Option<usize>, bool, bool)>> = Vec::new();
     let mut pages = Vec::new();
     let mut root = false;
     // Which list of field indexes is being read: the same `<field x="n"/>`
@@ -1445,6 +1450,7 @@ fn read_pivot_table<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, path: &str) ->
                         list.push((
                             attr(e, "x").and_then(|v| v.parse().ok()),
                             attr(e, "h").is_some_and(|v| is_true(&v)),
+                            attr(e, "m").is_some_and(|v| is_true(&v)),
                         ));
                     }
                 }
@@ -1537,6 +1543,13 @@ fn read_pivot_cache<R: Read + Seek>(
     loop {
         match reader.read_event() {
             Ok(Event::Start(ref e) | Event::Empty(ref e)) => match e.local_name().as_ref() {
+                // `x14:pivotCacheDefinition` in `<extLst>`; the root has
+                // no such attribute.
+                "pivotCacheDefinition" => {
+                    if let Some(id) = attr(e, "pivotCacheId").and_then(|v| v.parse().ok()) {
+                        out.slicer_id = Some(id);
+                    }
+                }
                 "worksheetSource" => {
                     out.source = CacheSource {
                         sheet: attr(e, "sheet"),
@@ -1555,6 +1568,7 @@ fn read_pivot_cache<R: Read + Seek>(
                         name: attr(e, "name").unwrap_or_default(),
                         number_format: attr(e, "numFmtId").and_then(|v| v.parse().ok()),
                         shared_items: Vec::new(),
+                        missing_items: Vec::new(),
                         formula: attr(e, "formula"),
                         grouping: None,
                     });
@@ -1606,6 +1620,9 @@ fn read_pivot_cache<R: Read + Seek>(
                     let value = attr(e, "v");
                     if let (Some(field), Some(value)) = (out.fields.last_mut(), &value) {
                         field.shared_items.push(value.clone());
+                        if attr(e, "u").is_some_and(|v| is_true(&v)) {
+                            field.missing_items.push(value.clone());
+                        }
                     }
                     if let Some(list) = raw.last_mut() {
                         list.push(value);

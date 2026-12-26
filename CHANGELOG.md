@@ -124,9 +124,22 @@
 
 ### Fixed
 
+- `edit::refresh_pivot` keeps a shared item the source no longer has in
+  its place, as Excel does while `missingItemsLimit` is unset, instead of
+  dropping it and shifting the indexes after it: a slicer's buttons, which
+  point at shared items by index, named the wrong values after such a
+  refresh. The item is listed in the new `CacheField::missing_items`, left
+  out of the report, written `u="1"` in the cache and `m="1"` among the
+  report's items, and read back from both; a hidden item stays hidden. A
+  field the cache lists items for is refreshed even off the report, where
+  before its items were emptied. The cache's `pivotCacheId`
+  (`x14:pivotCacheDefinition`, the id a slicer cache names it by) is read
+  into the new `PivotCache::slicer_id` and written with a cache written
+  from the model, where before a refresh lost it and the slicers pointed
+  at nothing.
 - `edit::refresh_pivot` keeps the order of a field's items, as Excel's
   refresh does: the report shows them where they were, new items go last,
-  gone ones are dropped, and the cache's shared items keep their places -
+  and the cache's shared items keep their places -
   so a slicer's buttons (which point at them by index) no longer reorder
   after a refresh or `edit::select_slicer_items`. Before, every refresh
   sorted them, putting `JAN`…`DEC` in alphabetical order. A field with no

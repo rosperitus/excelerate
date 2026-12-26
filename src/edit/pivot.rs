@@ -23,7 +23,9 @@
 //! in the calendar's order, as Excel's built-in custom lists put them -
 //! then `FALSE`/`TRUE`, then errors, blanks last. Text items that differ
 //! only in case are one item, spelled as first seen. The cache's shared
-//! items keep their places too: a slicer's items point at them by index.
+//! items keep their places too, as a slicer's items point at them by index:
+//! one the source no longer has stays where it was, listed in
+//! [`CacheField::missing_items`] and left out of the report.
 //!
 //! A **calculated field** works on any axis: in the values area its
 //! formula is applied to the sums of the fields it names, as Excel does, on
@@ -268,9 +270,17 @@ fn columns_to_read(
         )
         .chain(filtering)
         .collect();
+    // A field the cache lists items for keeps them up to date even off
+    // this report: another report or a slicer may show them.
+    let listed = cache_fields
+        .iter()
+        .enumerate()
+        .filter(|(i, f)| *i < count && !f.shared_items.is_empty() && !used.contains(i))
+        .map(|(i, _)| i);
     let mut read: Vec<usize> = used
         .iter()
         .copied()
+        .chain(listed)
         .filter(|&f| !cache_fields.get(f).is_some_and(is_computed))
         .collect();
     // A formula's inputs are read even when no axis asks for them.
@@ -1053,13 +1063,24 @@ fn filter(
                 .is_some_and(|it| field.hidden_items.iter().any(|h| same_item(it, h, epoch)))
         };
         kept.retain(|&r| !hidden(r));
-        // The hidden items the source still has, spelled as its items.
-        let mut spelled: Vec<String> = (0..height)
-            .filter(|&r| hidden(r))
-            .filter_map(|r| item(column, r).map(Item::text))
-            .collect();
+        // The hidden items the source still has, spelled as its items; one
+        // it no longer has stays hidden, as its item stays in the cache.
+        let mut held = vec![false; field.hidden_items.len()];
+        let mut spelled: Vec<String> = Vec::new();
+        for it in (0..height).filter_map(|r| item(column, r)) {
+            let at = field
+                .hidden_items
+                .iter()
+                .position(|h| same_item(it, h, epoch));
+            if let Some(at) = at {
+                held[at] = true;
+                spelled.push(it.text());
+            }
+        }
         spelled.sort();
         spelled.dedup();
+        let gone = field.hidden_items.iter().zip(&held).filter(|(_, h)| !**h);
+        spelled.extend(gone.map(|(text, _)| text.clone()));
         field.hidden_items = spelled;
     }
     kept
@@ -1073,7 +1094,7 @@ fn filter(
 fn cache_fields_after(
     old: Vec<CacheField>,
     names: Vec<String>,
-    shared: Vec<Vec<String>>,
+    shared: Vec<(Vec<String>, Vec<String>)>,
     data: &[Vec<Item>],
     epoch: Epoch,
 ) -> Vec<CacheField> {
@@ -1082,10 +1103,11 @@ fn cache_fields_after(
         .into_iter()
         .zip(shared)
         .enumerate()
-        .map(|(i, (name, shared_items))| CacheField {
+        .map(|(i, (name, (shared_items, missing_items)))| CacheField {
             name,
             number_format: old.get(i).and_then(|f| f.number_format),
             shared_items,
+            missing_items,
             formula: old.get(i).and_then(|f| f.formula.clone()),
             grouping: old.get(i).and_then(|f| f.grouping.clone()),
         })
@@ -1257,18 +1279,26 @@ fn discrete_columns(data: &mut [Vec<Item>], fields: &[CacheField], epoch: Epoch)
     }
 }
 
-/// The cache's shared items for every field on an axis, and for the base of
-/// each grouping of chosen items: it lists the base's items by place, so the
-/// base keeps them even off the report. The items the cache had keep their
-/// places, which is what a slicer's items point at; new ones follow.
+/// The cache's shared items for every field on an axis, for the base of
+/// each grouping of chosen items (it lists the base's items by place, so the
+/// base keeps them even off the report) and for every field that listed
+/// some, beside the items among them the source no longer has. The items
+/// the cache had keep their places, those gone included, which is what a
+/// slicer's items point at; new ones follow.
 fn shared_items(
     on_axis: &[usize],
     fields: &[CacheField],
     data: &[Vec<Item>],
     count: usize,
     epoch: Epoch,
-) -> Vec<Vec<String>> {
-    let mut shared = vec![Vec::new(); count];
+) -> Vec<(Vec<String>, Vec<String>)> {
+    let mut shared = vec![(Vec::new(), Vec::new()); count];
+    let listed = fields
+        .iter()
+        .take(count)
+        .enumerate()
+        .filter(|(_, f)| !f.shared_items.is_empty() && !is_computed(f))
+        .map(|(i, _)| i);
     let bases = fields
         .iter()
         .filter_map(|f| {
@@ -1278,16 +1308,63 @@ fn shared_items(
                 .parent
         })
         .filter_map(|p| usize::try_from(p).ok());
-    for f in on_axis.iter().copied().chain(bases) {
+    for f in on_axis.iter().copied().chain(bases).chain(listed) {
         if let (Some(slot), Some(column)) = (shared.get_mut(f), data.get(f)) {
             let before = fields.get(f).map_or(&[][..], |c| c.shared_items.as_slice());
-            *slot = arranged(column, before, epoch)
-                .iter()
-                .map(Item::text)
-                .collect();
+            *slot = in_place(column, before, epoch);
         }
     }
     shared
+}
+
+/// A column's items with those `before` names in their places, the ones
+/// the column no longer has among them, and the rest after them as
+/// [`arranged`] orders them; beside it, the items kept that the column no
+/// longer has.
+fn in_place(column: &[Item], before: &[String], epoch: Epoch) -> (Vec<String>, Vec<String>) {
+    let place = places(before, epoch);
+    let mut kept: Vec<Option<String>> = vec![None; before.len()];
+    let mut new = Vec::new();
+    for item in arranged(column, before, epoch) {
+        match place(&item).and_then(|at| kept.get_mut(at)) {
+            Some(slot) if slot.is_none() => *slot = Some(item.text()),
+            _ => new.push(item.text()),
+        }
+    }
+    let mut missing = Vec::new();
+    let mut out: Vec<String> = kept
+        .into_iter()
+        .zip(before)
+        .map(|(found, was)| {
+            found.unwrap_or_else(|| {
+                missing.push(was.clone());
+                was.clone()
+            })
+        })
+        .collect();
+    out.extend(new);
+    (out, missing)
+}
+
+/// Where an item stands in `before`, looked up as `same_item` compares:
+/// text without regard to case, numbers by value, dates spelled the
+/// cache's way included. The first of equal entries answers.
+fn places(before: &[String], epoch: Epoch) -> impl Fn(&Item) -> Option<usize> {
+    let mut texts = std::collections::HashMap::new();
+    let mut numbers = std::collections::HashMap::new();
+    for (at, text) in before.iter().enumerate().rev() {
+        texts.insert(text.to_lowercase(), at);
+        if let Some(n) = text.parse::<f64>().ok().or_else(|| iso_serial(text, epoch)) {
+            numbers.insert(n.to_bits(), at);
+        }
+    }
+    move |item: &Item| {
+        match item {
+            Item::Number(n) => numbers.get(&n.to_bits()),
+            _ => texts.get(&item.text().to_lowercase()),
+        }
+        .copied()
+    }
 }
 
 /// A column's distinct items, blanks left out: those `before` names first,
@@ -1301,24 +1378,8 @@ fn arranged(column: &[Item], before: &[String], epoch: Epoch) -> Vec<Item> {
     items.dedup_by(|a, b| a.cmp(b) == Ordering::Equal);
     items.sort_by_key(|i| (i.rank(), listed(i)));
     if !before.is_empty() {
-        // Looked up as `same_item` compares: text without regard to case,
-        // numbers by value, dates spelled the cache's way included.
-        let mut texts = std::collections::HashMap::new();
-        let mut numbers = std::collections::HashMap::new();
-        for (at, text) in before.iter().enumerate().rev() {
-            texts.insert(text.to_lowercase(), at);
-            if let Some(n) = text.parse::<f64>().ok().or_else(|| iso_serial(text, epoch)) {
-                numbers.insert(n.to_bits(), at);
-            }
-        }
-        items.sort_by_key(|i| {
-            match i {
-                Item::Number(n) => numbers.get(&n.to_bits()),
-                _ => texts.get(&i.text().to_lowercase()),
-            }
-            .copied()
-            .unwrap_or(before.len())
-        });
+        let place = places(before, epoch);
+        items.sort_by_key(|i| place(i).unwrap_or(before.len()));
     }
     items.into_iter().cloned().collect()
 }

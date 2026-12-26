@@ -130,6 +130,7 @@ fn cache_part(data: &[u8]) -> Cache {
                     name: wide_string(body, 20).map(|(n, _)| n).unwrap_or_default(),
                     number_format: u32_at(body, 2),
                     shared_items: Vec::new(),
+                    missing_items: Vec::new(),
                     formula: None,
                     grouping: None,
                 });
@@ -289,7 +290,7 @@ fn item(record: u16, body: &[u8]) -> Option<String> {
 /// into words against the cache.
 fn table_part(data: &[u8]) -> ReadPivot {
     let mut table = PivotTable::default();
-    let mut items: Vec<Vec<(Option<usize>, bool)>> = Vec::new();
+    let mut items: Vec<Vec<(Option<usize>, bool, bool)>> = Vec::new();
     let mut pages = Vec::new();
     for (record, body) in records(data) {
         match record {
@@ -316,7 +317,7 @@ fn table_part(data: &[u8]) -> ReadPivot {
                     u32_at(body, 3),
                 ) {
                     let x = (kind == 0).then(|| usize::try_from(cache).ok()).flatten();
-                    list.push((x, flags & 1 != 0));
+                    list.push((x, flags & 1 != 0, flags & 8 != 0));
                 }
             }
             id::BEGIN_ISXVD_RWS => table.row_fields = indexes(body),

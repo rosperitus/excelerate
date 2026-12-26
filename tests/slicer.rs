@@ -477,3 +477,76 @@ fn a_refresh_keeps_the_order_of_the_items() {
     assert_eq!(pressed, wanted);
     assert_eq!(rows(&book), ["FEB", "MAR", "JUL"]);
 }
+
+#[test]
+fn an_item_gone_from_the_source_keeps_its_place_in_the_cache() {
+    use excelerate::edit::{PivotCaptions, refresh_all_pivots, slicer_items};
+    use excelerate::model::CellValue;
+    let mut book = open("chart1.xlsx");
+    // The source is the table `mydata`; its first column is the year.
+    let (sheet, body) = book
+        .sheets()
+        .iter()
+        .enumerate()
+        .find_map(|(i, s)| {
+            let t = s.tables.iter().find(|t| t.name == "mydata")?;
+            Some((i, t.body()?))
+        })
+        .unwrap();
+    let ws = book.sheet_mut(sheet).unwrap();
+    for row in body.start.row.index()..=body.end.row.index() {
+        let at = excelerate::CellRef::new(body.start.col, Row::new(row).unwrap());
+        if ws.get(at).map(|c| c.value.clone()) == Some(CellValue::Number(2028.0)) {
+            ws.set(at, 2029.0);
+        }
+    }
+    let pair = |l: &str, s| (l.to_owned(), s);
+    let year = |b: &Spreadsheet| slicer_items(b, 1).unwrap();
+    let before = year(&book);
+    assert_eq!(
+        before,
+        [pair("2028", false), pair("2029", true), pair("2030", false)]
+    );
+    refresh_all_pivots(&mut book, &PivotCaptions::default()).unwrap();
+    // 2028 is still the first button and still unpressed; 2029 is still
+    // the one pressed.
+    assert_eq!(year(&book), before);
+    let cache = &book.pivot_caches[0];
+    assert_eq!(cache.fields[0].shared_items, ["2028", "2029", "2030"]);
+    assert_eq!(cache.fields[0].missing_items, ["2028"]);
+    // The months every report but one leaves off its axes keep theirs.
+    assert_eq!(cache.fields[1].shared_items.len(), 12);
+
+    let bytes = write(&book);
+    let files = parts(&bytes);
+    let definition = &files["xl/pivotCache/pivotCacheDefinition1.xml"];
+    assert!(
+        definition.contains(r#"<s v="2028" u="1"/>"#),
+        "{definition}"
+    );
+    // The slicer still finds the cache it names.
+    assert!(definition.contains(r#"<x14:pivotCacheDefinition pivotCacheId="731325375"/>"#));
+    let report = files
+        .iter()
+        .find(|(n, x)| n.starts_with("xl/pivotTables/") && x.contains(r#"name="PivotTable3""#))
+        .unwrap()
+        .1;
+    assert!(report.contains(r#"<item h="1" m="1" x="0"/>"#), "{report}");
+    let back = read_xlsx_from(Cursor::new(bytes)).unwrap();
+    assert_eq!(year(&back), before);
+    assert_eq!(back.pivot_caches[0].fields, book.pivot_caches[0].fields);
+    assert_eq!(back.slicer_caches, {
+        let mut c = book.slicer_caches.clone();
+        for (a, b) in c.iter_mut().zip(&back.slicer_caches) {
+            a.origin.clone_from(&b.origin);
+        }
+        c
+    });
+    // Written again, the pivot parts do not move.
+    let again = parts(&write(&back));
+    for (name, xml) in &files {
+        if name.starts_with("xl/pivot") || name.starts_with("xl/slicer") {
+            assert_eq!(&again[name], xml, "{name}");
+        }
+    }
+}
