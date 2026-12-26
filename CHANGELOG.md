@@ -141,6 +141,13 @@
 
 ### Fixed
 
+- A renamed slicer or slicer cache is written consistently: a changed
+  `Slicer::name` renames the frame in the drawing (`sle:slicer` and the
+  shape's `cNvPr`), which kept the old name and lost the slicer its frame;
+  a changed `SlicerCache::name` renames the cache part's root, the
+  workbook's `Slicer_...` defined name and the `cache` of every slicer
+  showing it. A changed attribute of `<slicer>` is now replaced where it
+  stands instead of moving to the end of the tag.
 - A blank among a pivot cache field's shared items (`<m/>`, xlsb
   `PCDIMissing`) is read into `CacheField::shared_items` as an empty string
   in its place instead of being skipped: the indexes of the reports' items

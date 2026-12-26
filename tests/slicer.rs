@@ -227,8 +227,8 @@ fn a_changed_slicer_and_selection_are_written_where_excel_reads_them() {
     assert!(
         slicer.contains(concat!(
             r#"<slicer name="Month" xr10:uid="{93F7E2FA-68CF-43E1-B250-6ADC84DD595E}" "#,
-            r#"cache="Slicer_Month" style="SlicerStyleLight1 3 2 2" rowHeight="182880" "#,
-            r#"caption="Месяц &amp; год" columnCount="6"/>"#
+            r#"cache="Slicer_Month" caption="Месяц &amp; год" columnCount="6" "#,
+            r#"style="SlicerStyleLight1 3 2 2" rowHeight="182880"/>"#
         )),
         "{slicer}"
     );
@@ -916,4 +916,71 @@ fn a_blank_shared_item_keeps_the_indexes_of_the_others() {
     let items = |b: &Spreadsheet| b.pivot_caches[0].fields[0].shared_items.clone();
     assert_eq!(items(&back), items(&book));
     assert_eq!(report(&back).hidden_items, ["2028", "2029"]);
+}
+
+#[test]
+fn a_renamed_slicer_and_cache_are_written_everywhere_they_are_named() {
+    use excelerate::edit::slicer_items;
+    let mut book = open("chart1.xlsx");
+    let year = book.slicer_caches[1].name.clone();
+    let shown_by = |b: &Spreadsheet, cache: &str| -> usize {
+        b.sheets()
+            .iter()
+            .flat_map(|s| &s.slicers)
+            .filter(|s| s.cache == cache)
+            .count()
+    };
+    let showing = shown_by(&book, &year);
+    assert!(showing > 1);
+    book.slicer_caches[1].name = "Slicer_Годы".into();
+    let slicer = &mut book.sheet_mut(0).unwrap().slicers[2];
+    assert_eq!(slicer.name, "Year");
+    slicer.name = "Годы & co".into();
+
+    let written = write(&book);
+    let files = parts(&written);
+    let cache = &files["xl/slicerCaches/slicerCache2.xml"];
+    assert!(cache.contains(r#" name="Slicer_Годы""#), "{cache}");
+    let workbook = &files["xl/workbook.xml"];
+    assert!(workbook.contains(r#"<definedName name="Slicer_Годы">#N/A</definedName>"#));
+    assert!(!workbook.contains("Slicer_Year"), "{workbook}");
+    let slicers: String = files
+        .iter()
+        .filter(|(n, _)| n.starts_with("xl/slicers/"))
+        .map(|(_, x)| x.as_str())
+        .collect();
+    assert!(!slicers.contains(r#"cache="Slicer_Year""#), "{slicers}");
+    assert_eq!(slicers.matches(r#"cache="Slicer_Годы""#).count(), showing);
+    assert!(
+        slicers.contains(r#"<slicer name="Годы &amp; co" "#),
+        "{slicers}"
+    );
+    let drawing = &files["xl/drawings/drawing1.xml"];
+    let frame = drawing
+        .find(r#"/slicer" name="Годы &amp; co"/>"#)
+        .expect("the frame names the slicer");
+    let object = &drawing[drawing[..frame].rfind("<xdr:cNvPr").unwrap()..frame];
+    assert!(object.contains(r#"name="Годы &amp; co">"#), "{object}");
+    assert!(!drawing.contains(r#"name="Year""#), "{drawing}");
+
+    let back = read_xlsx_from(Cursor::new(written)).unwrap();
+    assert_eq!(back.slicer_caches[1].name, "Slicer_Годы");
+    assert_eq!(shown_by(&back, "Slicer_Годы"), showing);
+    let slicer = &back.sheet(0).unwrap().slicers[2];
+    assert_eq!(slicer.name, "Годы & co");
+    assert!(
+        slicer.anchor.is_some(),
+        "the frame is found by its new name"
+    );
+    assert_eq!(
+        slicer_items(&back, 1).unwrap(),
+        slicer_items(&book, 1).unwrap()
+    );
+    // Written again, nothing moves.
+    let again = parts(&write(&back));
+    for (name, xml) in &files {
+        if name.contains("slicer") || name == "xl/drawings/drawing1.xml" {
+            assert_eq!(&again[name], xml, "{name}");
+        }
+    }
 }

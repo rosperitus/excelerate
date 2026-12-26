@@ -22,7 +22,7 @@ use crate::model::chart::Anchor;
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Slicer {
     /// The slicer's name, unique in the workbook: the frame in the drawing
-    /// names it too.
+    /// names it too, and a renamed slicer is written with its frame renamed.
     pub name: String,
     /// The [`SlicerCache::name`] it shows.
     pub cache: String,
@@ -60,7 +60,9 @@ pub struct SlicerOrigin {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SlicerCache {
     /// The cache's name, `Slicer_Region`; a defined name of the same
-    /// spelling stands beside it.
+    /// spelling stands beside it. A renamed cache is written with that
+    /// defined name and the [`Slicer::cache`] of the slicers showing it
+    /// renamed too; the model keeps them as they are until read back.
     pub name: String,
     /// The name of the field or column it filters, as the source spells it.
     pub source_name: String,
