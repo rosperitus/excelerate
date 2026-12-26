@@ -12,6 +12,7 @@ mod image;
 mod metadata;
 pub mod ods;
 pub(crate) mod ole;
+mod order;
 mod package;
 mod pivot;
 mod properties;

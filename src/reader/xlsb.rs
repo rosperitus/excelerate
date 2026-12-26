@@ -260,6 +260,9 @@ pub fn read_xlsb_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> R
         (sheet.charts, sheet.extended_charts) = super::xlsx::read_sheet_charts(&mut zip, &drawings);
         sheet.images = super::xlsx::read_sheet_images(&mut zip, &drawings);
         sheet.shapes = super::xlsx::read_sheet_shapes(&drawings, book.theme.as_deref());
+        sheet.drawing_order = super::drawing_order::read_order(&sheet, &drawings, |d| {
+            super::xlsx::drawing_targets(&mut zip, d)
+        });
         carry_parts(&mut sheet, &sheet_rels, folder);
         sheet.pivot_tables = pivot::reports(&mut zip, &sheet_rels, folder, &caches);
         sheet.set_title(&entry.name)?;

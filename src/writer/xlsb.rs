@@ -423,8 +423,10 @@ pub fn write_xlsb_to_with<W: Write + Seek>(
     // Drawings, pictures, shapes and the boxes behind notes are the same XML
     // in xlsb as in xlsx, so they are brought in line with the model the
     // same way.
-    let prepared = super::comment::prepare(super::shape::prepare(super::image::backgrounds(
-        super::image::prepare(super::chart_ex::prepare(super::chart::prepare(book)?)?),
+    let prepared = super::comment::prepare(super::order::prepare(super::shape::prepare(
+        super::image::backgrounds(super::image::prepare(super::chart_ex::prepare(
+            super::chart::prepare(book)?,
+        )?)),
     )));
     let prepared = super::properties::prepare(prepared);
     let book: &Spreadsheet = &prepared;

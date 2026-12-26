@@ -3,6 +3,7 @@
 pub(crate) mod chart;
 pub mod csv;
 pub mod detect;
+pub(crate) mod drawing_order;
 pub mod encryption;
 pub mod gnumeric;
 pub mod html;

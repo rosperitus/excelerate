@@ -64,9 +64,10 @@ pub fn write_xlsx_to_with<W: Write + Seek>(
     let charts = super::pivot::prepare(super::chart_ex::prepare(super::chart::prepare(book)?)?)?;
     // Controls go into the VML after the comment boxes, and the sheet parts
     // take the `<controls>` element each sheet's new ones need.
-    let (prepared, controls) = super::control::prepare(super::comment::prepare(
-        super::shape::prepare(super::image::backgrounds(super::image::prepare(charts))),
-    ));
+    let (prepared, controls) =
+        super::control::prepare(super::comment::prepare(super::order::prepare(
+            super::shape::prepare(super::image::backgrounds(super::image::prepare(charts))),
+        )));
     let prepared = super::external::prepare(super::properties::prepare(prepared));
     let (prepared, mark) = super::metadata::prepare(prepared);
     let book: &Spreadsheet = &prepared;

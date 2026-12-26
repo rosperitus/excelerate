@@ -340,6 +340,8 @@ fn read_whole_sheet<R: Read + Seek>(
     (sheet.charts, sheet.extended_charts) = read_sheet_charts(zip, &drawings);
     sheet.images = read_sheet_images(zip, &drawings);
     sheet.shapes = read_sheet_shapes(&drawings, context.theme);
+    sheet.drawing_order =
+        super::drawing_order::read_order(&sheet, &drawings, |d| drawing_targets(zip, d));
     sheet.attachments = attachments(&links, sheet_base, &["hyperlink", "comments", "table"]);
     if sheet.background.is_some() {
         // The background is modelled; the writer relates its bytes anew.
@@ -970,6 +972,20 @@ pub(crate) fn sheet_drawings<R: Read + Seek>(
     paths
         .into_iter()
         .filter_map(|path| read_part(zip, &path).ok().map(|xml| (path, xml)))
+        .collect()
+}
+
+/// A drawing's relationship ids and the parts they point at.
+pub(crate) fn drawing_targets<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    drawing: &str,
+) -> HashMap<String, String> {
+    let dir = drawing.rsplit_once('/').map_or("", |(dir, _)| dir);
+    read_relationships(zip, &rels_path_for(drawing))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, r)| !r.external)
+        .map(|(id, r)| (id, resolve(dir, &r.target)))
         .collect()
 }
 

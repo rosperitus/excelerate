@@ -29,6 +29,14 @@
   xlsx (`<picture r:id>`) and xlsb (`BrtBkHim`). Before, xlsx carried the
   media part but dropped `<picture>`, so Excel showed no background, and
   xlsb lost it whole.
+- `Worksheet::drawing_order`, how the sheet's charts, 2016 charts,
+  pictures and shapes stack, back to front, as `DrawingRef`s into their
+  four lists. The readers of xlsx and xlsb fill it from the order of the
+  anchors in the drawing, and the writers stack the anchors by
+  `Worksheet::drawings_in_order()`: the objects it names first, the rest
+  on top in list order, so a new object can go under the ones read.
+  `Worksheet::remove_drawing` removes an object from its list and from the
+  order. A drawing already in order is written as before.
 - Pivot tables: `PivotField::name`, the name a field is shown by (Excel's
   Field Settings, Custom Name), read from and written to `<pivotField name>`
   and xlsb's `irstName` of `BrtBeginSXVD`. `edit::refresh_pivot` puts it

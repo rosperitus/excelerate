@@ -1794,6 +1794,13 @@ pub struct Worksheet {
     /// The picture tiled behind the cells, Excel's Page Layout, Background:
     /// `<picture>` of xlsx, `BrtBkHim` of xlsb. `None` for none.
     pub background: Option<image::Background>,
+    /// The objects drawn on the sheet, back to front: the order of the
+    /// anchors in its drawing, which is the order Excel stacks them in. The
+    /// reader fills it; [`Worksheet::drawings_in_order`] is what the writer
+    /// follows, the objects missing here on top in list order. An object
+    /// inside a group of shapes stands with its group. Removing an object
+    /// from its list through [`Worksheet::remove_drawing`] keeps it right.
+    pub drawing_order: Vec<DrawingRef>,
     /// The shapes on the sheet - boxes, arrows, callouts, text boxes - read
     /// and written both: see [`crate::model::shape`].
     pub shapes: Vec<shape::Shape>,
@@ -1816,7 +1823,87 @@ pub struct Worksheet {
     pub attachments: Vec<Attachment>,
 }
 
+/// One object drawn on a sheet: the list it is in and its index there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum DrawingRef {
+    /// An entry of [`Worksheet::charts`].
+    Chart(usize),
+    /// An entry of [`Worksheet::extended_charts`].
+    ChartEx(usize),
+    /// An entry of [`Worksheet::images`].
+    Image(usize),
+    /// An entry of [`Worksheet::shapes`].
+    Shape(usize),
+}
+
 impl Worksheet {
+    /// Every object drawn on the sheet, back to front: those
+    /// [`Worksheet::drawing_order`] names, each once, then the rest - charts,
+    /// 2016 charts, pictures, shapes, each list in its order. An entry
+    /// pointing past its list is skipped.
+    #[must_use]
+    pub fn drawings_in_order(&self) -> Vec<DrawingRef> {
+        let exists = |r: DrawingRef| match r {
+            DrawingRef::Chart(i) => i < self.charts.len(),
+            DrawingRef::ChartEx(i) => i < self.extended_charts.len(),
+            DrawingRef::Image(i) => i < self.images.len(),
+            DrawingRef::Shape(i) => i < self.shapes.len(),
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut out: Vec<DrawingRef> = self
+            .drawing_order
+            .iter()
+            .copied()
+            .filter(|&r| exists(r) && seen.insert(r))
+            .collect();
+        let all = (0..self.charts.len())
+            .map(DrawingRef::Chart)
+            .chain((0..self.extended_charts.len()).map(DrawingRef::ChartEx))
+            .chain((0..self.images.len()).map(DrawingRef::Image))
+            .chain((0..self.shapes.len()).map(DrawingRef::Shape));
+        out.extend(all.filter(|r| !seen.contains(r)));
+        out
+    }
+
+    /// Removes an object from its list and from [`Worksheet::drawing_order`],
+    /// moving the entries after it in the same list down by one. `false`
+    /// when the sheet has no such object.
+    pub fn remove_drawing(&mut self, drawing: DrawingRef) -> bool {
+        let (at, len) = match drawing {
+            DrawingRef::Chart(i) => (i, self.charts.len()),
+            DrawingRef::ChartEx(i) => (i, self.extended_charts.len()),
+            DrawingRef::Image(i) => (i, self.images.len()),
+            DrawingRef::Shape(i) => (i, self.shapes.len()),
+        };
+        if at >= len {
+            return false;
+        }
+        match drawing {
+            DrawingRef::Chart(i) => drop(self.charts.remove(i)),
+            DrawingRef::ChartEx(i) => drop(self.extended_charts.remove(i)),
+            DrawingRef::Image(i) => drop(self.images.remove(i)),
+            DrawingRef::Shape(i) => drop(self.shapes.remove(i)),
+        }
+        let shift = |r: DrawingRef| -> Option<DrawingRef> {
+            let lower = |i: usize| if i > at { i - 1 } else { i };
+            Some(match (drawing, r) {
+                _ if r == drawing => return None,
+                (DrawingRef::Chart(_), DrawingRef::Chart(i)) => DrawingRef::Chart(lower(i)),
+                (DrawingRef::ChartEx(_), DrawingRef::ChartEx(i)) => DrawingRef::ChartEx(lower(i)),
+                (DrawingRef::Image(_), DrawingRef::Image(i)) => DrawingRef::Image(lower(i)),
+                (DrawingRef::Shape(_), DrawingRef::Shape(i)) => DrawingRef::Shape(lower(i)),
+                _ => r,
+            })
+        };
+        self.drawing_order = self
+            .drawing_order
+            .iter()
+            .filter_map(|&r| shift(r))
+            .collect();
+        true
+    }
+
     /// An empty sheet with a validated name.
     ///
     /// # Errors
@@ -2641,6 +2728,38 @@ fn validate_sheet_title(title: String) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    /// Removing an object keeps the stacking order of the others, and an
+    /// order naming only some objects puts the rest on top.
+    #[test]
+    fn the_drawing_order_follows_a_removal() {
+        use super::DrawingRef::{Chart, Image, Shape};
+        let mut sheet = Worksheet::new("S").unwrap();
+        sheet.charts = vec![super::chart::Chart::default(); 2];
+        let picture = super::image::Image::new(
+            b"GIF89a".to_vec(),
+            super::chart::Anchor::Absolute {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+        )
+        .unwrap();
+        sheet.images = vec![picture.clone(), picture.clone(), picture];
+        sheet.drawing_order = vec![Image(2), Chart(1), Image(0), Image(1), Chart(0), Shape(0)];
+        assert!(sheet.remove_drawing(Image(0)));
+        assert_eq!(
+            sheet.drawing_order,
+            [Image(1), Chart(1), Image(0), Chart(0), Shape(0)]
+        );
+        assert!(!sheet.remove_drawing(Image(2)));
+        sheet.drawing_order = vec![Chart(1)];
+        assert_eq!(
+            sheet.drawings_in_order(),
+            [Chart(1), Chart(0), Image(0), Image(1)]
+        );
+    }
+
     /// Cells land in their row in column order whatever order they are
     /// written in, and a row with nothing left in it is gone.
     #[test]

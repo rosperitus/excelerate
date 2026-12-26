@@ -354,3 +354,87 @@ fn a_sheet_background_round_trips_xlsx_and_xlsb() {
     let zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
     assert!(zip.file_names().all(|n| !n.starts_with("xl/media/")));
 }
+
+/// The anchors of a sheet's objects, back to front, as the model stacks them.
+fn stacked(book: &Spreadsheet) -> Vec<(char, Anchor)> {
+    use excelerate::model::DrawingRef;
+    let sheet = book.sheet(0).unwrap();
+    sheet
+        .drawings_in_order()
+        .into_iter()
+        .map(|r| match r {
+            DrawingRef::Chart(i) => ('c', sheet.charts[i].anchor),
+            DrawingRef::Image(i) => ('p', sheet.images[i].anchor),
+            DrawingRef::Shape(i) => ('s', sheet.shapes[i].anchor),
+            _ => ('x', sheet.extended_charts[0].anchor),
+        })
+        .collect()
+}
+
+#[test]
+fn objects_keep_their_stacking_order() {
+    use excelerate::model::DrawingRef::{Chart, Image as Picture};
+    // Excel's file: every object of the dashboard has its place.
+    let dashboard = open("chart1.xlsx");
+    let sheet = dashboard.sheet(0).unwrap();
+    let count =
+        sheet.charts.len() + sheet.extended_charts.len() + sheet.images.len() + sheet.shapes.len();
+    assert!(sheet.images.len() > 1 && !sheet.charts.is_empty());
+    assert_eq!(sheet.drawing_order.len(), count);
+
+    // A picture drawn over a chart, both made in code.
+    let mut chart = open("chart2.xlsx").sheet(0).unwrap().charts[0].clone();
+    chart.origin = None;
+    let picture = |col| {
+        Image::new(
+            PNG.to_vec(),
+            Anchor::OneCell {
+                from: at(1, col),
+                width: 95250,
+                height: 95250,
+            },
+        )
+        .unwrap()
+    };
+    let mut book = Spreadsheet::new();
+    book.sheet_mut(0).unwrap().charts.push(chart);
+    book.sheet_mut(0).unwrap().images.push(picture(1));
+    let back = rewrite(&book);
+    assert_eq!(back.sheet(0).unwrap().drawing_order, [Chart(0), Picture(0)]);
+    let drawing = back.sheet(0).unwrap().attachments[0].target.clone();
+    let again = rewrite(&back);
+    assert_eq!(part(&again, &drawing), part(&back, &drawing));
+
+    // Sent to the back, the picture is written under the chart.
+    let mut under = back;
+    under.sheet_mut(0).unwrap().drawing_order = vec![Picture(0), Chart(0)];
+    let swapped = rewrite(&under);
+    assert_eq!(
+        swapped.sheet(0).unwrap().drawing_order,
+        [Picture(0), Chart(0)]
+    );
+    let xml = String::from_utf8(part(&swapped, &drawing).to_vec()).unwrap();
+    assert!(xml.find(":pic>").unwrap() < xml.find(":graphicFrame>").unwrap());
+    let mut bytes = Vec::new();
+    excelerate::writer::write_xlsb_to(&under, Cursor::new(&mut bytes)).unwrap();
+    let binary = excelerate::reader::xlsb::read_xlsb_from(Cursor::new(bytes)).unwrap();
+    assert_eq!(
+        binary.sheet(0).unwrap().drawing_order,
+        [Picture(0), Chart(0)]
+    );
+
+    // A new picture goes where the order puts it, under the read ones; one
+    // the order does not name goes on top.
+    let mut more = swapped;
+    let sheet = more.sheet_mut(0).unwrap();
+    sheet.images.push(picture(4));
+    sheet.images.push(picture(7));
+    sheet.drawing_order.insert(0, Picture(1));
+    let want = stacked(&more);
+    assert_eq!(
+        want.iter().map(|(k, _)| *k).collect::<String>(),
+        "ppcp",
+        "{want:?}"
+    );
+    assert_eq!(stacked(&rewrite(&more)), want);
+}

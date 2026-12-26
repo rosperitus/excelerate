@@ -360,6 +360,29 @@ Connectors (`<xdr:cxnSp>`) are not shapes here and stay in the drawing. A shape
 inside a group is placed by the group (`ShapeOrigin::grouped`), so moving it is
 not written; renaming, retexting or removing it is.
 
+### Stacking order
+
+Charts, 2016 charts, pictures and shapes are four lists, and
+`Worksheet::drawing_order` says how they stack, back to front, as
+`DrawingRef::Chart(i)`, `ChartEx(i)`, `Image(i)` or `Shape(i)`: the order of
+the anchors in the drawing, which the reader fills. The writer stacks the
+anchors in `Worksheet::drawings_in_order()`: the objects the order names,
+then the rest on top, each list in its order - which is where a new object
+goes unless the order names it. An object inside a group stands with its
+group, and an element the model does not hold stays above the object it
+followed. `Worksheet::remove_drawing(r)` takes an object out of its list and
+out of the order, shifting the indexes after it; removing it from the list
+by hand leaves the order pointing at the next one.
+
+```rust
+# use excelerate::model::{DrawingRef, Worksheet};
+# let mut sheet = Worksheet::new("Sheet1")?;
+// Send the first picture to the back.
+sheet.drawing_order.retain(|r| *r != DrawingRef::Image(0));
+sheet.drawing_order.insert(0, DrawingRef::Image(0));
+# Ok::<(), excelerate::Error>(())
+```
+
 ## Pivot tables
 
 `Worksheet::pivot_tables` holds the reports on a sheet (`PivotTable`: name,
