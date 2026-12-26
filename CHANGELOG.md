@@ -4,6 +4,22 @@
 
 ### Added
 
+- Slicers as a model (`model::slicer`): `Worksheet::slicers` holds the
+  frames on a sheet (`Slicer`: name, caption, `show_caption`,
+  `column_count`, `row_height`, `style`, the cache shown, the anchor read
+  from the drawing) and `Spreadsheet::slicer_caches` what they filter
+  (`SlicerCache` with `SlicerSource::Pivot`, the reports by sheet title and
+  name and the items with their selection, or `SlicerSource::Table`, by
+  table and column id). Read from xlsx; the parts still travel as they
+  came, with a changed selection or slicer spliced into them, so an
+  untouched slicer goes back byte for byte.
+  `edit::slicer_items` answers each button's label and state from the
+  filter it drives, `edit::select_slicer_items` presses them - hidden items
+  in every report of a pivot slicer, each refreshed, or the auto filter of
+  a table slicer's column - and `edit::remove_slicer` deletes a slicer, its
+  part entry and frame, and its cache with the defined name once no slicer
+  shows it. `edit::rename_sheet` renames the sheets a cache names.
+  Not yet: a slicer made in code, a moved anchor.
 - Charts: `DataSource::levels` parses the cache of categories of several
   levels (`DataSource::Levels`, carried as markup): each level innermost
   first, as `(point index, label)`, an outer level labelled where its group
@@ -105,6 +121,15 @@
 
 ### Fixed
 
+- Pivot tables: items unticked in a field off the report
+  (`PivotField::hidden_items`, as a slicer on the field leaves them) filter
+  the report in `edit::refresh_pivot`, and a changed report writes them
+  (`<item h="1">` under the field), as Excel does. Before, they were
+  ignored by the layout and dropped on write.
+- xlsx: a slicer cache's `tabId`s are written as the sheet ids the writer
+  gives, which number the sheets from 1 in tab order. Before, a workbook
+  whose sheet ids were not in tab order kept the old ids, and its slicers
+  named the wrong sheet's reports.
 - xlsx: the relationship ids a carried `<extLst>` names - the slicer
   caches of the workbook, the slicers of a sheet - follow their parts when
   the writer numbers relationships afresh. Before, a rewritten workbook's

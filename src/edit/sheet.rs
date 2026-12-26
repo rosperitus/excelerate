@@ -88,6 +88,7 @@ pub fn copy_sheet(book: &mut Spreadsheet, sheet: usize, title: &str) -> Result<u
     };
 
     copy.attachments.retain(|a| !DROPPED.contains(&a.role()));
+    copy.slicers.clear();
     copy.extensions = copy.extensions.take().and_then(|ext| without_dropped(&ext));
     let roots: Vec<String> = copy
         .attachments

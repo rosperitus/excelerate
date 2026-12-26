@@ -286,6 +286,7 @@ fn read_package<R: Read + Seek>(
     let root = read_relationships(&mut zip, "_rels/.rels").unwrap_or_default();
     book.doc_props = attachments(&root, "", &["officeDocument"]);
     carry(&mut zip, &carried_roots(&book), &types, &mut book.parts);
+    super::slicer::read_slicers(&mut book, &header.tab_ids);
     read_properties(&mut book);
     Ok(book)
 }
@@ -785,6 +786,7 @@ fn read_sheet_list<R: Read + Seek>(
     let mut protection = WorkbookProtection::default();
     let mut external = Vec::new();
     let mut pivot_caches: Vec<(u32, String)> = Vec::new();
+    let mut tab_ids = Vec::new();
     loop {
         match reader.read_event() {
             Ok(Event::Empty(e) | Event::Start(e)) if e.local_name().as_ref() == "workbookPr" => {
@@ -841,7 +843,7 @@ fn read_sheet_list<R: Read + Seek>(
                 }
             }
             Ok(Event::Empty(e) | Event::Start(e)) if e.local_name().as_ref() == "sheet" => {
-                let (mut name, mut rid) = (None, None);
+                let (mut name, mut rid, mut tab) = (None, None, None);
                 let mut state = SheetVisibility::Visible;
                 for attr in e.attributes().flatten() {
                     let value = attr
@@ -854,11 +856,13 @@ fn read_sheet_list<R: Read + Seek>(
                         "name" => name = Some(value),
                         "id" => rid = Some(value),
                         "state" => state = SheetVisibility::parse(&value),
+                        "sheetId" => tab = value.parse().ok(),
                         _ => {}
                     }
                 }
                 if let (Some(name), Some(rid)) = (name, rid) {
                     out.push((name, rid, state));
+                    tab_ids.push(tab);
                 }
             }
             Ok(Event::Eof) => break,
@@ -868,6 +872,7 @@ fn read_sheet_list<R: Read + Seek>(
     }
     Ok(WorkbookHeader {
         sheets: out,
+        tab_ids,
         active,
         epoch,
         properties,
@@ -900,6 +905,9 @@ fn workbook_view(
 struct WorkbookHeader {
     /// Sheet names and the relationship ids their parts hang off.
     sheets: Vec<(String, String, SheetVisibility)>,
+    /// The `sheetId` of each of `sheets`, which a slicer cache names a sheet
+    /// by.
+    tab_ids: Vec<Option<u32>>,
     /// Index of the tab the workbook was saved on.
     active: usize,
     /// The base date its serial numbers count from.

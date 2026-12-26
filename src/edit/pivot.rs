@@ -42,7 +42,8 @@
 //! column of the groups' labels, an item in no group standing as itself; it
 //! goes on an axis or into the values like any field. Items **unticked** in
 //! a field's filter ([`PivotField::hidden_items`]) leave their records out,
-//! totals included, as a page filter's one item does. The **page filters**
+//! totals included, as a page filter's one item does; a field off the
+//! report filters too, which is how a slicer on it filters in Excel. The **page filters**
 //! stand above the report, a row each and a blank row under them, and a
 //! report too near the top moves down to make room.
 //!
@@ -242,6 +243,14 @@ fn columns_to_read(
         .chain(&def.page_fields)
         .filter_map(|&x| usize::try_from(x).ok())
         .collect();
+    // A field off the report with items unticked filters too, so its
+    // column is read.
+    let filtering = def
+        .fields
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| !f.hidden_items.is_empty())
+        .map(|(i, _)| i);
     let used: Vec<usize> = on_axis
         .iter()
         .copied()
@@ -250,6 +259,7 @@ fn columns_to_read(
                 .iter()
                 .filter_map(|d| usize::try_from(d.field).ok()),
         )
+        .chain(filtering)
         .collect();
     let mut read: Vec<usize> = used
         .iter()
@@ -911,7 +921,7 @@ fn level_index(column: usize) -> i32 {
 }
 
 /// The records the filters let through: a page filter's one item, and the
-/// items unticked in any field on the report. A page filter whose item the
+/// items unticked in any field, on the report or off it. A page filter whose item the
 /// source no longer has shows everything again, as in Excel. A grouped
 /// field filters on its finest level, and its page filter on its
 /// senior-most. What is kept is spelled again as the layout spells the
@@ -952,6 +962,14 @@ fn filter(
     for (&p, &column) in def.page_fields.iter().zip(&plans.pages) {
         if let Ok(p) = usize::try_from(p) {
             columns.push((p, column));
+        }
+    }
+    // A field off the report filters by its own column, as a slicer on it
+    // does in Excel.
+    for (f, field) in def.fields.iter().enumerate() {
+        if !field.hidden_items.is_empty() && f < data.len() && !columns.iter().any(|(c, _)| *c == f)
+        {
+            columns.push((f, f));
         }
     }
     for (f, column) in columns {

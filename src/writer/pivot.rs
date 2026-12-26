@@ -616,9 +616,11 @@ fn render_fields(s: &mut String, table: &PivotTable, fields: &CacheFields<'_>) {
         }
         let shared = field.shared_items.len();
         let items = shared + usize::from(model.is_some_and(|f| f.default_subtotal));
-        if axis.is_some() && items > 0 {
+        let hidden = model.map_or(&[][..], |f| f.hidden_items.as_slice());
+        // A field off the report lists its items when some are unticked, as
+        // Excel writes the field a slicer filters.
+        if (axis.is_some() || !hidden.is_empty()) && items > 0 {
             let _ = write!(s, r#"><items count="{items}">"#);
-            let hidden = model.map_or(&[][..], |f| f.hidden_items.as_slice());
             for (x, item) in field.shared_items.iter().enumerate() {
                 if hidden.iter().any(|h| h.eq_ignore_ascii_case(item)) {
                     let _ = write!(s, r#"<item h="1" x="{x}"/>"#);

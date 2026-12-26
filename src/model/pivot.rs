@@ -133,7 +133,8 @@ pub struct PivotField {
     /// The items unticked in its filter, as text, the way `page_item` names
     /// one: records holding them are left out of the report, totals
     /// included. On a page filter this is Excel's "Select Multiple Items".
-    /// A field off the report filters nothing.
+    /// A field off the report filters as well: that is how a slicer on it
+    /// filters, see [`crate::model::slicer`].
     pub hidden_items: Vec<String>,
     /// How its labels are laid out on the rows: Excel's Report Layout.
     pub form: PivotForm,

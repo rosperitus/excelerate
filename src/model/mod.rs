@@ -16,6 +16,7 @@ pub mod properties;
 pub mod protection;
 pub mod scenario;
 pub mod shape;
+pub mod slicer;
 pub mod sparkline;
 pub mod table;
 
@@ -1833,6 +1834,8 @@ pub struct Worksheet {
     /// The form controls on the sheet, read but not written: see
     /// [`crate::model::control`].
     pub controls: Vec<control::FormControl>,
+    /// The slicer frames on the sheet: see [`crate::model::slicer`].
+    pub slicers: Vec<slicer::Slicer>,
     /// The sheet's `<extLst>`, carried as it was written.
     ///
     /// Everything newer than the 2006 schema hangs off this element:
@@ -2529,10 +2532,11 @@ pub struct Spreadsheet {
     /// theme yet, so it travels through unparsed rather than being modelled
     /// for no one.
     pub theme: Option<String>,
-    /// The workbook's own `<extLst>`, carried as it was written: slicer
-    /// caches and everything else the later schemas hang there.
     /// The pivot caches the workbook holds, read but not written.
     pub pivot_caches: Vec<pivot::PivotCache>,
+    /// The slicer caches, in the order the workbook lists them: what the
+    /// sheets' [`Worksheet::slicers`] filter. See [`crate::model::slicer`].
+    pub slicer_caches: Vec<slicer::SlicerCache>,
     /// The workbook's own `<extLst>`, carried as it was written: slicer
     /// caches and everything else the later schemas hang there.
     pub workbook_extensions: Option<String>,
@@ -2576,6 +2580,7 @@ impl Default for Spreadsheet {
             external: Vec::new(),
             theme: None,
             pivot_caches: Vec::new(),
+            slicer_caches: Vec::new(),
             workbook_extensions: None,
             extension_links: Vec::new(),
             style_extensions: None,

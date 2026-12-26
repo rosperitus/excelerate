@@ -17,6 +17,7 @@ mod package;
 mod pivot;
 mod properties;
 mod shape;
+mod slicer;
 pub mod xls;
 mod xls_background;
 mod xls_drawing;

@@ -19,6 +19,7 @@ mod pivot;
 mod range;
 mod series;
 mod sheet;
+mod slicer;
 
 pub use data::{
     ConsolidateSource, Deduplicated, FilterOutput, SplitBy, advanced_filter, consolidate,
@@ -39,6 +40,7 @@ pub use range::{
 };
 pub use series::{fill_series, fill_series_back};
 pub use sheet::copy_sheet;
+pub use slicer::{remove_slicer, select_slicer_items, slicer_items};
 
 use crate::coordinate::{
     CellRef, Col, MAX_COL, MAX_ROW, Range, Row, parse_ref_at, scan_formula, scan_references,
@@ -904,6 +906,18 @@ pub fn rename_sheet(book: &mut Spreadsheet, sheet: usize, to: &str) -> Result<()
             }
         }))
     });
+    // A slicer names the sheets of its reports, and Excel renames them there
+    // too.
+    for cache in &mut book.slicer_caches {
+        if let crate::model::slicer::SlicerSource::Pivot { tables, .. } = &mut cache.source {
+            for table in tables
+                .iter_mut()
+                .filter(|t| t.sheet.eq_ignore_ascii_case(&from))
+            {
+                to.clone_into(&mut table.sheet);
+            }
+        }
+    }
     // A pivot chart names its report by sheet, and Excel renames it there too.
     for index in 0..book.sheets().len() {
         let charts = book

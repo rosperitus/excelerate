@@ -61,7 +61,9 @@ pub fn write_xlsx_to_with<W: Write + Seek>(
     }
     // Charts and pictures are applied to the parts first; an untouched book
     // passes through.
-    let charts = super::pivot::prepare(super::chart_ex::prepare(super::chart::prepare(book)?)?)?;
+    let charts = super::slicer::prepare(super::pivot::prepare(super::chart_ex::prepare(
+        super::chart::prepare(book)?,
+    )?)?);
     // Controls go into the VML after the comment boxes, and the sheet parts
     // take the `<controls>` element each sheet's new ones need.
     let (prepared, controls) =

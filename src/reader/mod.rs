@@ -12,6 +12,7 @@ pub mod ods;
 pub(crate) mod ole;
 pub(crate) mod properties;
 pub(crate) mod shape;
+pub(crate) mod slicer;
 pub mod slk;
 pub(crate) mod vml;
 pub mod xls;
