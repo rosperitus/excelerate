@@ -15,6 +15,7 @@ pub mod eval;
 pub mod functions;
 pub mod parser;
 pub mod solver;
+mod steps;
 pub mod validation;
 pub mod value;
 pub mod what_if;

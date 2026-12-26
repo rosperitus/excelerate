@@ -342,6 +342,12 @@ pub fn is_known(name: &str) -> bool {
     lazy(name).is_some() || eager(name).is_some() || dated(name).is_some()
 }
 
+/// Whether a function chooses what to evaluate for itself, rather than
+/// taking its arguments' values.
+pub(crate) fn is_lazy(name: &str) -> bool {
+    lazy(name).is_some()
+}
+
 /// Functions that choose what to evaluate for themselves.
 fn lazy(name: &str) -> Option<Lazy> {
     Some(match name {

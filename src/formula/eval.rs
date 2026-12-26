@@ -11,6 +11,7 @@ use crate::error::CellError;
 use crate::formula::custom::CustomFunctions;
 use crate::formula::functions;
 use crate::formula::parser::{BinaryOp, Expr, Structured, TablePart, UnaryOp, parse};
+pub use crate::formula::steps::{Step, steps};
 use crate::formula::value::{Value, compare};
 use crate::formula::what_if::SeekLimits;
 use crate::model::{CellValue, Spreadsheet};
@@ -358,10 +359,7 @@ impl<'a> Engine<'a> {
 
     /// The same for a formula already parsed.
     pub fn eval_tree(&mut self, origin: Origin, expr: &Expr) -> Value {
-        let single = self.holds_single_formula(origin);
-        let saved = std::mem::replace(&mut self.implicit, single);
-        let value = self.eval_value(origin, expr);
-        self.implicit = saved;
+        let value = self.eval_part(origin, expr);
         // A result of one cell is that cell: `INDEX(A1:A3,2)` is a number, not
         // a one-element array, and neither is `{5}`.
         let value = match value {
@@ -374,6 +372,17 @@ impl<'a> Engine<'a> {
             Some(Value::Blank) | None => Value::Number(0.0),
             Some(other) => other,
         }
+    }
+
+    /// Computes a part of the formula at `origin` where one value is
+    /// wanted, as the formula itself would: a range narrows unless the
+    /// formula is an array one.
+    pub(crate) fn eval_part(&mut self, origin: Origin, expr: &Expr) -> Value {
+        let single = self.holds_single_formula(origin);
+        let saved = std::mem::replace(&mut self.implicit, single);
+        let value = self.eval_value(origin, expr);
+        self.implicit = saved;
+        value
     }
 
     /// Computes an expression where one value is wanted.

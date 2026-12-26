@@ -4,6 +4,15 @@
 
 ### Added
 
+- `formula::eval::steps(book, sheet, at) -> Vec<Step>`: Excel's Evaluate
+  Formula. Each `Step` is the formula text with the parts already worked out
+  replaced by their values, the `span` of the part worked out next, and its
+  `value`; the last step's value is the result. Left to right, innermost
+  first; a one-cell reference is a step, a range stays for its function;
+  `IF` takes one branch, `IFERROR`/`IFNA` their fallback only when caught;
+  `LET`, `LAMBDA` and the other functions that evaluate their own arguments
+  are one step. The text is printed from the parse tree (no spaces,
+  upper-case names).
 - Custom views (`model::custom_view`): `Spreadsheet::custom_views`
   (`CustomWorkbookView`, `<customWorkbookViews>`: name, GUID, the active
   sheet as a tab index, the other attributes as written) and

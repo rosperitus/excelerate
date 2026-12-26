@@ -16,7 +16,7 @@ pub(crate) mod slicer;
 pub mod slk;
 pub(crate) mod vml;
 pub mod xls;
-mod xls_formula;
+pub(crate) mod xls_formula;
 pub mod xlsb;
 pub mod xlsx;
 pub mod xml2003;

@@ -2108,3 +2108,30 @@ fn functions_of_the_2026_specification() {
         ("BYROW({1,2;3,4},LAMBDA(r,HAS(r,3)))", "{FALSE; TRUE}"),
     ]);
 }
+
+#[test]
+fn a_formula_is_worked_out_one_part_at_a_time() {
+    use excelerate::formula::eval::steps;
+    let mut book = Spreadsheet::new();
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet.set(CellRef::parse("A1").unwrap(), 4.0);
+    sheet.set(
+        CellRef::parse("B1").unwrap(),
+        CellValue::Formula {
+            formula: "SQRT(A1)*10".to_owned(),
+            cached: None,
+        },
+    );
+    let worked: Vec<(String, Value)> = steps(&book, 0, CellRef::parse("B1").unwrap())
+        .into_iter()
+        .map(|s| (s.text[s.span].to_owned(), s.value))
+        .collect();
+    assert_eq!(
+        worked,
+        [
+            ("A1".to_owned(), Value::Number(4.0)),
+            ("SQRT(4)".to_owned(), Value::Number(2.0)),
+            ("2*10".to_owned(), Value::Number(20.0)),
+        ]
+    );
+}

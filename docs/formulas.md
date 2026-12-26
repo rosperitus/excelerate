@@ -141,6 +141,39 @@ assert_eq!(answer, Value::Number(0.6667));
 a thousand expressions against the same book reuses everything it already
 computed.
 
+## Working a formula out step by step
+
+`formula::eval::steps` is Excel's Evaluate Formula: the formula of a cell with
+the part to be worked out next (`span`, the underline) and that part's value,
+then the same formula with the value in its place, until the last step gives
+the result.
+
+```rust
+use excelerate::at;
+use excelerate::formula::{Value, eval::steps};
+use excelerate::model::{CellValue, Spreadsheet};
+
+let mut book = Spreadsheet::new();
+let sheet = book.sheet_mut(0).unwrap();
+sheet.set(at!("A1"), 30.0);
+sheet.set(at!("B1"), CellValue::Formula { formula: "IF(A1>50,1,A1*2)".into(), cached: None });
+
+let underlined: Vec<String> = steps(&book, 0, at!("B1"))
+    .iter()
+    .map(|s| s.text[s.span.clone()].to_owned())
+    .collect();
+assert_eq!(underlined, ["A1", "30>50", "A1", "30*2", "IF(FALSE,1,60)"]);
+# Ok::<(), excelerate::Error>(())
+```
+
+The order is Excel's: left to right, innermost first. A reference to one cell
+shows its value; a reference to several stays for the function that takes it.
+`IF` works out the branch it takes and no other, `IFERROR` and `IFNA` their
+fallback only when caught. `LET`, `LAMBDA` and the other functions that choose
+what to evaluate for themselves are one step each. Cells read are taken at
+their stored results. The text is the formula as the crate prints it from the
+parse tree: spaces are gone and function names are upper case.
+
 ## Parsing without evaluating
 
 ```rust

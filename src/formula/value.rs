@@ -208,7 +208,7 @@ impl From<Result<f64, CellError>> for Value {
 /// This is not the `General` cell format: a formula keeps fifteen significant
 /// digits, so `=1/3&""` is `0.333333333333333`, while the same value displayed
 /// in a cell is cut to eleven.
-fn number_to_text(n: f64) -> String {
+pub(crate) fn number_to_text(n: f64) -> String {
     if n == 0.0 {
         return "0".to_owned();
     }
