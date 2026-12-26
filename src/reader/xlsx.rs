@@ -3262,6 +3262,21 @@ impl SheetReader<'_> {
             | "firstFooter" => {
                 self.header_part = Some(name.to_owned());
             }
+            "ignoredError" => {
+                let flag = |name: &str| attr(e, name).is_some_and(|v| is_true(&v));
+                self.sheet.ignored_errors.push(crate::model::IgnoredError {
+                    sqref: attr(e, "sqref").map(|v| read_sqref(&v)).unwrap_or_default(),
+                    eval_error: flag("evalError"),
+                    two_digit_text_year: flag("twoDigitTextYear"),
+                    number_stored_as_text: flag("numberStoredAsText"),
+                    formula: flag("formula"),
+                    formula_range: flag("formulaRange"),
+                    unlocked_formula: flag("unlockedFormula"),
+                    empty_cell_reference: flag("emptyCellReference"),
+                    list_data_validation: flag("listDataValidation"),
+                    calculated_column: flag("calculatedColumn"),
+                });
+            }
             "rowBreaks" => self.breaks_are_rows = true,
             "colBreaks" => self.breaks_are_rows = false,
             "brk" => {

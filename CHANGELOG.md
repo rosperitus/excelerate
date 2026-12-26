@@ -4,6 +4,13 @@
 
 ### Added
 
+- `Worksheet::ignored_errors`: Excel's Ignore Error (`<ignoredErrors>`), an
+  `IgnoredError` per `<ignoredError>` with its cells and a flag for each
+  error-checking rule (`evalError`, `twoDigitTextYear`,
+  `numberStoredAsText`, `formula`, `formulaRange`, `unlockedFormula`,
+  `emptyCellReference`, `listDataValidation`, `calculatedColumn`). Read and
+  written in xlsx; inserted and removed rows and columns move the cells.
+  xlsb does not write it (`XlsbLoss::IgnoredErrors`), xls neither.
 - `hidden` on `Image`, `Shape`, `Chart` and `ChartEx`: the object is hidden
   from the sheet (`cNvPr hidden`), as the selection pane's eye hides it.
   Read and written in xlsx and xlsb, alone or inside a group; a picture

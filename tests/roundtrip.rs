@@ -2022,3 +2022,47 @@ fn iteration_of_circular_references_survives_every_format_that_says_it() {
     let back = excelerate::reader::ods::read_ods_from(Cursor::new(ods)).unwrap();
     assert_eq!(iteration(&back), None, "ods, off");
 }
+
+#[test]
+fn ignored_errors_survive_and_move_with_the_cells() {
+    use excelerate::model::IgnoredError;
+    let mut book = Spreadsheet::new();
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet.set(at("B2"), "12");
+    sheet.ignored_errors = vec![
+        IgnoredError {
+            sqref: vec![Range::parse("B2:B4").unwrap(), Range::parse("D7").unwrap()],
+            number_stored_as_text: true,
+            ..IgnoredError::default()
+        },
+        IgnoredError {
+            sqref: vec![Range::parse("C1").unwrap()],
+            eval_error: true,
+            formula: true,
+            formula_range: true,
+            unlocked_formula: true,
+            empty_cell_reference: true,
+            list_data_validation: true,
+            calculated_column: true,
+            two_digit_text_year: true,
+            number_stored_as_text: false,
+        },
+    ];
+    let back = cycle(&book);
+    assert_eq!(
+        back.sheet(0).unwrap().ignored_errors,
+        book.sheet(0).unwrap().ignored_errors
+    );
+
+    // A row inserted above moves the cells, and the skipped rules with them.
+    let mut moved = back;
+    excelerate::edit::insert_rows(&mut moved, 0, excelerate::Row::new(0).unwrap(), 1).unwrap();
+    let ignored = &moved.sheet(0).unwrap().ignored_errors;
+    assert_eq!(
+        ignored[0].sqref,
+        vec![Range::parse("B3:B5").unwrap(), Range::parse("D8").unwrap()]
+    );
+    // A deleted row takes a range wholly on it away, and the entry with it.
+    excelerate::edit::remove_rows(&mut moved, 0, excelerate::Row::new(1).unwrap(), 1).unwrap();
+    assert_eq!(moved.sheet(0).unwrap().ignored_errors.len(), 1);
+}

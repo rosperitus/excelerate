@@ -801,6 +801,59 @@ impl ValidationOperator {
     }
 }
 
+/// Error-checking rules skipped on some cells (`<ignoredError>`): what
+/// Excel's Ignore Error on a cell's green triangle writes. Each flag names
+/// one rule of File, Options, Formulas, Error checking rules.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the independent flags of one <ignoredError> element"
+)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct IgnoredError {
+    /// The cells the rules are skipped on.
+    pub sqref: Vec<Range>,
+    /// "Cells containing formulas that result in an error" (`evalError`).
+    pub eval_error: bool,
+    /// "Cells containing years represented as 2 digits"
+    /// (`twoDigitTextYear`).
+    pub two_digit_text_year: bool,
+    /// "Numbers formatted as text or preceded by an apostrophe"
+    /// (`numberStoredAsText`).
+    pub number_stored_as_text: bool,
+    /// "Formulas inconsistent with other formulas in the region"
+    /// (`formula`).
+    pub formula: bool,
+    /// "Formulas which omit cells in a region" (`formulaRange`).
+    pub formula_range: bool,
+    /// "Unlocked cells containing formulas" (`unlockedFormula`).
+    pub unlocked_formula: bool,
+    /// "Formulas referring to empty cells" (`emptyCellReference`).
+    pub empty_cell_reference: bool,
+    /// "Data validation errors" (`listDataValidation`).
+    pub list_data_validation: bool,
+    /// "Inconsistent calculated column formula in tables"
+    /// (`calculatedColumn`).
+    pub calculated_column: bool,
+}
+
+impl IgnoredError {
+    /// The flags by the attribute each is written as, in schema order.
+    #[cfg(feature = "write")]
+    pub(crate) const fn attributes(&self) -> [(&'static str, bool); 9] {
+        [
+            ("evalError", self.eval_error),
+            ("twoDigitTextYear", self.two_digit_text_year),
+            ("numberStoredAsText", self.number_stored_as_text),
+            ("formula", self.formula),
+            ("formulaRange", self.formula_range),
+            ("unlockedFormula", self.unlocked_formula),
+            ("emptyCellReference", self.empty_cell_reference),
+            ("listDataValidation", self.list_data_validation),
+            ("calculatedColumn", self.calculated_column),
+        ]
+    }
+}
+
 /// A restriction on what may be typed into a range of cells.
 ///
 #[expect(
@@ -1768,6 +1821,9 @@ pub struct Worksheet {
     pub view: SheetView,
     /// Restrictions on what may be typed into cells, drop-downs included.
     pub data_validations: Vec<DataValidation>,
+    /// The cells whose error-checking rules Excel was told to skip, its
+    /// Ignore Error (`<ignoredErrors>`), in file order.
+    pub ignored_errors: Vec<IgnoredError>,
     /// Properties of the sheet itself: tab colour, grouping direction.
     pub properties: SheetProperties,
     /// Printing margins.

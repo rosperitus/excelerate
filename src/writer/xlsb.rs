@@ -81,6 +81,12 @@ pub enum XlsbLoss {
         /// The sheet.
         sheet: usize,
     },
+    /// A sheet's skipped error-checking rules (`ignored_errors`), all of
+    /// them: `BrtCellIgnoreEC` is not written.
+    IgnoredErrors {
+        /// The sheet.
+        sheet: usize,
+    },
     /// A chart sheet, written as a worksheet holding its chart: xlsb's
     /// chart sheet is a stream of records this writer does not make.
     ChartSheet {
@@ -163,6 +169,10 @@ pub fn losses(book: &Spreadsheet) -> Vec<XlsbLoss> {
             (
                 !sheet.scenarios.list.is_empty(),
                 XlsbLoss::Scenarios { sheet: index },
+            ),
+            (
+                !sheet.ignored_errors.is_empty(),
+                XlsbLoss::IgnoredErrors { sheet: index },
             ),
             (
                 sheet.kind == crate::model::SheetKind::Chart,

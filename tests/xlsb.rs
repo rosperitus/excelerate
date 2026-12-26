@@ -274,6 +274,9 @@ fn the_losses_of_a_write_are_listed_and_are_what_the_file_lacks() {
         name: "Best".into(),
         ..Scenario::default()
     });
+    sheet
+        .ignored_errors
+        .push(excelerate::model::IgnoredError::default());
     book.defined_names.push(DefinedName {
         name: "Inc".into(),
         sheet: None,
@@ -288,6 +291,7 @@ fn the_losses_of_a_write_are_listed_and_are_what_the_file_lacks() {
             XlsbLoss::Controls { sheet: 0 },
             XlsbLoss::Sparklines { sheet: 0 },
             XlsbLoss::Scenarios { sheet: 0 },
+            XlsbLoss::IgnoredErrors { sheet: 0 },
             XlsbLoss::Formula {
                 sheet: 0,
                 cell: CellRef::parse("A3").unwrap()

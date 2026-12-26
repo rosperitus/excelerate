@@ -236,6 +236,27 @@ suppresses the in-cell arrow when it is `true`. The attribute is named
 `showDropDown`, Excel writes `1` to hide the arrow, and correcting the sense
 here would flip every file that has it.
 
+## Ignored errors
+
+Excel's Ignore Error on a cell's green triangle is `Worksheet::ignored_errors`:
+an `IgnoredError` per `<ignoredError>`, its cells and a flag per error-checking
+rule. Inserted and removed rows and columns move the cells, as for data
+validation. xlsx reads and writes it; xlsb and xls do not, and
+`writer::xlsb::losses` lists it.
+
+```rust
+use excelerate::model::IgnoredError;
+use excelerate::{Range, at};
+# let mut sheet = excelerate::model::Worksheet::new("Sheet1")?;
+
+sheet.ignored_errors.push(IgnoredError {
+    sqref: vec![Range::new(at!("B2"), at!("B40"))],
+    number_stored_as_text: true,
+    ..IgnoredError::default()
+});
+# Ok::<(), excelerate::Error>(())
+```
+
 ## Conditional formats
 
 A rule carries a `DifferentialStyle`, whose every part is an `Option`. A `dxf`

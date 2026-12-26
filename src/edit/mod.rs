@@ -713,6 +713,10 @@ fn move_furniture(sheet: &mut Worksheet, shift: &Shift) {
         p.sqref = p.sqref.iter().filter_map(|&r| shift.range(r)).collect();
         !p.sqref.is_empty()
     });
+    sheet.ignored_errors.retain_mut(|e| {
+        e.sqref = e.sqref.iter().filter_map(|&r| shift.range(r)).collect();
+        !e.sqref.is_empty()
+    });
     sheet.auto_filter = sheet
         .auto_filter
         .take()

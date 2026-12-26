@@ -1905,6 +1905,25 @@ fn print_tail_xml(sheet: &crate::model::Worksheet, outside: &[&crate::model::Hyp
         }
         let _ = write!(s, "</{tag}>");
     }
+    // An entry with no cells is not valid (`sqref` is required non-empty).
+    let ignored: Vec<_> = sheet
+        .ignored_errors
+        .iter()
+        .filter(|e| !e.sqref.is_empty())
+        .collect();
+    if !ignored.is_empty() {
+        s.push_str("<ignoredErrors>");
+        for entry in ignored {
+            let _ = write!(s, r#"<ignoredError sqref="{}""#, sqref(&entry.sqref));
+            for (name, on) in entry.attributes() {
+                if on {
+                    let _ = write!(s, r#" {name}="1""#);
+                }
+            }
+            s.push_str("/>");
+        }
+        s.push_str("</ignoredErrors>");
+    }
     s
 }
 
@@ -3457,7 +3476,7 @@ mod tests {
     }
 
     /// The order `CT_Worksheet` fixes, as far as this writer emits it.
-    const WORKSHEET_ORDER: [&str; 25] = [
+    const WORKSHEET_ORDER: [&str; 26] = [
         "sheetPr",
         "dimension",
         "sheetViews",
@@ -3479,6 +3498,7 @@ mod tests {
         "headerFooter",
         "rowBreaks",
         "colBreaks",
+        "ignoredErrors",
         "drawing",
         "legacyDrawing",
         "picture",
@@ -3560,6 +3580,11 @@ mod tests {
             at: 3,
             max: None,
             manual: true,
+        });
+        sheet.ignored_errors.push(crate::model::IgnoredError {
+            sqref: vec![Range::parse("A1").unwrap()],
+            number_stored_as_text: true,
+            ..crate::model::IgnoredError::default()
         });
         for kind in [
             "http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing",
