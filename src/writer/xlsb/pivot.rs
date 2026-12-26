@@ -19,7 +19,7 @@
 
 use super::{REL, XML_DECL, record, rfx, u32_of, wide};
 use crate::model::pivot::{
-    CacheField, DatePart, Grouping, PivotCache, PivotField, PivotForm, PivotTable,
+    CacheField, DatePart, Grouping, PivotCache, PivotField, PivotForm, PivotSort, PivotTable,
 };
 use crate::model::{Spreadsheet, Worksheet};
 use crate::writer::pivot::{CacheFields, discrete_layout, expand_fields, item_order};
@@ -497,19 +497,7 @@ fn fields(out: &mut Vec<u8>, table: &PivotTable, expanded: &CacheFields<'_>) {
         }
         let mut body = flags.to_le_bytes().to_vec();
         body.extend_from_slice(&0u32.to_le_bytes());
-        // The five drags, then the layout and the order Excel's own field
-        // has; `fShowAllItems` and `fSubtotalAtTop` as the model says.
-        let mut more = 0x0004_801Fu32;
-        if model.show_all {
-            more |= 1 << 5;
-        }
-        if model.form != PivotForm::Tabular {
-            more |= 1 << 6;
-        }
-        if !model.subtotals_below {
-            more |= 1 << 8;
-        }
-        body.extend_from_slice(&more.to_le_bytes());
+        body.extend_from_slice(&layout_flags(&model).to_le_bytes());
         body.extend_from_slice(&10i32.to_le_bytes());
         body.extend_from_slice(&(-1i32).to_le_bytes());
         if let Some(name) = &model.name {
@@ -531,8 +519,14 @@ fn fields(out: &mut Vec<u8>, table: &PivotTable, expanded: &CacheFields<'_>) {
                     .hidden_items
                     .iter()
                     .any(|h| h.eq_ignore_ascii_case(item));
+                // `fHidden`, and `fMissing` for an item the source lost.
+                let missing = expanded
+                    .fields
+                    .get(at)
+                    .is_some_and(|f| f.missing_items.iter().any(|m| m.eq_ignore_ascii_case(item)));
+                let flags = u16::from(hidden) | u16::from(missing) << 3;
                 let mut body = vec![0u8];
-                body.extend_from_slice(&u16::from(hidden).to_le_bytes());
+                body.extend_from_slice(&flags.to_le_bytes());
                 body.extend_from_slice(&u32_of(x));
                 record(out, id::BEGIN_SX_VI, &body);
                 record(out, id::END_SX_VI, &[]);
@@ -549,4 +543,28 @@ fn fields(out: &mut Vec<u8>, table: &PivotTable, expanded: &CacheFields<'_>) {
         record(out, id::END_SX_VD, &[]);
     }
     record(out, id::END_SX_VDS, &[]);
+}
+
+/// The second set of flags of a field's `BrtBeginSXVD`.
+fn layout_flags(model: &PivotField) -> u32 {
+    // The five drags, then the layout and the order Excel's own field
+    // has; `fShowAllItems`, `fSubtotalAtTop` and the sort as the model
+    // says.
+    let mut more = 0x0004_801Fu32;
+    if model.show_all {
+        more |= 1 << 5;
+    }
+    if model.form != PivotForm::Tabular {
+        more |= 1 << 6;
+    }
+    if !model.subtotals_below {
+        more |= 1 << 8;
+    }
+    // `fAutoSort`, and `fAscendSort` for its direction.
+    match model.sort {
+        PivotSort::Manual => {}
+        PivotSort::Ascending => more |= 1 << 12 | 1 << 13,
+        PivotSort::Descending => more |= 1 << 12,
+    }
+    more
 }

@@ -6,7 +6,9 @@
 
 - `PivotField::items` (the order the report shows a field's items in,
   `<item x>` of `<pivotField>`) and `PivotField::sort` (`PivotSort`,
-  `sortType`), read and written in xlsx; xlsb reads and writes the order.
+  `sortType`), read and written in xlsx; xlsb reads and writes the order
+  and the sort (`fAutoSort` and `fAscendSort` of `BrtBeginSXVD`), and an
+  item's `fMissing`.
 - Slicers as a model (`model::slicer`): `Worksheet::slicers` holds the
   frames on a sheet (`Slicer`: name, caption, `show_caption`,
   `column_count`, `row_height`, `style`, the cache shown, the anchor read

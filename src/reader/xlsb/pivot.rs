@@ -12,7 +12,7 @@
 use super::{f64_at, part, records, rfx, u16_at, u32_at, wide_string};
 use crate::model::pivot::{
     CacheField, CacheSource, DataField, DatePart, Grouping, PivotAxis, PivotCache, PivotField,
-    PivotForm, PivotStyleInfo, PivotTable, RangeGroup, Subtotal,
+    PivotForm, PivotSort, PivotStyleInfo, PivotTable, RangeGroup, Subtotal,
 };
 use crate::reader::xlsx::{ReadPivot, Relationship, discrete_groupings, resolve};
 use std::collections::HashMap;
@@ -420,9 +420,13 @@ fn field(body: &[u8]) -> PivotField {
         name: on(29)
             .then(|| wide_string(body, 20).map(|(n, _)| n))
             .flatten(),
-        // ponytail: `fSortAsc` is not read, so a sorted field of an xlsb
-        // reads as manual and keeps its order on refresh; read the bit when
-        // that matters. The items' order comes with the hidden ones.
+        // `fAutoSort`, and `fAscendSort` for its direction. The items'
+        // order comes with the hidden ones.
+        sort: match (more & (1 << 12) != 0, more & (1 << 13) != 0) {
+            (false, _) => PivotSort::Manual,
+            (true, true) => PivotSort::Ascending,
+            (true, false) => PivotSort::Descending,
+        },
         ..PivotField::default()
     }
 }

@@ -758,7 +758,7 @@ fn charts_and_pictures_travel_as_the_drawing_xml_they_are() {
 
 #[test]
 fn pivot_tables_survive_a_round_trip() {
-    use excelerate::model::pivot::{PivotAxis, PivotForm, Subtotal};
+    use excelerate::model::pivot::{PivotAxis, PivotForm, PivotSort, Subtotal};
     let mut book = excelerate::reader::read("tests/fixtures/pivot.xlsx").unwrap();
     // The fixture's cache holds no items; give two fields some, so that a
     // hidden item and a page filter's choice have something to name.
@@ -771,6 +771,9 @@ fn pivot_tables_survive_a_round_trip() {
     table.fields[0].items = vec!["North".into(), "South".into()];
     table.fields[2].items = vec!["2023".into(), "2024".into()];
     table.fields[0].form = PivotForm::Outline;
+    // `fAutoSort` and `fAscendSort` of `BrtBeginSXVD`.
+    table.fields[0].sort = PivotSort::Descending;
+    table.fields[2].sort = PivotSort::Ascending;
     table.fields[2].axis = PivotAxis::Page;
     table.fields[2].page_item = Some("2024".into());
     table.column_fields.clear();
