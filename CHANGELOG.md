@@ -4,6 +4,11 @@
 
 ### Added
 
+- Charts: `DataSource::levels` parses the cache of categories of several
+  levels (`DataSource::Levels`, carried as markup): each level innermost
+  first, as `(point index, label)`, an outer level labelled where its group
+  starts. Points at or past `ptCount` are dropped; malformed markup gives
+  what was read before it broke.
 - `edit::refresh_pivot` (and so `refresh_all_pivots`) lays out again the
   series of every chart whose `pivot_source` names the refreshed report, as
   Excel's pivot chart follows its report: a category per leaf row, a series

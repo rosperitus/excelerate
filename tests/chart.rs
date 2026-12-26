@@ -1996,3 +1996,56 @@ fn renaming_a_sheet_renames_it_in_the_pivot_source_of_a_chart() {
         .unwrap();
     assert_eq!(read.locate(&back), Some((at, table)));
 }
+
+#[test]
+fn categories_of_several_levels_read_from_their_cache() {
+    // `pivot.xlsx`: Excel's pivot chart over two row fields.
+    let book = open("pivot.xlsx");
+    let chart = book
+        .sheets()
+        .iter()
+        .flat_map(|s| &s.charts)
+        .find(|c| c.pivot_source.is_some())
+        .unwrap();
+    let categories = chart.plots[0].series[0].categories.as_ref().unwrap();
+    let levels = categories.levels().expect("categories of several levels");
+    assert_eq!(levels.len(), 2);
+    assert_eq!(levels[0].len(), 6);
+    assert_eq!(levels[0][3], (3, "Зам. нач. отдела".to_owned()));
+    assert_eq!(
+        levels[1],
+        vec![
+            (0, "Администрация".to_owned()),
+            (2, "Бухгалтерия".to_owned())
+        ]
+    );
+    // Not every source has levels.
+    assert_eq!(
+        chart.plots[0].series[0].values.as_ref().unwrap().levels(),
+        None
+    );
+
+    // A point past `ptCount` is not one, nor is one without an index.
+    let markup = concat!(
+        r#"<multiLvlStrRef><multiLvlStrCache><ptCount val="1"/><lvl>"#,
+        r#"<pt idx="0"><v>a</v></pt><pt idx="1"><v>b</v></pt><pt idx="x"/></lvl>"#,
+        r#"<lvl><pt idx="0"><v>&amp;</v></pt></lvl></multiLvlStrCache></multiLvlStrRef>"#
+    );
+    let levels = |markup: &str| {
+        DataSource::Levels {
+            formula: None,
+            markup: markup.into(),
+        }
+        .levels()
+    };
+    assert_eq!(
+        levels(markup),
+        Some(vec![vec![(0, "a".to_owned())], vec![(0, "&".to_owned())]])
+    );
+    // Cut anywhere, the markup does not panic.
+    for end in 0..markup.len() {
+        if markup.is_char_boundary(end) {
+            let _ = levels(&markup[..end]);
+        }
+    }
+}

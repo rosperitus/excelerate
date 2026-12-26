@@ -1010,7 +1010,7 @@ fn numbers(cache: &Node<'_>) -> NumberCache {
     (format, count, points)
 }
 
-fn strings(cache: &Node<'_>) -> (Option<u32>, Vec<(u32, String)>) {
+pub(crate) fn strings(cache: &Node<'_>) -> (Option<u32>, Vec<(u32, String)>) {
     let mut count = None;
     let mut points = Vec::new();
     for child in cache.children() {

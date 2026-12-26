@@ -1503,6 +1503,38 @@ impl DataSource {
         }
     }
 
+    /// The labels cached for categories of several levels, innermost level
+    /// first - city, then region - each as `(point index, label)`.
+    ///
+    /// An outer level holds a label only where its group starts, as Excel
+    /// writes it. A point at or past the cache's `ptCount` is dropped, and
+    /// malformed markup gives what could be read before it broke. `None` for
+    /// any other source.
+    #[must_use]
+    pub fn levels(&self) -> Option<Vec<Vec<(u32, String)>>> {
+        let Self::Levels { markup, .. } = self else {
+            return None;
+        };
+        // What is kept is bounded by the markup itself, never by a count it
+        // states.
+        let root = crate::reader::chart::children(markup).into_iter().next()?;
+        let mut count = None;
+        let mut levels = Vec::new();
+        for child in root.child("multiLvlStrCache")?.children() {
+            match child.name {
+                "ptCount" => count = child.attr("val").and_then(|v| v.parse::<u32>().ok()),
+                "lvl" => levels.push(crate::reader::chart::strings(&child).1),
+                _ => {}
+            }
+        }
+        if let Some(count) = count {
+            for level in &mut levels {
+                level.retain(|(i, _)| *i < count);
+            }
+        }
+        Some(levels)
+    }
+
     /// The cells the data is read from.
     #[must_use]
     pub fn formula(&self) -> Option<&str> {

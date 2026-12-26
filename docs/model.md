@@ -203,7 +203,9 @@ assign.
 `Worksheet::charts` holds one `Chart` per chart frame in the sheet's drawing:
 its name, anchor, title, plots with their series, axes and legend. A series
 reads its cells through a formula (`DataSource::formula`) and keeps the values
-Excel cached next to it. Series fill and line (`ShapeFormat`: none, solid,
+Excel cached next to it; categories of several levels (`DataSource::Levels`)
+stay markup, and `DataSource::levels` parses their cache, innermost level
+first. Series fill and line (`ShapeFormat`: none, solid,
 gradient or pattern), markers, data points, data labels, and a stock chart's
 high-low lines and up/down bars, and the box of the chart, the plot area, the
 title and the legend (`format` on each) are fields of the model, and so are

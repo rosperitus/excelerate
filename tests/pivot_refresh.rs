@@ -333,6 +333,15 @@ fn a_pivot_chart_follows_its_report() {
         )),
         "{markup}"
     );
+    // The same cache, parsed: the leaves first, a label where a group starts.
+    let s = |i: u32, t: &str| (i, t.to_owned());
+    assert_eq!(
+        series[0].categories.as_ref().unwrap().levels(),
+        Some(vec![
+            vec![s(0, "Болт"), s(1, "Гайка"), s(2, "Болт"), s(3, "Гайка")],
+            vec![s(0, "Север"), s(2, "Юг")],
+        ])
+    );
     assert_eq!(series[1].index, 1);
 
     // Written and read back, the chart reads what it was given.
