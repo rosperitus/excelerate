@@ -492,6 +492,10 @@ fn fields(out: &mut Vec<u8>, table: &PivotTable, expanded: &CacheFields<'_>) {
         if model.form == PivotForm::Compact {
             flags |= 1 << 28;
         }
+        if model.name.is_some() {
+            // fDisplayName: `irstName` follows the fixed part.
+            flags |= 1 << 29;
+        }
         let mut body = flags.to_le_bytes().to_vec();
         body.extend_from_slice(&0u32.to_le_bytes());
         // The five drags, then the layout and the order Excel's own field
@@ -509,6 +513,9 @@ fn fields(out: &mut Vec<u8>, table: &PivotTable, expanded: &CacheFields<'_>) {
         body.extend_from_slice(&more.to_le_bytes());
         body.extend_from_slice(&10i32.to_le_bytes());
         body.extend_from_slice(&(-1i32).to_le_bytes());
+        if let Some(name) = &model.name {
+            wide(&mut body, name);
+        }
         record(out, id::BEGIN_SX_VD, &body);
 
         let shared = expanded

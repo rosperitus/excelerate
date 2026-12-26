@@ -581,6 +581,9 @@ fn render_fields(s: &mut String, table: &PivotTable, fields: &CacheFields<'_>) {
         let model = if generated { None } else { table.fields.get(i) };
         let axis = axis_of.get(i).copied().flatten();
         s.push_str("<pivotField");
+        if let Some(name) = model.and_then(|f| f.name.as_deref()) {
+            let _ = write!(s, r#" name="{}""#, escape(name));
+        }
         if let Some(axis) = axis {
             let _ = write!(s, r#" axis="{axis}""#);
         }

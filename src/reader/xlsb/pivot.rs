@@ -414,6 +414,11 @@ fn field(body: &[u8]) -> PivotField {
             PivotForm::Outline
         },
         subtotals_below: more & (1 << 8) == 0,
+        // `irstName` follows `citmAutoShow` and `isxdiAutoShow` when
+        // `fDisplayName` is set.
+        name: on(29)
+            .then(|| wide_string(body, 20).map(|(n, _)| n))
+            .flatten(),
     }
 }
 

@@ -7,7 +7,8 @@ use std::io::{Cursor, Read};
 use excelerate::Range;
 use excelerate::edit::{PivotCaptions, refresh_all_pivots, refresh_pivot};
 use excelerate::model::pivot::{
-    CacheField, CacheSource, DataField, PivotAxis, PivotCache, PivotField, PivotTable, Subtotal,
+    CacheField, CacheSource, DataField, PivotAxis, PivotCache, PivotField, PivotForm, PivotTable,
+    Subtotal,
 };
 use excelerate::model::table::Table;
 use excelerate::model::{Spreadsheet, Worksheet};
@@ -207,4 +208,49 @@ fn what_cannot_be_refreshed() {
     let mut book = sales();
     book.pivot_caches[0].source.name = Some("Nowhere".into());
     assert!(refresh_pivot(&mut book, 1, 0, &PivotCaptions::default()).is_err());
+}
+
+#[test]
+fn a_field_shows_its_own_name() {
+    let mut book = sales();
+    {
+        let table = &mut book.sheet_mut(1).unwrap().pivot_tables[0];
+        table.fields[0].form = PivotForm::Tabular;
+        table.fields[0].name = Some("Area & zone".into());
+        table.fields[1].axis = PivotAxis::Page;
+        table.fields[1].name = Some("Person".into());
+        table.page_fields = vec![1];
+        table.location = Some(Range::parse("B4:D6").unwrap());
+    }
+    let captions = PivotCaptions::default();
+    let range = refresh_pivot(&mut book, 1, 0, &captions).unwrap();
+    let report = grid(&book, 1, range);
+    assert_eq!(report[1][0], "Area & zone", "{report:?}");
+    // The value fields keep their captions.
+    assert_eq!(report[1][1], "Sum of Units", "{report:?}");
+    let page = Range::parse("B2:C2").unwrap();
+    assert_eq!(grid(&book, 1, page), [["Person", "(All)"]]);
+
+    let names = |book: &Spreadsheet| -> Vec<Option<String>> {
+        book.sheet(1).unwrap().pivot_tables[0]
+            .fields
+            .iter()
+            .map(|f| f.name.clone())
+            .collect()
+    };
+    let want = names(&book);
+    let mut bytes = Vec::new();
+    write_xlsx_to(&book, Cursor::new(&mut bytes)).unwrap();
+    let mut text_back = read_xlsx_from(Cursor::new(bytes)).unwrap();
+    assert_eq!(names(&text_back), want);
+    let mut bytes = Vec::new();
+    excelerate::writer::write_xlsb_to(&book, Cursor::new(&mut bytes)).unwrap();
+    let mut binary_back = excelerate::reader::xlsb::read_xlsb_from(Cursor::new(bytes)).unwrap();
+    assert_eq!(names(&binary_back), want);
+    // Laid out again, the report and its filter are where they were.
+    for back in [&mut text_back, &mut binary_back] {
+        let again = refresh_pivot(back, 1, 0, &captions).unwrap();
+        assert_eq!(grid(back, 1, again), report);
+        assert_eq!(grid(back, 1, page), [["Person", "(All)"]]);
+    }
 }

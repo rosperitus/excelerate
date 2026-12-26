@@ -140,6 +140,11 @@ pub struct PivotField {
     /// Whether its subtotals stand under each group rather than on the
     /// group's own first row. The tabular form always puts them under.
     pub subtotals_below: bool,
+    /// The name the field is shown by in the report, as `<pivotField
+    /// name>`: Excel's Field Settings, Custom Name. `None` shows the cache
+    /// field's name, the source column's heading. A value field's caption
+    /// is its own, in [`DataField::name`].
+    pub name: Option<String>,
 }
 
 /// Excel's Report Layout for a row field: the attributes `compact` and

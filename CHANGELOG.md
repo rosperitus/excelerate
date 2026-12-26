@@ -24,6 +24,13 @@
   element stayed in `markup` and a program could not see or change it.
   A struct literal naming every field of `Title` or `Legend` needs the new
   field, or `..Default::default()`.
+- Pivot tables: `PivotField::name`, the name a field is shown by (Excel's
+  Field Settings, Custom Name), read from and written to `<pivotField name>`
+  and xlsb's `irstName` of `BrtBeginSXVD`. `edit::refresh_pivot` puts it
+  over the field's labels and on its page filter row in place of the
+  source column's heading; a value field keeps its own caption. A struct
+  literal naming every field of `PivotField` needs the new one, or
+  `..Default::default()`.
 
 ### Fixed
 

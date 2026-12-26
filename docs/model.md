@@ -395,7 +395,9 @@ Items" too) leave their records out, and a grouping of chosen items
 field under its group's label. Page filters stand above the report, a row
 each with the field's name and the item it shows ("(All)", "(Multiple
 Items)", or the item), and a blank row under them; a report too near the
-top of the sheet moves down to make room, as in Excel.
+top of the sheet moves down to make room, as in Excel. A field with a name
+of its own (`PivotField::name`, Excel's Custom Name) shows it over its labels
+and on its page filter row; a value field's caption is `DataField::name`.
 
 ```rust
 # use excelerate::Range;

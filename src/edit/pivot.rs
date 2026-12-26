@@ -435,7 +435,12 @@ pub fn refresh_pivot(
     let cache = &mut book.pivot_caches[cache_at];
     let old_fields = std::mem::take(&mut cache.fields);
     let fields = cache_fields_after(old_fields, names, shared, &data, epoch);
-    let field_names: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
+    // A page filter's label is the field's own name when it has one.
+    let field_names: Vec<String> = fields
+        .iter()
+        .map(|f| f.name.clone())
+        .chain(def.fields.iter().filter_map(|f| f.name.clone()))
+        .collect();
     cache.fields = fields;
 
     let ws = book
@@ -593,10 +598,12 @@ fn expand_axis(
             .get(f)
             .map_or(PivotForm::Compact, |field| field.form);
         let below = def.fields.get(f).is_some_and(|field| field.subtotals_below);
+        // The field's own name, as Field Settings set it, else its heading.
         let own_header = || {
-            names
+            def.fields
                 .get(f)
-                .cloned()
+                .and_then(|field| field.name.clone())
+                .or_else(|| names.get(f).cloned())
                 .unwrap_or_else(|| captions.values.clone())
         };
         let slot = |column, header| Slot {
@@ -803,10 +810,11 @@ fn page_cells(
         .zip(&plans.pages)
         .filter_map(|(&p, &column)| {
             let p = usize::try_from(p).ok()?;
-            let name = names
-                .get(p)
-                .or_else(|| cache_fields.get(p).map(|f| &f.name))?;
             let field = def.fields.get(p);
+            let name = field
+                .and_then(|f| f.name.as_ref())
+                .or_else(|| names.get(p))
+                .or_else(|| cache_fields.get(p).map(|f| &f.name))?;
             let shown = match field.and_then(|f| f.page_item.as_deref()) {
                 Some(wanted) => data
                     .get(column)

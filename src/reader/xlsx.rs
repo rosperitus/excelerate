@@ -1342,6 +1342,7 @@ fn read_pivot_table<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, path: &str) ->
                             PivotForm::Outline
                         },
                         subtotals_below: !attr(e, "subtotalTop").is_none_or(|v| is_true(&v)),
+                        name: attr(e, "name"),
                     });
                 }
                 // Only a field's `<items>` hold `<item>`.
