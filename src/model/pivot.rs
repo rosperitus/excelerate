@@ -146,6 +146,49 @@ pub struct PivotField {
     /// field's name, the source column's heading. A value field's caption
     /// is its own, in [`DataField::name`].
     pub name: Option<String>,
+    /// Its items in the order the report shows them, as text, the way
+    /// `hidden_items` names them: `<item x>` of `<pivotField>` in the file's
+    /// order. Empty for a field that has none yet, which a refresh then
+    /// sorts. A refresh of a [`PivotSort::Manual`] field keeps them in their
+    /// places and adds new items last, as Excel does.
+    pub items: Vec<String>,
+    /// How a refresh orders its items: `sortType` of `<pivotField>`.
+    pub sort: PivotSort,
+}
+
+/// How a field's items are ordered: `sortType` of `<pivotField>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PivotSort {
+    /// As the user left them; new items go last. A new field's items start
+    /// sorted ascending. Excel's default.
+    #[default]
+    Manual,
+    /// A to Z, months and weekdays in the calendar's order.
+    Ascending,
+    /// Z to A.
+    Descending,
+}
+
+impl PivotSort {
+    /// The value of `sortType`; anything unknown is manual.
+    #[must_use]
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "ascending" => Self::Ascending,
+            "descending" => Self::Descending,
+            _ => Self::Manual,
+        }
+    }
+
+    /// The value of `sortType`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Ascending => "ascending",
+            Self::Descending => "descending",
+        }
+    }
 }
 
 /// Excel's Report Layout for a row field: the attributes `compact` and

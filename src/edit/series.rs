@@ -8,7 +8,7 @@ use crate::model::{Cell, CellValue, Spreadsheet};
 use crate::style::format::is_date_format;
 
 /// The lists Excel continues by name: "Jan" goes on to "Feb", "Пн" to "Вт".
-const LISTS: [&[&str]; 8] = [
+pub(super) const LISTS: [&[&str]; 8] = [
     &[
         "January",
         "February",

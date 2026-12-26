@@ -420,3 +420,60 @@ fn a_renamed_sheet_keeps_its_reports_on_the_slicer() {
         "{cache}"
     );
 }
+
+#[test]
+fn a_refresh_keeps_the_order_of_the_items() {
+    use excelerate::edit::{PivotCaptions, refresh_pivot, select_slicer_items, slicer_items};
+    let mut book = open("chart1.xlsx");
+    let control = book
+        .sheets()
+        .iter()
+        .position(|s| s.title() == "Control")
+        .unwrap();
+    let table = book
+        .sheet(control)
+        .unwrap()
+        .pivot_tables
+        .iter()
+        .position(|t| t.name == "PivotTable1")
+        .unwrap();
+    let months = [
+        "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+    ];
+    let labels = |b: &Spreadsheet| -> Vec<String> {
+        slicer_items(b, 0)
+            .unwrap()
+            .into_iter()
+            .map(|(l, _)| l)
+            .collect()
+    };
+    assert_eq!(labels(&book), months);
+    // The row labels the report shows, top down.
+    let rows = |b: &Spreadsheet| -> Vec<String> {
+        let ws = b.sheet(control).unwrap();
+        let area = ws.pivot_tables[table].location.unwrap();
+        (area.start.row.one_based() + 1..area.end.row.one_based())
+            .map(|r| b.formatted_at(control, r, area.start.col.one_based()))
+            .collect()
+    };
+
+    let captions = PivotCaptions::default();
+    refresh_pivot(&mut book, control, table, &captions).unwrap();
+    // Excel's file lists the months in the calendar's order, its report
+    // shows APR, MAY and JUN: a refresh keeps both.
+    let cache = book.sheet(control).unwrap().pivot_tables[table].cache_id;
+    let cache = book.pivot_caches.iter().find(|c| c.id == cache).unwrap();
+    assert_eq!(cache.fields[1].shared_items, months);
+    assert_eq!(rows(&book), ["APR", "MAY", "JUN"]);
+    assert_eq!(labels(&book), months);
+
+    select_slicer_items(&mut book, 0, &["MAR", "JUL", "FEB"], &captions).unwrap();
+    let pressed = slicer_items(&book, 0).unwrap();
+    let pressed: Vec<(&str, bool)> = pressed.iter().map(|(l, s)| (l.as_str(), *s)).collect();
+    let wanted: Vec<(&str, bool)> = months
+        .iter()
+        .map(|&m| (m, ["FEB", "MAR", "JUL"].contains(&m)))
+        .collect();
+    assert_eq!(pressed, wanted);
+    assert_eq!(rows(&book), ["FEB", "MAR", "JUL"]);
+}

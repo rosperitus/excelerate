@@ -16,9 +16,14 @@
 //! - a grand total row when `column_grand_totals`, a grand total column when
 //!   `row_grand_totals`, which is how Excel reads the two flags.
 //!
-//! Items sort ascending the way Excel's pivot sorts them: numbers, then text
-//! without regard to case, then `FALSE`/`TRUE`, then errors, blanks last.
-//! Text items that differ only in case are one item, spelled as first seen.
+//! A field keeps the order of its items ([`PivotField::items`]) and new ones
+//! go last, as Excel's refresh does; a field with none yet, or one sorted
+//! by [`PivotSort`], sorts them ascending the way Excel's pivot does:
+//! numbers, then text without regard to case - months and weekdays first,
+//! in the calendar's order, as Excel's built-in custom lists put them -
+//! then `FALSE`/`TRUE`, then errors, blanks last. Text items that differ
+//! only in case are one item, spelled as first seen. The cache's shared
+//! items keep their places too: a slicer's items point at them by index.
 //!
 //! A **calculated field** works on any axis: in the values area its
 //! formula is applied to the sums of the fields it names, as Excel does, on
@@ -55,11 +60,13 @@
 //! lays the report out again on open anyway, as the writer marks the cache
 //! `refreshOnLoad`.
 
+use super::series::LISTS;
 use crate::coordinate::{CellRef, Col, Range, Row};
 use crate::error::{CellError, Error, Result};
 use crate::model::chart::{ChartText, DataSource};
 use crate::model::pivot::{
-    CacheField, DatePart, PivotAxis, PivotField, PivotForm, PivotTable, RangeGroup, Subtotal,
+    CacheField, DatePart, PivotAxis, PivotField, PivotForm, PivotSort, PivotTable, RangeGroup,
+    Subtotal,
 };
 use crate::model::{CellValue, Spreadsheet, Worksheet};
 use crate::shared::date::{self, Epoch};
@@ -416,10 +423,11 @@ pub fn refresh_pivot(
     // The axes as the report lays them out: a grouped field contributes one
     // level per part, senior first, or one span level; the columns they
     // need grow onto `data`.
-    let plans = Plans::build(&def, &cache_fields, &names, captions, epoch, &mut data);
+    let mut plans = Plans::build(&def, &cache_fields, &names, captions, epoch, &mut data);
+    plans.order(&mut def, &cache_fields, &data, epoch);
 
     // The page filters, and the cache's items for every field on an axis.
-    let shared = shared_items(&on_axis, &cache_fields, &data, count);
+    let shared = shared_items(&on_axis, &cache_fields, &data, count, epoch);
     let kept = filter(&mut def, &plans, &data, height, epoch);
 
     let layout = Layout::new(&def, &plans, &data, &kept);
@@ -745,6 +753,9 @@ struct Plans {
     /// Each page field's own level column, in the order the definition
     /// lists the fields.
     pages: Vec<usize>,
+    /// Per column of the data, each record's place in the order its field
+    /// shows its items; empty for a column sorted as items compare.
+    ranks: Vec<Vec<u32>>,
 }
 
 impl Plans {
@@ -792,6 +803,64 @@ impl Plans {
             col_list,
             col_subtotals,
             pages,
+            ranks: Vec::new(),
+        }
+    }
+
+    /// Orders the items of each plain field on the rows or the columns as
+    /// its definition says (see [`PivotField::items`]), and records the
+    /// order in the definition.
+    fn order(
+        &mut self,
+        def: &mut PivotTable,
+        cache_fields: &[CacheField],
+        data: &[Vec<Item>],
+        epoch: Epoch,
+    ) {
+        self.ranks = vec![Vec::new(); data.len()];
+        // A page filter's items are listed too, for its drop-down.
+        let pages = def
+            .page_fields
+            .iter()
+            .zip(&self.pages)
+            .filter_map(|(&f, &column)| Some((usize::try_from(f).ok()?, column)));
+        let slots: Vec<(usize, usize)> = self
+            .rows
+            .iter()
+            .chain(&self.cols)
+            .map(|slot| (slot.field, slot.column))
+            .chain(pages)
+            .collect();
+        for (f, at) in slots {
+            let (Some(field), Some(column)) = (def.fields.get_mut(f), data.get(f)) else {
+                continue;
+            };
+            // A grouping's levels keep their own order, which the file
+            // writes from the grouping.
+            if at != f || cache_fields.get(f).is_some_and(|c| c.grouping.is_some()) {
+                field.items.clear();
+                continue;
+            }
+            let shown = match field.sort {
+                PivotSort::Manual => arranged(column, &field.items, epoch),
+                PivotSort::Ascending => arranged(column, &[], epoch),
+                PivotSort::Descending => {
+                    let mut items = arranged(column, &[], epoch);
+                    items.reverse();
+                    items
+                }
+            };
+            let mut sorted: Vec<(&Item, u32)> = shown.iter().zip(0..).collect();
+            sorted.sort_by(|a, b| a.0.cmp(b.0));
+            self.ranks[f] = column
+                .iter()
+                .map(|item| {
+                    sorted
+                        .binary_search_by(|(other, _)| other.cmp(item))
+                        .map_or(u32::MAX, |at| sorted[at].1)
+                })
+                .collect();
+            field.items = shown.iter().map(Item::text).collect();
         }
     }
 }
@@ -1190,12 +1259,14 @@ fn discrete_columns(data: &mut [Vec<Item>], fields: &[CacheField], epoch: Epoch)
 
 /// The cache's shared items for every field on an axis, and for the base of
 /// each grouping of chosen items: it lists the base's items by place, so the
-/// base keeps them even off the report.
+/// base keeps them even off the report. The items the cache had keep their
+/// places, which is what a slicer's items point at; new ones follow.
 fn shared_items(
     on_axis: &[usize],
     fields: &[CacheField],
     data: &[Vec<Item>],
     count: usize,
+    epoch: Epoch,
 ) -> Vec<Vec<String>> {
     let mut shared = vec![Vec::new(); count];
     let bases = fields
@@ -1209,18 +1280,69 @@ fn shared_items(
         .filter_map(|p| usize::try_from(p).ok());
     for f in on_axis.iter().copied().chain(bases) {
         if let (Some(slot), Some(column)) = (shared.get_mut(f), data.get(f)) {
-            *slot = items_of(column);
+            let before = fields.get(f).map_or(&[][..], |c| c.shared_items.as_slice());
+            *slot = arranged(column, before, epoch)
+                .iter()
+                .map(Item::text)
+                .collect();
         }
     }
     shared
 }
 
-/// A field's distinct items in order, as text, blanks left out.
-fn items_of(column: &[Item]) -> Vec<String> {
+/// A column's distinct items, blanks left out: those `before` names first,
+/// in its order, and the rest after them ascending, as Excel lists a new
+/// field's items - months and weekdays in the calendar's order, ahead of
+/// other text. An item `before` names that the column no longer has is
+/// dropped.
+fn arranged(column: &[Item], before: &[String], epoch: Epoch) -> Vec<Item> {
     let mut items: Vec<&Item> = column.iter().filter(|i| !i.is_blank()).collect();
     items.sort_by(|a, b| a.cmp(b));
     items.dedup_by(|a, b| a.cmp(b) == Ordering::Equal);
-    items.iter().map(|i| i.text()).collect()
+    items.sort_by_key(|i| (i.rank(), listed(i)));
+    if !before.is_empty() {
+        // Looked up as `same_item` compares: text without regard to case,
+        // numbers by value, dates spelled the cache's way included.
+        let mut texts = std::collections::HashMap::new();
+        let mut numbers = std::collections::HashMap::new();
+        for (at, text) in before.iter().enumerate().rev() {
+            texts.insert(text.to_lowercase(), at);
+            if let Some(n) = text.parse::<f64>().ok().or_else(|| iso_serial(text, epoch)) {
+                numbers.insert(n.to_bits(), at);
+            }
+        }
+        items.sort_by_key(|i| {
+            match i {
+                Item::Number(n) => numbers.get(&n.to_bits()),
+                _ => texts.get(&i.text().to_lowercase()),
+            }
+            .copied()
+            .unwrap_or(before.len())
+        });
+    }
+    items.into_iter().cloned().collect()
+}
+
+/// An item's place in the lists Excel sorts by before the alphabet (its
+/// built-in custom lists), `usize::MAX` for one in none.
+fn listed(item: &Item) -> usize {
+    let Item::Text(text) = item else {
+        return usize::MAX;
+    };
+    let text = text.to_lowercase();
+    LISTS
+        .iter()
+        .find_map(|list| {
+            let at = list.iter().position(|l| l.to_lowercase() == text)?;
+            // Excel's English weekday lists start on Sunday, the Russian
+            // ones on Monday, as `LISTS` does. Months come before days.
+            Some(match list.len() {
+                12 => at,
+                _ if list[0].starts_with("Mon") => 12 + (at + 1) % list.len(),
+                _ => 12 + at,
+            })
+        })
+        .unwrap_or(usize::MAX)
 }
 
 fn bad(message: String) -> Error {
@@ -2526,6 +2648,8 @@ impl Entry {
 struct Axis<'a> {
     fields: &'a [i32],
     data: &'a [Vec<Item>],
+    /// [`Plans::ranks`].
+    ranks: &'a [Vec<u32>],
     subtotals: Vec<bool>,
     /// Per level, whether a group opens with a row of its own and, if so,
     /// whether its subtotal stands there rather than under it.
@@ -2540,7 +2664,7 @@ impl Axis<'_> {
         subtotals: &[bool],
         heads: &[Option<bool>],
         values: usize,
-        data: &[Vec<Item>],
+        (data, ranks): (&[Vec<Item>], &[Vec<u32>]),
         records: &[usize],
         grand: bool,
     ) -> Vec<Entry> {
@@ -2556,6 +2680,7 @@ impl Axis<'_> {
         let mut axis = Axis {
             fields,
             data,
+            ranks,
             subtotals,
             heads,
             values,
@@ -2597,9 +2722,14 @@ impl Axis<'_> {
             return;
         };
         let column = &self.data[field];
+        let rank = |r: usize| self.ranks.get(field).and_then(|k| k.get(r)).copied();
         let mut sorted = records;
         // Stable, so each group's first record is its first in the source.
-        sorted.sort_by(|&a, &b| column[a].cmp(&column[b]));
+        sorted.sort_by(|&a, &b| {
+            rank(a)
+                .cmp(&rank(b))
+                .then_with(|| column[a].cmp(&column[b]))
+        });
         let groups: Vec<Vec<usize>> = sorted
             .chunk_by(|&a, &b| column[a].cmp(&column[b]) == Ordering::Equal)
             .map(<[usize]>::to_vec)
@@ -2679,7 +2809,7 @@ impl Layout {
             &plans.row_subtotals,
             &heads,
             values,
-            data,
+            (data, &plans.ranks),
             kept,
             def.column_grand_totals,
         );
@@ -2688,15 +2818,15 @@ impl Layout {
             &plans.col_subtotals,
             &[],
             values,
-            data,
+            (data, &plans.ranks),
             kept,
             def.row_grand_totals,
         );
         if values == 0 && plans.col_list.is_empty() {
             cols.clear();
         }
-        let leaf_of = leaves(&plans.col_list, data, kept, height);
-        let row_leaf_of = leaves(&plans.row_list, data, kept, height);
+        let leaf_of = leaves(&plans.col_list, (data, &plans.ranks), kept, height);
+        let row_leaf_of = leaves(&plans.row_list, (data, &plans.ranks), kept, height);
         let spans = cols
             .iter()
             .map(|c| {
@@ -2914,11 +3044,17 @@ fn of_sums(
 /// Each record's place among an axis's leaves without the values field:
 /// records grouped by the items of the real fields, in the order the report
 /// shows them. `usize::MAX` for a record no leaf holds.
-fn leaves(fields: &[i32], data: &[Vec<Item>], kept: &[usize], height: usize) -> Vec<usize> {
+fn leaves(
+    fields: &[i32],
+    (data, ranks): (&[Vec<Item>], &[Vec<u32>]),
+    kept: &[usize],
+    height: usize,
+) -> Vec<usize> {
     let real: Vec<i32> = fields.iter().copied().filter(|&x| x != VALUES).collect();
     let mut axis = Axis {
         fields: &real,
         data,
+        ranks,
         subtotals: vec![false; real.len()],
         heads: &[],
         values: 0,

@@ -4,6 +4,9 @@
 
 ### Added
 
+- `PivotField::items` (the order the report shows a field's items in,
+  `<item x>` of `<pivotField>`) and `PivotField::sort` (`PivotSort`,
+  `sortType`), read and written in xlsx; xlsb reads and writes the order.
 - Slicers as a model (`model::slicer`): `Worksheet::slicers` holds the
   frames on a sheet (`Slicer`: name, caption, `show_caption`,
   `column_count`, `row_height`, `style`, the cache shown, the anchor read
@@ -121,6 +124,15 @@
 
 ### Fixed
 
+- `edit::refresh_pivot` keeps the order of a field's items, as Excel's
+  refresh does: the report shows them where they were, new items go last,
+  gone ones are dropped, and the cache's shared items keep their places -
+  so a slicer's buttons (which point at them by index) no longer reorder
+  after a refresh or `edit::select_slicer_items`. Before, every refresh
+  sorted them, putting `JAN`…`DEC` in alphabetical order. A field with no
+  items yet, or one sorted ascending or descending, is sorted; months and
+  weekdays (English and Russian, full and short) sort in the calendar's
+  order, as Excel's built-in custom lists put them.
 - Pivot tables: items unticked in a field off the report
   (`PivotField::hidden_items`, as a slicer on the field leaves them) filter
   the report in `edit::refresh_pivot`, and a changed report writes them

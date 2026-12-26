@@ -419,6 +419,10 @@ fn field(body: &[u8]) -> PivotField {
         name: on(29)
             .then(|| wide_string(body, 20).map(|(n, _)| n))
             .flatten(),
+        // ponytail: `fSortAsc` is not read, so a sorted field of an xlsb
+        // reads as manual and keeps its order on refresh; read the bit when
+        // that matters. The items' order comes with the hidden ones.
+        ..PivotField::default()
     }
 }
 

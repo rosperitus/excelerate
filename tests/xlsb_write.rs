@@ -767,6 +767,9 @@ fn pivot_tables_survive_a_round_trip() {
     let sheet = book.sheet_mut(0).unwrap();
     let table = &mut sheet.pivot_tables[0];
     table.fields[0].hidden_items = vec!["South".into()];
+    // A read gives back the order the file lists the items in.
+    table.fields[0].items = vec!["North".into(), "South".into()];
+    table.fields[2].items = vec!["2023".into(), "2024".into()];
     table.fields[0].form = PivotForm::Outline;
     table.fields[2].axis = PivotAxis::Page;
     table.fields[2].page_item = Some("2024".into());

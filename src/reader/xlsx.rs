@@ -21,7 +21,7 @@ use crate::error::{CellError, Error, Result};
 use crate::model::chart::{Chart, ChartEx, ChartExOrigin, ChartOrigin};
 use crate::model::pivot::{
     CacheField, CacheSource, DataField, DatePart, Grouping, PivotAxis, PivotCache, PivotField,
-    PivotForm, PivotOrigin, PivotStyleInfo, PivotTable, RangeGroup, Subtotal,
+    PivotForm, PivotOrigin, PivotSort, PivotStyleInfo, PivotTable, RangeGroup, Subtotal,
 };
 use crate::model::protection::PasswordAttrs;
 use crate::model::table::{Table, TableColumn, TableStyle};
@@ -1341,8 +1341,8 @@ pub(crate) struct ReadPivot {
 }
 
 impl ReadPivot {
-    /// The page filters' items and the hidden ones, as text out of the
-    /// cache's shared items.
+    /// The page filters' items, the hidden ones and the order of them all,
+    /// as text out of the cache's shared items.
     pub(crate) fn resolve(
         mut self,
         caches: &[(PivotCache, Vec<Vec<Option<String>>>)],
@@ -1369,8 +1369,10 @@ impl ReadPivot {
                 .filter(|&&(_, hidden)| hidden)
                 .filter_map(|&(x, _)| text(field, x?))
                 .collect();
+            let order = items.iter().filter_map(|&(x, _)| text(field, x?)).collect();
             if let Some(f) = self.table.fields.get_mut(field) {
                 f.hidden_items = hidden;
+                f.items = order;
             }
         }
         self.table
@@ -1431,6 +1433,10 @@ fn read_pivot_table<R: Read + Seek>(zip: &mut zip::ZipArchive<R>, path: &str) ->
                         },
                         subtotals_below: !attr(e, "subtotalTop").is_none_or(|v| is_true(&v)),
                         name: attr(e, "name"),
+                        items: Vec::new(),
+                        sort: attr(e, "sortType")
+                            .map(|v| PivotSort::parse(&v))
+                            .unwrap_or_default(),
                     });
                 }
                 // Only a field's `<items>` hold `<item>`.

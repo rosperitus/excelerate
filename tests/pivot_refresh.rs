@@ -352,3 +352,69 @@ fn a_pivot_chart_follows_its_report() {
     assert_eq!(again.plots[0].series[1].values, series[1].values);
     assert_eq!(again.plots[0].series[0].categories, series[0].categories);
 }
+
+#[test]
+fn a_refresh_keeps_the_items_where_they_were() {
+    use excelerate::model::pivot::PivotSort;
+    let mut book = sales();
+    let captions = PivotCaptions::default();
+    // The row labels, between the two header rows and the grand total.
+    let labels = |book: &mut Spreadsheet| {
+        let range = refresh_pivot(book, 1, 0, &captions).unwrap();
+        let rows = grid(book, 1, range);
+        rows[2..rows.len() - 1]
+            .iter()
+            .map(|r| r[0].clone())
+            .collect::<Vec<_>>()
+    };
+    // A new field is sorted.
+    assert_eq!(labels(&mut book), ["East", "West", "(blank)"]);
+    assert_eq!(
+        book.sheet(1).unwrap().pivot_tables[0].fields[0].items,
+        ["East", "West"]
+    );
+    // A new item goes last, in the report and in the cache.
+    book.sheet_mut(0).unwrap().set_at(6, 1, "Central").unwrap();
+    assert_eq!(labels(&mut book), ["East", "West", "Central"]);
+    assert_eq!(
+        book.pivot_caches[0].fields[0].shared_items,
+        ["East", "West", "Central"]
+    );
+    // Items moved by hand stay where they were put; one that is gone is
+    // dropped.
+    book.sheet_mut(1).unwrap().pivot_tables[0].fields[0].items = vec![
+        "West".into(),
+        "North".into(),
+        "Central".into(),
+        "East".into(),
+    ];
+    assert_eq!(labels(&mut book), ["West", "Central", "East"]);
+    // A sorted field is sorted again.
+    book.sheet_mut(1).unwrap().pivot_tables[0].fields[0].sort = PivotSort::Ascending;
+    assert_eq!(labels(&mut book), ["Central", "East", "West"]);
+    book.sheet_mut(1).unwrap().pivot_tables[0].fields[0].sort = PivotSort::Descending;
+    assert_eq!(labels(&mut book), ["West", "East", "Central"]);
+    let written = {
+        let mut bytes = Vec::new();
+        write_xlsx_to(&book, Cursor::new(&mut bytes)).unwrap();
+        read_xlsx_from(Cursor::new(bytes)).unwrap()
+    };
+    let field = &written.sheet(1).unwrap().pivot_tables[0].fields[0];
+    assert_eq!(field.sort, PivotSort::Descending);
+    assert_eq!(field.items, ["West", "East", "Central"]);
+}
+
+#[test]
+fn a_new_field_lists_months_and_days_as_the_calendar_does() {
+    let mut book = sales();
+    for (r, name) in (2..).zip(["Mar", "tue", "January", "Sun", "Feb"]) {
+        book.sheet_mut(0).unwrap().set_at(r, 1, name).unwrap();
+    }
+    let range = refresh_pivot(&mut book, 1, 0, &PivotCaptions::default()).unwrap();
+    let rows = grid(&book, 1, range);
+    let labels: Vec<&str> = rows[2..rows.len() - 1]
+        .iter()
+        .map(|r| r[0].as_str())
+        .collect();
+    assert_eq!(labels, ["January", "Feb", "Mar", "Sun", "tue"]);
+}

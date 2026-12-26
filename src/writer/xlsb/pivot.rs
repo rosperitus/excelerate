@@ -22,7 +22,7 @@ use crate::model::pivot::{
     CacheField, DatePart, Grouping, PivotCache, PivotField, PivotForm, PivotTable,
 };
 use crate::model::{Spreadsheet, Worksheet};
-use crate::writer::pivot::{CacheFields, discrete_layout, expand_fields};
+use crate::writer::pivot::{CacheFields, discrete_layout, expand_fields, item_order};
 
 mod id {
     pub const BEGIN_PIVOT_CACHE_DEF: u16 = 179;
@@ -370,13 +370,12 @@ fn filters_and_values(
             let item = usize::try_from(field)
                 .ok()
                 .and_then(|f| {
-                    let wanted = table.fields.get(f)?.page_item.as_deref()?;
-                    let at = cache
-                        .fields
-                        .get(f)?
-                        .shared_items
+                    let model = table.fields.get(f)?;
+                    let wanted = model.page_item.as_deref()?;
+                    let shared = &cache.fields.get(f)?.shared_items;
+                    let at = item_order(Some(model), shared)
                         .iter()
-                        .position(|i| i == wanted)?;
+                        .position(|&x| shared[x] == wanted)?;
                     u32::try_from(at).ok()
                 })
                 .unwrap_or(0x0010_00FE);
@@ -526,7 +525,8 @@ fn fields(out: &mut Vec<u8>, table: &PivotTable, expanded: &CacheFields<'_>) {
         let items = shared.len() + usize::from(model.default_subtotal);
         if placed && items > 0 {
             record(out, id::BEGIN_SX_VIS, &u32_of(items));
-            for (x, item) in shared.iter().enumerate() {
+            for x in item_order(Some(&model), shared) {
+                let item = &shared[x];
                 let hidden = model
                     .hidden_items
                     .iter()

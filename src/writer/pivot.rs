@@ -12,7 +12,9 @@ use super::image::{free_path, set_attribute};
 use super::xlsx::relative_target;
 use super::xmlesc::escape;
 use crate::error::{Error, Result};
-use crate::model::pivot::{CacheField, Grouping, PivotCache, PivotForm, PivotTable};
+use crate::model::pivot::{
+    CacheField, Grouping, PivotCache, PivotField, PivotForm, PivotSort, PivotTable,
+};
 use crate::model::{Attachment, Spreadsheet};
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -492,16 +494,15 @@ fn render_table(table: &PivotTable, cache: &PivotCache) -> String {
             // A grouped field's filter sits on its senior-most level.
             let written = fields.slots_of(fld).first().copied().unwrap_or(fld);
             let _ = write!(s, r#"<pageField fld="{written}""#);
-            // The field's items are its shared items in order, so the item's
-            // place among those is its index.
+            // The item's index is its place among the field's items, in the
+            // order `render_fields` lists them.
             let at = usize::try_from(fld).ok().and_then(|f| {
-                let wanted = table.fields.get(f)?.page_item.as_deref()?;
-                cache
-                    .fields
-                    .get(f)?
-                    .shared_items
+                let model = table.fields.get(f)?;
+                let wanted = model.page_item.as_deref()?;
+                let shared = &cache.fields.get(f)?.shared_items;
+                item_order(Some(model), shared)
                     .iter()
-                    .position(|i| i == wanted)
+                    .position(|&x| shared[x] == wanted)
             });
             if let Some(at) = at {
                 let _ = write!(s, r#" item="{at}""#);
@@ -557,6 +558,24 @@ fn render_table(table: &PivotTable, cache: &PivotCache) -> String {
 
 /// `<pivotFields>`: one per cache field as the file spells them, placed on
 /// the axis the report's lists put it on.
+/// The indexes of `shared` in the order the report shows them: the field's
+/// own order first, then any item it does not name, in the cache's order.
+pub(super) fn item_order(model: Option<&PivotField>, shared: &[String]) -> Vec<usize> {
+    let mut index = std::collections::HashMap::new();
+    for (x, item) in shared.iter().enumerate().rev() {
+        index.insert(item.to_ascii_lowercase(), x);
+    }
+    let mut order: Vec<usize> = model
+        .map_or(&[][..], |f| f.items.as_slice())
+        .iter()
+        .filter_map(|item| index.get(&item.to_ascii_lowercase()).copied())
+        .collect();
+    let mut seen = vec![false; shared.len()];
+    order.retain(|&x| !std::mem::replace(&mut seen[x], true));
+    order.extend((0..shared.len()).filter(|&x| !seen[x]));
+    order
+}
+
 fn render_fields(s: &mut String, table: &PivotTable, fields: &CacheFields<'_>) {
     let count = fields.fields.len().max(table.fields.len());
     let mut axis_of: Vec<Option<&'static str>> = vec![None; count];
@@ -614,6 +633,9 @@ fn render_fields(s: &mut String, table: &PivotTable, fields: &CacheFields<'_>) {
         if model.is_some_and(|f| f.subtotals_below) {
             s.push_str(r#" subtotalTop="0""#);
         }
+        if let Some(sort) = model.map(|f| f.sort).filter(|&s| s != PivotSort::Manual) {
+            let _ = write!(s, r#" sortType="{}""#, sort.as_str());
+        }
         let shared = field.shared_items.len();
         let items = shared + usize::from(model.is_some_and(|f| f.default_subtotal));
         let hidden = model.map_or(&[][..], |f| f.hidden_items.as_slice());
@@ -621,7 +643,8 @@ fn render_fields(s: &mut String, table: &PivotTable, fields: &CacheFields<'_>) {
         // Excel writes the field a slicer filters.
         if (axis.is_some() || !hidden.is_empty()) && items > 0 {
             let _ = write!(s, r#"><items count="{items}">"#);
-            for (x, item) in field.shared_items.iter().enumerate() {
+            for x in item_order(model, &field.shared_items) {
+                let item = &field.shared_items[x];
                 if hidden.iter().any(|h| h.eq_ignore_ascii_case(item)) {
                     let _ = write!(s, r#"<item h="1" x="{x}"/>"#);
                 } else {
