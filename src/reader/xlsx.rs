@@ -282,6 +282,7 @@ fn read_package<R: Read + Seek>(
             "calcChain",
         ],
     );
+    book.extension_links = extension_links(book.workbook_extensions.as_deref(), &rels, base);
     let root = read_relationships(&mut zip, "_rels/.rels").unwrap_or_default();
     book.doc_props = attachments(&root, "", &["officeDocument"]);
     carry(&mut zip, &carried_roots(&book), &types, &mut book.parts);
@@ -353,6 +354,7 @@ fn read_whole_sheet<R: Read + Seek>(
     sheet.drawing_order =
         super::drawing_order::read_order(&sheet, &drawings, |d| drawing_targets(zip, d));
     sheet.attachments = attachments(&links, sheet_base, &["hyperlink", "comments", "table"]);
+    sheet.extension_links = extension_links(sheet.extensions.as_deref(), &links, sheet_base);
     if sheet.background.is_some() {
         // The background is modelled; the writer relates its bytes anew.
         sheet.attachments.retain(|a| a.role() != "image");
@@ -534,6 +536,35 @@ pub(crate) fn attachments(
     // the result to be the same on every read.
     out.sort_by(|a, b| a.target.cmp(&b.target));
     out
+}
+
+/// The relationship ids a carried `<extLst>` names, each with the part it
+/// points at; an id the relationships do not hold is left out.
+pub(crate) fn extension_links(
+    extensions: Option<&str>,
+    rels: &HashMap<String, Relationship>,
+    base: &str,
+) -> Vec<(String, String)> {
+    let Some(text) = extensions else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, String)> = Vec::new();
+    for id in relationship_ids(text) {
+        if let Some(rel) = rels.get(id).filter(|r| !r.external)
+            && !out.iter().any(|(known, _)| known == id)
+        {
+            out.push((id.to_owned(), resolve(base, &rel.target)));
+        }
+    }
+    out
+}
+
+/// Every `r:id="..."` value in a stretch of XML.
+pub(crate) fn relationship_ids(text: &str) -> impl Iterator<Item = &str> {
+    text.match_indices(" r:id=\"").filter_map(|(at, found)| {
+        let rest = text.get(at + found.len()..)?;
+        rest.get(..rest.find('"')?)
+    })
 }
 
 /// The content type of every part, as `[Content_Types].xml` states it.

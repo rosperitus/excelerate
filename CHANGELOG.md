@@ -105,6 +105,11 @@
 
 ### Fixed
 
+- xlsx: the relationship ids a carried `<extLst>` names - the slicer
+  caches of the workbook, the slicers of a sheet - follow their parts when
+  the writer numbers relationships afresh. Before, a rewritten workbook's
+  `x14:slicerCache r:id` could name the shared strings or the theme, and a
+  sheet's slicer list whatever part took its old id.
 - `edit::rename_sheet` renames the sheet in the `PivotSource::name` of
   every pivot chart, as Excel does; before, `PivotSource::locate` found no
   report after a rename. The book part stays, and a bare sheet stays bare

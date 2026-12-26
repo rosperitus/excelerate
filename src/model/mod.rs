@@ -1844,6 +1844,10 @@ pub struct Worksheet {
     /// Parts attached to this sheet: its drawing, the shapes behind its
     /// comments, the comments themselves.
     pub attachments: Vec<Attachment>,
+    /// The relationship ids [`Self::extensions`] names (`r:id`, as a slicer
+    /// list does) and the parts they pointed at when read. The writer
+    /// numbers relationships afresh, and finds each part's new id by this.
+    pub(crate) extension_links: Vec<(String, String)>,
 }
 
 /// One object drawn on a sheet: the list it is in and its index there.
@@ -2532,6 +2536,9 @@ pub struct Spreadsheet {
     /// The workbook's own `<extLst>`, carried as it was written: slicer
     /// caches and everything else the later schemas hang there.
     pub workbook_extensions: Option<String>,
+    /// The relationship ids [`Self::workbook_extensions`] names and the
+    /// parts they pointed at, as [`Worksheet`] keeps its own.
+    pub(crate) extension_links: Vec<(String, String)>,
     /// The stylesheet's `<extLst>`, which is where slicer and table styles
     /// live. Same reasoning as [`Worksheet::extensions`].
     pub style_extensions: Option<String>,
@@ -2570,6 +2577,7 @@ impl Default for Spreadsheet {
             theme: None,
             pivot_caches: Vec::new(),
             workbook_extensions: None,
+            extension_links: Vec::new(),
             style_extensions: None,
             table_styles: None,
             palette: None,

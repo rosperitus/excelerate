@@ -640,7 +640,7 @@ fn workbook(book: &Spreadsheet) -> String {
     }
     // Whatever the later schemas hung on the workbook, back where it was.
     if let Some(extensions) = &book.workbook_extensions {
-        s.push_str(extensions);
+        s.push_str(&workbook_extensions(book, extensions));
     }
     s.push_str("</workbook>");
     s
@@ -1391,10 +1391,63 @@ fn worksheet(
     // `<extLst>` closes the element, and what is in it came from the file
     // unread, except for the sparklines.
     if let Some(extensions) = sheet_extensions(sheet) {
-        s.push_str(&extensions);
+        let first = outside.len() + 1;
+        s.push_str(&relink(&extensions, &sheet.extension_links, |target| {
+            let at = sheet.attachments.iter().position(|a| a.target == target)?;
+            Some(first + at)
+        }));
     }
     s.push_str("</worksheet>");
     s
+}
+
+/// The workbook's `<extLst>`, its relationship ids those of the workbook's
+/// attachments as [`workbook_rels`] numbers them.
+fn workbook_extensions<'a>(book: &Spreadsheet, text: &'a str) -> std::borrow::Cow<'a, str> {
+    let first = book.sheets().len() + 4;
+    relink(text, &book.extension_links, |target| {
+        let at = book.attachments.iter().position(|a| a.target == target)?;
+        Some(first + at)
+    })
+}
+
+/// A carried `<extLst>` with each relationship id it names moved to the id
+/// its part is written under now: `links` says which part an id pointed at
+/// when read, `id_of` the place that part's relationship takes. An id
+/// neither knows stays as it was.
+fn relink<'a>(
+    text: &'a str,
+    links: &[(String, String)],
+    id_of: impl Fn(&str) -> Option<usize>,
+) -> std::borrow::Cow<'a, str> {
+    const KEY: &str = " r:id=\"";
+    if links.is_empty() || !text.contains(KEY) {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(KEY) {
+        let (head, tail) = rest.split_at(at + KEY.len());
+        out.push_str(head);
+        let Some(end) = tail.find('"') else {
+            rest = tail;
+            break;
+        };
+        let old = &tail[..end];
+        let new = links
+            .iter()
+            .find(|(id, _)| id == old)
+            .and_then(|(_, target)| id_of(target));
+        match new {
+            Some(n) => {
+                let _ = write!(out, "rId{n}");
+            }
+            None => out.push_str(old),
+        }
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out.into()
 }
 
 /// The sheet's `<extLst>`, with the `x14` halves of the data bars brought in
