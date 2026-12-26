@@ -280,8 +280,9 @@ struct Drawing {
     /// The anchor of the shape the next `OBJ` describes, in BIFF units.
     anchor: Option<[u16; 8]>,
     /// The picture that shape shows, if it names one: its 1-based place in
-    /// the workbook's store, its name and its alternative text.
-    picture: Option<(u32, String, String)>,
+    /// the workbook's store, its name, its alternative text and whether it
+    /// is hidden.
+    picture: Option<(u32, String, String, bool)>,
     /// Pictures with their anchors still in BIFF units.
     images: Vec<([u16; 8], Image)>,
     /// Controls with their anchors still in BIFF units: they become EMU once
@@ -414,12 +415,15 @@ fn shape_of(data: &[u8], drawing: &mut Drawing) {
             drawing.anchor = Some(core::array::from_fn(|i| u16_at(body, 2 + 2 * i)));
         }
         0xF00B => {
-            let mut picture = (0, String::new(), String::new());
+            let mut picture = (0, String::new(), String::new(), false);
             for (id, value, complex) in escher::properties(instance, body) {
                 match (id, complex) {
                     (0x0104, None) => picture.0 = value,
                     (0x0380, Some(text)) => picture.1 = escher::wide_text(text),
                     (0x0381, Some(text)) => picture.2 = escher::wide_text(text),
+                    // Group shape booleans: `fHidden` is bit 1, counted
+                    // only when its `fUsefHidden` (bit 17) says it is set.
+                    (0x03BF, None) => picture.3 = value & 0x0002_0002 == 0x0002_0002,
                     _ => {}
                 }
             }
@@ -1017,7 +1021,7 @@ impl<'a> Reader<'a> {
                     drawing.caption = true;
                 } else if u16_at(record.data, 0) == 0x15
                     && u16_at(record.data, 4) == 0x08
-                    && let Some((pib, name, description)) = picture
+                    && let Some((pib, name, description, hidden)) = picture
                     && let Some(Some(data)) = (pib as usize)
                         .checked_sub(1)
                         .and_then(|i| self.pictures.get(i))
@@ -1025,6 +1029,7 @@ impl<'a> Reader<'a> {
                 {
                     image.name = name;
                     image.description = description;
+                    image.hidden = hidden;
                     drawing.images.push((found, image));
                 }
             }

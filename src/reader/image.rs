@@ -12,6 +12,8 @@ pub(crate) struct Picture {
     /// The drawing object id.
     pub id: u32,
     pub name: String,
+    /// `cNvPr hidden`.
+    pub hidden: bool,
     pub description: String,
     /// The relationship of the embedded image; `None` for a picture that
     /// links to a file outside the package.
@@ -101,6 +103,10 @@ fn find_pictures(kids: &[Node<'_>], base: usize, grouped: bool, out: &mut Vec<Pi
                         .unwrap_or(0),
                     name: attr("name"),
                     description: attr("descr"),
+                    hidden: props
+                        .as_ref()
+                        .and_then(|p| p.attr("hidden"))
+                        .is_some_and(super::zipxml::is_true),
                     rel: blip.and_then(|b| b.attr("embed").map(str::to_owned)),
                     grouped,
                     span: base + child.span.start..base + child.span.end,

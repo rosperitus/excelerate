@@ -213,10 +213,11 @@ fn rewrite_drawing(book: &mut Spreadsheet, path: &str, images: &[Image], takes_n
         for image in images.iter().filter(|i| i.origin.is_none()) {
             next_id = next_id.saturating_add(1);
             let rel = edits.media(image);
-            objects.push_str(&render_anchor(
-                image.anchor,
-                &render_picture(image, next_id, &rel),
-            ));
+            let mut picture = render_picture(image, next_id, &rel);
+            if image.hidden {
+                picture = hide(&picture, true);
+            }
+            objects.push_str(&render_anchor(image.anchor, &picture));
         }
         if !objects.is_empty() {
             let close = xml.rfind("</").unwrap_or(xml.len());
@@ -266,6 +267,9 @@ fn rewrite_object(
         if image.name != origin.name || image.description != origin.description {
             text = rename(&text, &image.name, &image.description);
         }
+        if image.hidden != origin.hidden {
+            text = hide(&text, image.hidden);
+        }
         if origin.data_changed(&image.data) {
             let rel = edits.media(image);
             text = repoint(&text, &rel);
@@ -314,6 +318,24 @@ pub(super) fn rename(element: &str, name: &str, description: &str) -> String {
     let tag = &element[start..end];
     let tag = set_attribute(tag, "name", name);
     let tag = set_attribute(&tag, "descr", description);
+    format!("{}{tag}{}", &element[..start], &element[end..])
+}
+
+/// A drawing element with its `cNvPr` hidden or shown. Shown is written
+/// `hidden="0"` rather than cut, which is as good and keeps the tag's other
+/// attributes where they stood.
+pub(super) fn hide(element: &str, hidden: bool) -> String {
+    let Some(start) = element.find("cNvPr ") else {
+        return element.to_owned();
+    };
+    let Some(end) = element[start..].find('>').map(|e| start + e) else {
+        return element.to_owned();
+    };
+    let tag = set_attribute(
+        &element[start..end],
+        "hidden",
+        if hidden { "1" } else { "0" },
+    );
     format!("{}{tag}{}", &element[..start], &element[end..])
 }
 

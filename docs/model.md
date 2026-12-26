@@ -318,6 +318,9 @@ hand reads these charts.
 `Worksheet::images` holds one `Image` per picture in the sheet's drawing: its
 bytes, format, anchor, name and alt text. Cropping, borders, effects and the SVG
 a modern Excel keeps beside a PNG fallback stay in the drawing as written.
+`hidden` is the selection pane's eye, on pictures, shapes and charts alike:
+the object stays in the file and the list, and a program drawing the sheet
+skips it (`Worksheet::is_drawing_hidden`, `Worksheet::set_drawing_hidden`).
 
 The writer compares each picture with what was read. An untouched one goes back
 byte for byte. A moved one keeps its element and gets a new anchor, a renamed

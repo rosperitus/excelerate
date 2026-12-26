@@ -23,6 +23,9 @@ pub struct Image {
     pub name: String,
     /// The alternative text a screen reader says for it.
     pub description: String,
+    /// Hidden from the sheet (`cNvPr hidden`), as the selection pane's eye
+    /// sets it: still in the file and the pane, not drawn or printed.
+    pub hidden: bool,
     /// Where it sits.
     ///
     /// A picture inside a group of shapes reports the group's anchor, and
@@ -47,6 +50,7 @@ impl Image {
         Some(Self {
             name: String::new(),
             description: String::new(),
+            hidden: false,
             anchor,
             format,
             data,
@@ -60,6 +64,7 @@ impl Image {
         self.origin.as_ref().is_some_and(|o| {
             o.name == self.name
                 && o.description == self.description
+                && o.hidden == self.hidden
                 && o.anchor == self.anchor
                 && !o.data_changed(&self.data)
         })
@@ -222,6 +227,7 @@ pub struct ImageOrigin {
     /// What was read, to compare with.
     pub(crate) name: String,
     pub(crate) description: String,
+    pub(crate) hidden: bool,
     pub(crate) anchor: Anchor,
     /// The bytes as read, by length and hash: keeping a second copy of every
     /// image to notice an edit would double what a workbook costs in memory.
@@ -288,6 +294,7 @@ mod tests {
             grouped: false,
             name: String::new(),
             description: String::new(),
+            hidden: false,
             anchor: Anchor::default(),
             data_len: 6,
             data_hash: hash(b"GIF89a"),

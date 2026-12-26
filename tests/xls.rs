@@ -439,7 +439,9 @@ fn pictures_survive_our_writer() {
     );
     let mut book = excelerate::reader::read(path).unwrap();
     // The same picture on a second sheet shares the store entry.
-    let copy = book.sheets()[0].images[0].clone();
+    let mut copy = book.sheets()[0].images[0].clone();
+    // Hidden there, as the selection pane's eye hides it.
+    copy.hidden = true;
     let mut second = excelerate::model::Worksheet::new("Second").unwrap();
     second.images.push(copy);
     book.add_sheet(second).unwrap();
@@ -448,7 +450,10 @@ fn pictures_survive_our_writer() {
     for (before, after) in book.sheets().iter().zip(back.sheets()) {
         assert_eq!(before.images.len(), after.images.len());
         for (a, b) in before.images.iter().zip(&after.images) {
-            assert_eq!((a.format, &a.data, &a.name), (b.format, &b.data, &b.name));
+            assert_eq!(
+                (a.format, &a.data, &a.name, a.hidden),
+                (b.format, &b.data, &b.name, b.hidden)
+            );
             let (
                 Anchor::TwoCell {
                     from: f1, to: t1, ..

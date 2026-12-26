@@ -444,7 +444,8 @@ fn picture(
         (0x01BF, 0x0010_0000),
         (0x01FF, 0x0008_0000),
         (0x033F, 0x0018_0010),
-        (0x03BF, 0x0002_0000),
+        // `fUsefHidden` with `fHidden` (bit 1) when the picture is hidden.
+        (0x03BF, 0x0002_0000 | if image.hidden { 0x2 } else { 0 }),
     ];
     let names = [
         (0x0380, image.name.as_str()),

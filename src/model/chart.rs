@@ -35,6 +35,9 @@ use crate::model::DefinedName;
 pub struct Chart {
     /// The name the frame carries, which is what the selection pane shows.
     pub name: String,
+    /// Hidden from the sheet (`cNvPr hidden` of the frame), as the selection
+    /// pane's eye sets it.
+    pub hidden: bool,
     /// Where the chart sits on the sheet.
     ///
     /// A chart inside a group of shapes reports the group's anchor, and moving
@@ -79,9 +82,11 @@ impl Chart {
     /// goes back as the bytes that arrived.
     #[must_use]
     pub fn is_unchanged(&self) -> bool {
-        self.origin
-            .as_ref()
-            .is_some_and(|o| self.same_placement(&o.read) && self.same_content(&o.read))
+        self.origin.as_ref().is_some_and(|o| {
+            self.same_placement(&o.read)
+                && self.hidden == o.read.hidden
+                && self.same_content(&o.read)
+        })
     }
 
     /// Takes the chart as it stands for what was read.
@@ -106,6 +111,7 @@ impl Chart {
         // Destructured so a field added later cannot be forgotten here.
         let Self {
             name: _,
+            hidden: _,
             anchor: _,
             title,
             auto_title_deleted,
@@ -1830,6 +1836,8 @@ pub struct ChartMarkup {
 pub struct ChartEx {
     /// The name the frame carries.
     pub name: String,
+    /// Hidden from the sheet (`cNvPr hidden` of the frame).
+    pub hidden: bool,
     /// Where the chart sits on the sheet.
     pub anchor: Anchor,
     /// The chart part inside the package; empty for a chart made in code.
@@ -1858,9 +1866,11 @@ impl ChartEx {
     /// Whether the chart still says what it said when it was read.
     #[must_use]
     pub fn is_unchanged(&self) -> bool {
-        self.origin
-            .as_ref()
-            .is_some_and(|o| self.same_placement(&o.read) && self.same_content(&o.read))
+        self.origin.as_ref().is_some_and(|o| {
+            self.same_placement(&o.read)
+                && self.hidden == o.read.hidden
+                && self.same_content(&o.read)
+        })
     }
 
     /// Whether the frame is where, and what, it was.

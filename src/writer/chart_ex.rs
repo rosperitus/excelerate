@@ -11,7 +11,7 @@ use super::chart::{
     DRAWING_NS, DRAWING_TYPE, MAIN_NS, REL_NS, XML_DECL, drawings, edit_relationships,
     max_object_id, part_text, relationships, render_anchor, set_part,
 };
-use super::image::{free_path, reanchor, set_attribute, splice};
+use super::image::{free_path, hide, reanchor, set_attribute, splice};
 use super::xmlesc::escape;
 use crate::error::{Error, Result};
 use crate::model::chart::{
@@ -161,9 +161,16 @@ fn rewrite_drawing(book: &mut Spreadsheet, path: &str, charts: &[ChartEx], takes
                 let text = rewrite_part(part, chart, &origin.read);
                 set_part(book, &target, Some(CHART_EX_TYPE), text);
             }
+            let span = frame.span.start - object.span.start..frame.span.end - object.span.start;
+            let mut text = Cow::Borrowed(&original[span.clone()]);
             if chart.name != origin.read.name {
-                let span = frame.span.start - object.span.start..frame.span.end - object.span.start;
-                local.push((span.clone(), rename_frame(&original[span], &chart.name)));
+                text = Cow::Owned(rename_frame(&text, &chart.name));
+            }
+            if chart.hidden != origin.read.hidden {
+                text = Cow::Owned(hide(&text, chart.hidden));
+            }
+            if let Cow::Owned(text) = text {
+                local.push((span, text));
             }
             // A frame inside a group is placed by the group.
             if alone && chart.anchor != origin.read.anchor {
@@ -194,10 +201,11 @@ fn rewrite_drawing(book: &mut Spreadsheet, path: &str, charts: &[ChartEx], takes
                 .map(|n| format!("rId{n}"))
                 .find(|id| !rels.iter().any(|r| r.id == *id) && !added.iter().any(|a| a.0 == *id))
                 .unwrap_or_default();
-            objects.push_str(&render_anchor(
-                chart.anchor,
-                &render_frame(chart, next_id, &rel),
-            ));
+            let mut frame = render_frame(chart, next_id, &rel);
+            if chart.hidden {
+                frame = hide(&frame, true);
+            }
+            objects.push_str(&render_anchor(chart.anchor, &frame));
             added.push((rel, part));
         }
         if !objects.is_empty() {

@@ -467,3 +467,75 @@ fn a_book_with_a_megabyte_picture_is_estimated_at_a_megabyte_or_more() {
     assert!(sheet.heap_size().owned > bare.heap_size().owned + 10_000);
     assert!(dashboard.heap_size().total() > sheet.heap_size().total());
 }
+
+/// Every kind of drawn object a sheet of `chart1.xlsx` holds, by its list and
+/// whether it is hidden.
+fn hidden_flags(book: &Spreadsheet) -> Vec<(char, bool)> {
+    book.sheets()
+        .iter()
+        .flat_map(|s| {
+            let images = s.images.iter().map(|i| ('i', i.hidden));
+            let shapes = s.shapes.iter().map(|s| ('s', s.hidden));
+            let charts = s.charts.iter().map(|c| ('c', c.hidden));
+            let extended = s.extended_charts.iter().map(|c| ('x', c.hidden));
+            images.chain(shapes).chain(charts).chain(extended)
+        })
+        .collect()
+}
+
+#[test]
+fn hiding_an_object_is_written_and_read_back() {
+    let mut book = open("chart1.xlsx");
+    assert!(hidden_flags(&book).iter().all(|(_, h)| !h));
+    // One of each kind, alone and in a group alike.
+    for index in 0..book.sheets().len() {
+        let sheet = book.sheet_mut(index).unwrap();
+        for image in sheet.images.iter_mut().step_by(3) {
+            image.hidden = true;
+        }
+        for shape in sheet.shapes.iter_mut().step_by(5) {
+            shape.hidden = true;
+        }
+        for chart in sheet.charts.iter_mut().step_by(2) {
+            chart.hidden = true;
+        }
+        for chart in &mut sheet.extended_charts {
+            chart.hidden = true;
+        }
+    }
+    let expected = hidden_flags(&book);
+    let back = rewrite(&book);
+    assert_eq!(hidden_flags(&back), expected);
+    assert!(
+        back.sheets()
+            .iter()
+            .all(|s| s.images.iter().all(Image::is_unchanged))
+    );
+
+    // And shown again.
+    let mut shown = back;
+    for index in 0..shown.sheets().len() {
+        let sheet = shown.sheet_mut(index).unwrap();
+        sheet.images.iter_mut().for_each(|i| i.hidden = false);
+        sheet.shapes.iter_mut().for_each(|s| s.hidden = false);
+        sheet.charts.iter_mut().for_each(|c| c.hidden = false);
+        sheet
+            .extended_charts
+            .iter_mut()
+            .for_each(|c| c.hidden = false);
+    }
+    assert!(hidden_flags(&rewrite(&shown)).iter().all(|(_, h)| !h));
+}
+
+#[test]
+fn a_hidden_picture_made_in_code_is_written_hidden() {
+    let mut book = Spreadsheet::new();
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet
+        .images
+        .push(Image::new(PNG.to_vec(), Anchor::default()).unwrap());
+    let picture = excelerate::model::DrawingRef::Image(0);
+    assert!(sheet.set_drawing_hidden(picture, true));
+    assert!(!sheet.set_drawing_hidden(excelerate::model::DrawingRef::Shape(0), true));
+    assert!(rewrite(&book).sheet(0).unwrap().is_drawing_hidden(picture));
+}

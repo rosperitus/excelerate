@@ -1896,6 +1896,30 @@ impl Worksheet {
         out
     }
 
+    /// Whether an object is hidden, as the selection pane's eye hides it; a
+    /// program drawing the sheet skips such objects in
+    /// [`Worksheet::drawings_in_order`]. `false` when there is no such object.
+    #[must_use]
+    pub fn is_drawing_hidden(&self, drawing: DrawingRef) -> bool {
+        match drawing {
+            DrawingRef::Chart(i) => self.charts.get(i).is_some_and(|c| c.hidden),
+            DrawingRef::ChartEx(i) => self.extended_charts.get(i).is_some_and(|c| c.hidden),
+            DrawingRef::Image(i) => self.images.get(i).is_some_and(|c| c.hidden),
+            DrawingRef::Shape(i) => self.shapes.get(i).is_some_and(|c| c.hidden),
+        }
+    }
+
+    /// Hides or shows an object. `false` when the sheet has no such object.
+    pub fn set_drawing_hidden(&mut self, drawing: DrawingRef, hidden: bool) -> bool {
+        let flag = match drawing {
+            DrawingRef::Chart(i) => self.charts.get_mut(i).map(|c| &mut c.hidden),
+            DrawingRef::ChartEx(i) => self.extended_charts.get_mut(i).map(|c| &mut c.hidden),
+            DrawingRef::Image(i) => self.images.get_mut(i).map(|c| &mut c.hidden),
+            DrawingRef::Shape(i) => self.shapes.get_mut(i).map(|c| &mut c.hidden),
+        };
+        flag.map(|f| *f = hidden).is_some()
+    }
+
     /// Removes an object from its list and from [`Worksheet::drawing_order`],
     /// moving the entries after it in the same list down by one. `false`
     /// when the sheet has no such object.

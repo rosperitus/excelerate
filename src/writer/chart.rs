@@ -319,6 +319,9 @@ fn rewrite_drawing(
                     id: frame.id,
                 };
                 edits.push((object.span.clone(), render_frame(chart, &placed)));
+            } else if chart.hidden != origin.read.hidden {
+                let text = super::image::hide(&xml[frame.span.clone()], chart.hidden);
+                edits.push((frame.span.clone(), text));
             }
         }
     }
@@ -440,7 +443,11 @@ fn render_frame(chart: &Chart, placed: &Placed) -> String {
         chart_ns = CHART_NS,
         rel = escape(&placed.rel),
     );
-    render_anchor(chart.anchor, &frame)
+    if chart.hidden {
+        render_anchor(chart.anchor, &super::image::hide(&frame, true))
+    } else {
+        render_anchor(chart.anchor, &frame)
+    }
 }
 
 /// An anchor element around the object it places, declaring the namespaces

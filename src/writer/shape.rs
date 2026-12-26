@@ -10,7 +10,7 @@ use super::chart::{
     render_anchor, set_part,
 };
 use super::chart::{fill_xml, rebuild, set_attr, shape_format};
-use super::image::{free_path, reanchor, rename, set_attribute, splice};
+use super::image::{free_path, hide, reanchor, rename, set_attribute, splice};
 use super::xmlesc::escape;
 use crate::model::chart::{ChartColor, Fill, ShapeFormat};
 use crate::model::shape::Shape;
@@ -169,6 +169,9 @@ fn rewrite_object(
         }
         if shape.name != origin.name || shape.description != origin.description {
             text = rename(&text, &shape.name, &shape.description);
+        }
+        if shape.hidden != origin.hidden {
+            text = hide(&text, shape.hidden);
         }
         if shape.geometry != origin.geometry
             && let Some(geometry) = &shape.geometry
@@ -455,7 +458,7 @@ fn render_shape(shape: &Shape, id: u32) -> String {
             ..shape.format.clone()
         },
     );
-    format!(
+    let element = format!(
         concat!(
             r#"<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="{id}" name="{name}" descr="{descr}"/>"#,
             r#"<xdr:cNvSpPr/></xdr:nvSpPr>{properties}"#,
@@ -470,7 +473,12 @@ fn render_shape(shape: &Shape, id: u32) -> String {
         descr = escape(&shape.description),
         properties = properties,
         body = body,
-    )
+    );
+    if shape.hidden {
+        hide(&element, true)
+    } else {
+        element
+    }
 }
 
 #[cfg(test)]

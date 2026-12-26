@@ -11,10 +11,16 @@ use core::ops::Range;
 
 /// One shape element.
 #[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is a separate attribute of the element"
+)]
 pub(crate) struct ShapeElement {
     /// The drawing object id.
     pub id: u32,
     pub name: String,
+    /// `cNvPr hidden`.
+    pub hidden: bool,
     pub description: String,
     pub geometry: Option<String>,
     pub rotation: i32,
@@ -184,6 +190,9 @@ fn shape_element(
             .unwrap_or(0),
         name: attr("name"),
         description: attr("descr"),
+        hidden: props
+            .and_then(|t| tag_attr(t, "hidden"))
+            .is_some_and(is_true),
         geometry: start_tag(outer, "prstGeom")
             .and_then(|t| tag_attr(t, "prst"))
             .map(str::to_owned),

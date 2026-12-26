@@ -1065,6 +1065,7 @@ pub(crate) fn read_sheet_charts<R: Read + Seek>(
                 if frame.extended {
                     if let Some(mut chart) = super::chart::read_chart_ex(&body) {
                         chart.name = frame.name;
+                        chart.hidden = frame.hidden;
                         chart.anchor = anchor;
                         chart.part = part;
                         chart.origin = Some(ChartExOrigin {
@@ -1079,6 +1080,7 @@ pub(crate) fn read_sheet_charts<R: Read + Seek>(
                     super::chart::read_chart(&body)
                 {
                     chart.name = frame.name;
+                    chart.hidden = frame.hidden;
                     chart.anchor = anchor;
                     chart.origin = Some(ChartOrigin {
                         drawing: drawing.clone(),
@@ -1120,6 +1122,7 @@ pub(crate) fn read_sheet_shapes(
                         grouped: element.grouped,
                         name: element.name.clone(),
                         description: element.description.clone(),
+                        hidden: element.hidden,
                         anchor,
                         rotation: element.rotation,
                         flip_h: element.flip_h,
@@ -1133,6 +1136,7 @@ pub(crate) fn read_sheet_shapes(
                     }),
                     name: element.name,
                     description: element.description,
+                    hidden: element.hidden,
                     anchor,
                     rotation: element.rotation,
                     flip_h: element.flip_h,
@@ -1196,12 +1200,14 @@ pub(crate) fn read_sheet_images<R: Read + Seek>(
                         grouped: picture.grouped,
                         name: picture.name.clone(),
                         description: picture.description.clone(),
+                        hidden: picture.hidden,
                         anchor,
                         data_len: data.len(),
                         data_hash: hash(&data),
                     }),
                     name: picture.name,
                     description: picture.description,
+                    hidden: picture.hidden,
                     anchor,
                     format,
                     data,

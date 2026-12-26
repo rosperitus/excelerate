@@ -186,6 +186,8 @@ pub(crate) struct Frame {
     pub rel: String,
     /// The frame's name.
     pub name: String,
+    /// `cNvPr hidden`.
+    pub hidden: bool,
     /// The frame's drawing object id, unique within the drawing.
     pub id: u32,
     /// A 2016 chart rather than a classic one.
@@ -336,6 +338,10 @@ fn find_frames(kids: &[Node<'_>], base: usize, grouped: bool, out: &mut Vec<Fram
                         .as_ref()
                         .and_then(|p| p.attr_text("name"))
                         .unwrap_or_default(),
+                    hidden: props
+                        .as_ref()
+                        .and_then(|p| p.attr("hidden"))
+                        .is_some_and(is_true),
                     id: props
                         .as_ref()
                         .and_then(|p| p.attr("id"))

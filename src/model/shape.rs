@@ -33,6 +33,9 @@ pub struct Shape {
     pub name: String,
     /// The alternative text a screen reader says for it.
     pub description: String,
+    /// Hidden from the sheet (`cNvPr hidden`), as the selection pane's eye
+    /// sets it: still in the file and the pane, not drawn or printed.
+    pub hidden: bool,
     /// Where it sits.
     ///
     /// A shape inside a group reports the group's anchor, and moving it is
@@ -120,6 +123,7 @@ impl Shape {
         Self {
             name: String::new(),
             description: String::new(),
+            hidden: false,
             anchor,
             rotation: 0,
             flip_h: false,
@@ -185,6 +189,7 @@ impl Shape {
         self.origin.as_ref().is_some_and(|o| {
             o.name == self.name
                 && o.description == self.description
+                && o.hidden == self.hidden
                 && o.anchor == self.anchor
                 && o.rotation == self.rotation
                 && o.flip_h == self.flip_h
@@ -209,6 +214,10 @@ impl Shape {
 ///
 /// Opaque on purpose: nothing in it is a property of the shape.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is a separate attribute of the element as read"
+)]
 pub struct ShapeOrigin {
     /// The drawing part holding the element.
     pub(crate) drawing: String,
@@ -219,6 +228,7 @@ pub struct ShapeOrigin {
     /// What was read, to compare with.
     pub(crate) name: String,
     pub(crate) description: String,
+    pub(crate) hidden: bool,
     pub(crate) anchor: Anchor,
     pub(crate) rotation: i32,
     pub(crate) flip_h: bool,

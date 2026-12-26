@@ -4,6 +4,13 @@
 
 ### Added
 
+- `hidden` on `Image`, `Shape`, `Chart` and `ChartEx`: the object is hidden
+  from the sheet (`cNvPr hidden`), as the selection pane's eye hides it.
+  Read and written in xlsx and xlsb, alone or inside a group; a picture
+  carries it in xls (`fHidden` of the group shape booleans).
+  `Worksheet::is_drawing_hidden` and `Worksheet::set_drawing_hidden` answer
+  and set it by `DrawingRef`, for a program that draws the sheet in
+  `drawings_in_order` and skips the hidden ones.
 - `PivotField::items` (the order the report shows a field's items in,
   `<item x>` of `<pivotField>`) and `PivotField::sort` (`PivotSort`,
   `sortType`), read and written in xlsx; xlsb reads and writes the order
