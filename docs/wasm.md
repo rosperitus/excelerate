@@ -186,7 +186,8 @@ gives the memory back and builds the graph per edit.
   `Book.read` when you know what you are feeding it.
 - **The clock.** `wasm32-unknown-unknown` has no clock of its own, so time comes
   from `Date.now()`. That is what keeps `TODAY`, `NOW`, `RAND` and
-  year-less dates working instead of panicking.
+  year-less dates working instead of panicking. It is UTC, moved by
+  `shared::set_utc_offset_minutes` when the Rust side sets an offset.
 - **Free your books.** The workbook lives in wasm memory. `book.free()`, or
   `using book = Book.read(...)`, keeps a loop over many files from ballooning.
 - **Many small files.** A Node process that reads one small file and exits

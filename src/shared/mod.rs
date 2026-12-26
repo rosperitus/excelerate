@@ -39,6 +39,28 @@ pub(crate) fn unix_seconds() -> f64 {
     }
 }
 
+/// Local time's offset from UTC in minutes; see [`set_utc_offset_minutes`].
+static UTC_OFFSET_MINUTES: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(0);
+
+/// Sets how far local time is from UTC, in minutes (`180` for UTC+3,
+/// `-300` for UTC-5), for `TODAY` and `NOW` and for the year a date
+/// written without one is given. The setting belongs to the process and is
+/// 0, UTC, until set.
+///
+/// The crate knows no time zones: the application finds the offset in
+/// force and sets it again when daylight saving moves it.
+pub fn set_utc_offset_minutes(minutes: i32) {
+    UTC_OFFSET_MINUTES.store(minutes, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// [`unix_seconds`] moved by the offset [`set_utc_offset_minutes`] set:
+/// the wall clock of the place the book is read in.
+#[must_use]
+pub(crate) fn local_seconds() -> f64 {
+    let minutes = UTC_OFFSET_MINUTES.load(core::sync::atomic::Ordering::Relaxed);
+    unix_seconds() + f64::from(minutes) * 60.0
+}
+
 /// Matches text against a pattern holding `*` and `?`, with `~` escaping one.
 pub(crate) fn wildcard_match(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();

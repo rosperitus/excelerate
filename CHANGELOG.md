@@ -139,6 +139,10 @@
   literal naming every field of `PivotField` needs the new one, or
   `..Default::default()`.
 
+- `shared::set_utc_offset_minutes` sets how far local time is from UTC, for
+  the process: `TODAY` and `NOW`, and the year a date written without one
+  is given, read the clock moved by it. It is 0, UTC as before, until set;
+  the crate knows no time zones, so the application finds the offset.
 - xlsb slicers are read: the binary caches (`BrtBeginSlicerCacheDef`, the
   pivot tables and items of a pivot slicer, `BrtBeginTableSlicerCache` of
   a table slicer) and slicers parts (`BrtBeginSlicer`) fill

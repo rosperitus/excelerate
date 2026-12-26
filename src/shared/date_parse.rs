@@ -236,7 +236,7 @@ fn year_of(n: u32, digits: usize) -> i32 {
 fn this_year() -> i32 {
     // Days from the Unix epoch to 1970-01-01 as an Excel serial is 25569; the
     // clock only has to be good enough to name the year.
-    let serial = 25_569.0 + super::unix_seconds() / 86_400.0;
+    let serial = 25_569.0 + super::local_seconds() / 86_400.0;
     super::date::from_serial(serial, Epoch::Windows1900).map_or(1900, |dt| dt.year)
 }
 

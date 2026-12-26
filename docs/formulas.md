@@ -38,6 +38,17 @@ Results land in each formula cell's `cached` field, which is exactly where a
 file's own saved results live - so writing the book back gives every other
 reader the numbers too.
 
+`TODAY` and `NOW` read the clock in UTC. The crate knows no time zones; tell
+it the offset in force, in minutes, and they read local time:
+
+```rust
+excelerate::shared::set_utc_offset_minutes(180); // UTC+3
+# excelerate::shared::set_utc_offset_minutes(0);
+```
+
+The setting is the process's, and stays until set again - after a change of
+daylight saving, say.
+
 ## Recalculating after an edit
 
 Full recalc on a book with 20k formulas costs ~70 ms. When you are editing,

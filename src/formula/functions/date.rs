@@ -666,9 +666,11 @@ pub(crate) fn year_fraction(epoch: Epoch, start: f64, end: f64, basis: i32) -> O
 
 /// `TODAY()` - today's date, with no time of day.
 ///
-/// The clock is read in UTC: time zones are not modelled anywhere in the crate
-/// yet, and neither is the "recalculate on open" that makes this function
-/// volatile in Excel.
+/// The clock is read in UTC moved by the offset
+/// [`crate::shared::set_utc_offset_minutes`] set, UTC until it is: the crate
+/// knows no time zones, the application says which is in force. The
+/// "recalculate on open" that makes this function volatile in Excel is not
+/// modelled.
 pub fn today(epoch: Epoch, args: &[Arg]) -> Value {
     match clock(epoch, args) {
         Value::Number(serial) => Value::Number(serial.floor()),
@@ -676,7 +678,8 @@ pub fn today(epoch: Epoch, args: &[Arg]) -> Value {
     }
 }
 
-/// `NOW()` - the date and time, in UTC. See [`today`].
+/// `NOW()` - the date and time, in UTC moved by the offset set. See
+/// [`today`].
 pub fn now(epoch: Epoch, args: &[Arg]) -> Value {
     clock(epoch, args)
 }
@@ -689,7 +692,7 @@ fn clock(epoch: Epoch, args: &[Arg]) -> Value {
     let Ok(unix) = to_serial(DateTime::date(1970, 1, 1), epoch) else {
         return Value::Error(CellError::Num);
     };
-    Value::Number(unix + crate::shared::unix_seconds() / 86_400.0)
+    Value::Number(unix + crate::shared::local_seconds() / 86_400.0)
 }
 
 /// `DATEVALUE(text)` - the date a string spells, without its time.
@@ -869,4 +872,27 @@ fn iso_week(epoch: Epoch, serial: f64) -> Value {
         return Value::Error(CellError::Num);
     };
     Value::Number(((thursday - jan1) / 7.0).floor() + 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_clock_reads_in_the_offset_set() {
+        let number = |v: Value| match v {
+            Value::Number(n) => n,
+            other => panic!("a number, not {other:?}"),
+        };
+        let epoch = Epoch::Windows1900;
+        crate::shared::set_utc_offset_minutes(180);
+        let local = number(now(epoch, &[]));
+        let day = number(today(epoch, &[]));
+        crate::shared::set_utc_offset_minutes(0);
+        let utc = number(now(epoch, &[]));
+        // Three hours are an eighth of a day; the clock moves a little
+        // between the readings.
+        assert!((local - utc - 0.125).abs() < 1e-5, "{local} - {utc}");
+        assert!((day - local.floor()).abs() < f64::EPSILON, "{day} {local}");
+    }
 }
