@@ -273,7 +273,14 @@ fn read_package<R: Read + Seek>(
     book.attachments = attachments(
         &rels,
         base,
-        &["worksheet", "styles", "sharedStrings", "theme", "calcChain"],
+        &[
+            "worksheet",
+            "chartsheet",
+            "styles",
+            "sharedStrings",
+            "theme",
+            "calcChain",
+        ],
     );
     let root = read_relationships(&mut zip, "_rels/.rels").unwrap_or_default();
     book.doc_props = attachments(&root, "", &["officeDocument"]);
@@ -316,6 +323,9 @@ fn read_whole_sheet<R: Read + Seek>(
     let links = read_relationships(zip, &rels_path_for(&path)).unwrap_or_default();
     let mut sheet = read_sheet(zip, &path, name, context, &links, stream)?;
     sheet.shrink_to_fit();
+    if rel.kind.ends_with("/chartsheet") {
+        sheet.kind = crate::model::SheetKind::Chart;
+    }
     sheet.visibility = *visibility;
     let sheet_base = path.rsplit_once('/').map_or("", |(dir, _)| dir);
     // The notes are modelled, so their part is read rather than carried;

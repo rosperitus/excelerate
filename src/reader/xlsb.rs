@@ -231,6 +231,9 @@ pub fn read_xlsb_from_limited<R: Read + Seek>(source: R, max_expanded: u64) -> R
         // A sheet with no relationships part is an ordinary one.
         let sheet_rels = read_relationships(&mut zip, &rels_path_for(&path)).unwrap_or_default();
         let mut sheet = worksheet(&bytes, &strings, style_count, &context, &marks);
+        if rel.kind.ends_with("/chartsheet") {
+            sheet.kind = crate::model::SheetKind::Chart;
+        }
         links(&mut sheet, &bytes, &sheet_rels);
         furniture(&mut sheet, &bytes);
         validations(&mut sheet, &bytes, &context);

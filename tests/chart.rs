@@ -1656,3 +1656,53 @@ fn gridlines_and_the_fonts_of_axes_titles_legends_and_labels() {
     let again = cycle(&back);
     assert_eq!(part(&again, &part_path), part(&back, &part_path));
 }
+
+#[test]
+fn a_chart_sheet_is_written_as_one() {
+    use excelerate::model::{SheetKind, Worksheet};
+    use std::io::Read as _;
+    let mut chart = open("chart2.xlsx").sheet(0).unwrap().charts[0].clone();
+    chart.origin = None;
+    let mut book = Spreadsheet::new();
+    book.add_sheet(Worksheet::chart_sheet("Chart1", chart).unwrap())
+        .unwrap();
+    book.add_sheet(Worksheet::new("After").unwrap()).unwrap();
+    book.sheet_mut(2).unwrap().set_at(1, 1, 5.0).unwrap();
+
+    let mut bytes = Vec::new();
+    write_xlsx_to(&book, Cursor::new(&mut bytes)).unwrap();
+    let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    let mut text = |name: &str| {
+        let mut s = String::new();
+        zip.by_name(name).unwrap().read_to_string(&mut s).unwrap();
+        s
+    };
+    let sheet = text("xl/chartsheets/sheet2.xml");
+    assert!(sheet.contains(r#"<drawing r:id="rId1"/>"#), "{sheet}");
+    assert!(
+        text("xl/_rels/workbook.xml.rels")
+            .contains("/chartsheet\" Target=\"chartsheets/sheet2.xml\"")
+    );
+    assert!(text("[Content_Types].xml").contains("spreadsheetml.chartsheet+xml"));
+    assert!(text("xl/drawings/drawing1.xml").contains("absoluteAnchor"));
+
+    let back = read_xlsx_from(Cursor::new(bytes)).unwrap();
+    let kinds: Vec<_> = back.sheets().iter().map(|s| (s.title(), s.kind)).collect();
+    assert_eq!(
+        kinds,
+        [
+            ("Worksheet", SheetKind::Worksheet),
+            ("Chart1", SheetKind::Chart),
+            ("After", SheetKind::Worksheet),
+        ]
+    );
+    assert_eq!(back.sheet(1).unwrap().charts.len(), 1);
+    assert_eq!(back.formatted_at(2, 1, 1), "5");
+    // Read back and written again, it is the same chart sheet.
+    assert_eq!(cycle(&back).sheet(1).unwrap().kind, SheetKind::Chart);
+    // xlsb has no chart sheet of its own here and says so.
+    assert!(
+        excelerate::writer::xlsb::losses(&back)
+            .contains(&excelerate::writer::xlsb::XlsbLoss::ChartSheet { sheet: 1 })
+    );
+}

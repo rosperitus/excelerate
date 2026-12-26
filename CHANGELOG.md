@@ -24,6 +24,15 @@
   element stayed in `markup` and a program could not see or change it.
   A struct literal naming every field of `Title` or `Legend` needs the new
   field, or `..Default::default()`.
+- Chart sheets: `Worksheet::kind`, `SheetKind::Worksheet` or
+  `SheetKind::Chart`, and `Worksheet::chart_sheet(title, chart)`. The xlsx
+  reader marks a sheet read from `xl/chartsheets/` (xlsb's too), and the
+  xlsx writer writes a chart sheet as `xl/chartsheets/sheetN.xml`: its code
+  name, tab colour, zoom, margins, header and footer and the drawing with
+  its chart, in its place among the sheets. Before, a chart sheet was read
+  as a worksheet holding its chart and written as one, the original part
+  carried beside it unused. `writer::xlsb::losses` lists a chart sheet as
+  `XlsbLoss::ChartSheet`: xlsb writes it as a worksheet.
 - `Spreadsheet::heap_size` and `Worksheet::heap_size` estimate the heap a
   book or a sheet holds, to the order of magnitude, as `model::HeapSize`:
   the cells, and the rest a clone copies. Pictures and carried parts count

@@ -352,3 +352,29 @@ fn biff5_workbooks_with_broken_records_still_read() {
         assert_eq!(text(&workbook.sheets()[0], "A1"), "GENNAIO");
     }
 }
+
+#[test]
+fn a_chart_sheet_stays_a_chart_sheet() {
+    use excelerate::model::SheetKind;
+    for name in ["any_sheets.xlsx", "any_sheets.xlsb"] {
+        let Some(book) = book(name) else {
+            continue;
+        };
+        let kinds: Vec<_> = book.sheets().iter().map(|s| s.kind).collect();
+        assert_eq!(kinds[3], SheetKind::Chart, "{name}");
+        assert!(
+            kinds[..3].iter().all(|k| *k == SheetKind::Worksheet),
+            "{name}"
+        );
+        assert_eq!(sheet(&book, "Chart").charts.len(), 1, "{name}");
+        // Written as xlsx and read back, the sheet is a chart sheet still,
+        // in its place among the others.
+        let mut bytes = Vec::new();
+        excelerate::writer::xlsx::write_xlsx_to(&book, std::io::Cursor::new(&mut bytes)).unwrap();
+        let back = reader::xlsx::read_xlsx_from(std::io::Cursor::new(bytes)).unwrap();
+        let again: Vec<_> = back.sheets().iter().map(|s| (s.title(), s.kind)).collect();
+        let first: Vec<_> = book.sheets().iter().map(|s| (s.title(), s.kind)).collect();
+        assert_eq!(again, first, "{name}");
+        assert_eq!(sheet(&back, "Chart").charts.len(), 1, "{name}");
+    }
+}

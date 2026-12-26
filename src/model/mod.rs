@@ -1569,6 +1569,22 @@ impl Attachment {
     }
 }
 
+/// What a sheet is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum SheetKind {
+    /// A grid of cells, with whatever is drawn over it.
+    #[default]
+    Worksheet,
+    /// A chart sheet (`xl/chartsheets/`): one chart filling the window,
+    /// the first of [`Worksheet::charts`]. What the writer puts there is
+    /// the sheet's drawing - the chart, and a picture or a shape drawn
+    /// over it; cells, notes and tables are not written. A chart sheet
+    /// with no chart is written as a worksheet, and xlsb writes every
+    /// chart sheet as a worksheet holding its chart.
+    Chart,
+}
+
 /// Whether a sheet shows up as a tab.
 ///
 /// `VeryHidden` is the state Excel offers only through VBA: the sheet is
@@ -1691,6 +1707,10 @@ pub struct Worksheet {
     title: String,
     /// Whether the sheet has a tab, and whether that tab can be unhidden.
     pub visibility: SheetVisibility,
+    /// A worksheet, or a chart sheet: one chart over the whole sheet, its
+    /// first entry of [`Worksheet::charts`], and no cells. See
+    /// [`SheetKind::Chart`].
+    pub kind: SheetKind,
     /// The cells, by row, and inside a row sorted by column.
     ///
     /// A map of rows holding dense vectors rather than one map keyed by the
@@ -1916,6 +1936,25 @@ impl Worksheet {
             title: validate_sheet_title(title.into())?,
             ..Self::default()
         })
+    }
+
+    /// A chart sheet showing `chart`, which is anchored the way Excel
+    /// anchors one: from the top left corner, 9 294 091 by 6 070 023 EMU,
+    /// zoomed to fit the window.
+    ///
+    /// # Errors
+    /// As [`Worksheet::new`].
+    pub fn chart_sheet(title: impl Into<String>, mut chart: chart::Chart) -> Result<Self> {
+        chart.anchor = chart::Anchor::Absolute {
+            x: 0,
+            y: 0,
+            width: 9_294_091,
+            height: 6_070_023,
+        };
+        let mut sheet = Self::new(title)?;
+        sheet.kind = SheetKind::Chart;
+        sheet.charts.push(chart);
+        Ok(sheet)
     }
 
     /// The sheet name.

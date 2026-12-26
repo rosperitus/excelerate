@@ -124,6 +124,14 @@ after a cell in the leftmost or rightmost column is removed does it walk the
 rows to narrow the span. `dimension_hint()` never walks: same rows, columns as
 an upper bound.
 
+`Worksheet::kind` tells a worksheet from a chart sheet (`SheetKind::Chart`,
+`xl/chartsheets/`): one chart filling the window, the sheet's first entry of
+`charts`, and no cells. `Worksheet::chart_sheet(title, chart)` makes one,
+anchoring the chart as Excel does. The xlsx reader and writer keep chart
+sheets as such, in their place among the sheets; xlsb reads them and writes
+them as worksheets holding the chart (`writer::xlsb::losses` says so), and
+a chart sheet with no chart is written as a worksheet.
+
 `Spreadsheet::heap_size()` and `Worksheet::heap_size()` estimate the heap a
 book or a sheet holds, to the order of magnitude, as a `HeapSize`: `cells`,
 and `owned` - the rest, which a clone copies. The cells live in blocks of

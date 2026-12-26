@@ -110,6 +110,17 @@ pub fn write_xlsx_to_with<W: Write + Seek>(
     )?;
     part("xl/sharedStrings.xml", &shared_strings(&strings))?;
     for (i, sheet) in book.sheets().iter().enumerate() {
+        if is_chart_sheet(sheet) {
+            part(
+                &format!("xl/chartsheets/sheet{}.xml", i + 1),
+                &chartsheet(sheet),
+            )?;
+            part(
+                &format!("xl/chartsheets/_rels/sheet{}.xml.rels", i + 1),
+                &sheet_rels(&external_links(sheet), sheet, i + 1, &[]),
+            )?;
+            continue;
+        }
         // An external hyperlink keeps its address in the sheet's own
         // relationships, so the two parts are written together.
         let outside = external_links(sheet);
@@ -156,6 +167,72 @@ pub fn write_xlsx_to_with<W: Write + Seek>(
 
     zip.finish().map_err(|e| Error::Xlsx(e.to_string()))?;
     Ok(())
+}
+
+/// Whether a sheet is written as a chart sheet: one that says it is and has
+/// a drawing for its chart. A chart sheet's part needs a drawing, so one
+/// without is written as a worksheet.
+pub(super) fn is_chart_sheet(sheet: &crate::model::Worksheet) -> bool {
+    sheet.kind == crate::model::SheetKind::Chart
+        && sheet.attachments.iter().any(|a| a.role() == "drawing")
+}
+
+/// Renders a chart sheet (`CT_Chartsheet`): its tab colour and code name,
+/// its view zoomed to fit, margins, header and footer, and the drawing
+/// holding its chart.
+///
+/// ponytail: the chart always zooms to fit the window (`zoomToFit`, not in
+/// the model), and the page setup is not written: a chart sheet's
+/// `pageSetup` is a schema of its own.
+fn chartsheet(sheet: &crate::model::Worksheet) -> String {
+    let mut s = format!(
+        concat!(
+            "{decl}",
+            r#"<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" "#,
+            r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">"#,
+        ),
+        decl = XML_DECL
+    );
+    let props = &sheet.properties;
+    if props.code_name.is_some() || props.tab_color.is_some() {
+        s.push_str("<sheetPr");
+        if let Some(code_name) = &props.code_name {
+            let _ = write!(s, r#" codeName="{}""#, escape(code_name));
+        }
+        s.push('>');
+        if let Some(color) = &props.tab_color {
+            let _ = write!(s, "<tabColor{}/>", color_attr(color));
+        }
+        s.push_str("</sheetPr>");
+    }
+    let selected = if sheet.view.tab_selected {
+        r#" tabSelected="1""#
+    } else {
+        ""
+    };
+    let zoom = sheet
+        .view
+        .zoom_scale
+        .map_or(String::new(), |z| format!(r#" zoomScale="{z}""#));
+    let _ = write!(
+        s,
+        r#"<sheetViews><sheetView{selected}{zoom} workbookViewId="0" zoomToFit="1"/></sheetViews>"#
+    );
+    let m = sheet.margins;
+    let _ = write!(
+        s,
+        r#"<pageMargins left="{}" right="{}" top="{}" bottom="{}" header="{}" footer="{}"/>"#,
+        trim_number(m.left),
+        trim_number(m.right),
+        trim_number(m.top),
+        trim_number(m.bottom),
+        trim_number(m.header),
+        trim_number(m.footer)
+    );
+    s.push_str(&header_footer_xml(&sheet.header_footer));
+    s.push_str(&attached_parts_xml(sheet, ""));
+    s.push_str("</chartsheet>");
+    s
 }
 
 /// Renders a sheet's notes.
@@ -385,10 +462,15 @@ fn content_types(book: &Spreadsheet) -> String {
         decl = XML_DECL,
         main = main_content_type(book),
     );
-    for i in 1..=sheet_count {
+    for (i, sheet) in (1..=sheet_count).zip(book.sheets()) {
+        let (folder, kind) = if is_chart_sheet(sheet) {
+            ("chartsheets", "chartsheet")
+        } else {
+            ("worksheets", "worksheet")
+        };
         let _ = write!(
             s,
-            r#"<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#
+            r#"<Override PartName="/xl/{folder}/sheet{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.{kind}+xml"/>"#
         );
     }
     // A sheet with notes has a part for them, written from the model.
@@ -402,7 +484,7 @@ fn content_types(book: &Spreadsheet) -> String {
         }
     }
     let mut table_number = 1;
-    for sheet in book.sheets() {
+    for sheet in book.sheets().iter().filter(|s| !is_chart_sheet(s)) {
         for _ in &sheet.tables {
             let _ = write!(
                 s,
@@ -624,10 +706,15 @@ fn workbook_rels(book: &Spreadsheet) -> String {
         decl = XML_DECL
     );
     let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-    for i in 1..=sheet_count {
+    for (i, sheet) in (1..=sheet_count).zip(book.sheets()) {
+        let (kind, folder) = if is_chart_sheet(sheet) {
+            ("chartsheet", "chartsheets")
+        } else {
+            ("worksheet", "worksheets")
+        };
         let _ = write!(
             s,
-            r#"<Relationship Id="rId{i}" Type="{rel}/worksheet" Target="worksheets/sheet{i}.xml"/>"#
+            r#"<Relationship Id="rId{i}" Type="{rel}/{kind}" Target="{folder}/sheet{i}.xml"/>"#
         );
     }
     // Styles, the string pool and the theme follow the sheets, so sheet N is

@@ -74,6 +74,12 @@ pub enum XlsbLoss {
         /// The sheet.
         sheet: usize,
     },
+    /// A chart sheet, written as a worksheet holding its chart: xlsb's
+    /// chart sheet is a stream of records this writer does not make.
+    ChartSheet {
+        /// The sheet.
+        sheet: usize,
+    },
     /// A cell formula no BIFF12 formula holds, as a `LAMBDA` called in
     /// place: the cell is written as the value it came out as.
     Formula {
@@ -146,6 +152,10 @@ pub fn losses(book: &Spreadsheet) -> Vec<XlsbLoss> {
             (
                 !sheet.scenarios.list.is_empty(),
                 XlsbLoss::Scenarios { sheet: index },
+            ),
+            (
+                sheet.kind == crate::model::SheetKind::Chart,
+                XlsbLoss::ChartSheet { sheet: index },
             ),
         ];
         out.extend(
