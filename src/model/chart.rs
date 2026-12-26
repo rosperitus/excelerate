@@ -46,6 +46,9 @@ pub struct Chart {
     /// Whether the automatic title was switched off. A chart of one series
     /// with no title of its own shows that series' name unless this is set.
     pub auto_title_deleted: bool,
+    /// How a 3-D chart is turned and seen (`c:view3D`); `None` when the
+    /// chart does not say, which leaves the application's defaults.
+    pub view_3d: Option<View3D>,
     /// The plots, in drawing order. A combination chart - columns with a line
     /// over them - has more than one.
     pub plots: Vec<Plot>,
@@ -102,6 +105,7 @@ impl Chart {
             anchor: _,
             title,
             auto_title_deleted,
+            view_3d,
             plots,
             axes,
             legend,
@@ -113,6 +117,7 @@ impl Chart {
         } = self;
         *title == other.title
             && *auto_title_deleted == other.auto_title_deleted
+            && *view_3d == other.view_3d
             && *plots == other.plots
             && *axes == other.axes
             && *legend == other.legend
@@ -209,6 +214,29 @@ impl Chart {
         }
         out
     }
+}
+
+/// The 3-D view of a chart (`c:view3D`), what Excel's "3-D Rotation" sets.
+///
+/// Each field is `None` when the file leaves it out, so a rewrite does not
+/// add what was not there. A value out of the schema's range is clamped into
+/// it when read; one that is not a number is dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct View3D {
+    /// Tilt towards the viewer, in degrees (-90 to 90); Excel's default is 0,
+    /// and 15 for a new 3-D chart.
+    pub rot_x: Option<i8>,
+    /// Turn about the vertical axis, in degrees (0 to 360); default 0.
+    pub rot_y: Option<u16>,
+    /// Depth as a percentage of the width (20 to 2000); default 100.
+    pub depth_percent: Option<u16>,
+    /// Whether the axes stay at right angles, which turns perspective off.
+    pub right_angle_axes: Option<bool>,
+    /// The field of view, in half-degrees (0 to 240); default 30.
+    pub perspective: Option<u8>,
+    /// Height as a percentage of the width (5 to 500); `None` lets the
+    /// application size it.
+    pub height_percent: Option<u16>,
 }
 
 /// Where the chart came from, so an untouched one can go back as it was.
@@ -1654,7 +1682,8 @@ impl Eq for ChartFont {}
 pub struct ChartMarkup {
     /// Before the chart: the 1904 flag, language, rounded corners, style.
     pub before_chart: String,
-    /// Between the title and the plot area: 3-D view, floor and walls.
+    /// Between the title and the plot area: pivot field buttons, floor and
+    /// walls ([`Chart::view_3d`] goes between the first and the rest).
     pub before_plot_area: String,
     /// The layout of the plot area.
     pub plot_area_layout: String,

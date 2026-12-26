@@ -4,6 +4,12 @@
 
 ### Added
 
+- Charts: `Chart::view_3d`, the 3-D view (`c:view3D`) as `View3D`: tilt,
+  turn, depth, height, right-angle axes and perspective, each `None` when
+  the file leaves it out. Read clamped into the schema's ranges, written
+  between pivot field buttons and the floor, so xlsx and xlsb keep it
+  through a rewrite. Before, the element stayed in
+  `ChartMarkup::before_plot_area`.
 - `progress::Options::threads(n)` caps the threads an operation uses:
   reading xlsx, writing, and recalculating. `1` keeps the work on the
   calling thread; the default is unchanged, the cores up to sixteen.

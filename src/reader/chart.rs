@@ -14,7 +14,7 @@ use crate::model::chart::{
     DataLabel, DataLabels, DataPoint, DataSource, Dimension, DimensionRole, EditAs, ExLabels,
     ExLegend, ExPoint, ExSeries, Fill, GradientPath, GradientStop, Grouping, LabelPosition, Legend,
     LegendPosition, LineFormat, ManualLayout, Marker, MarkerSymbol, Plot, PlotKind, RadarStyle,
-    ScatterStyle, Series, SeriesLayout, SeriesMarker, ShapeFormat, Title, UpDownBars,
+    ScatterStyle, Series, SeriesLayout, SeriesMarker, ShapeFormat, Title, UpDownBars, View3D,
 };
 use core::ops::Range;
 use quick_xml::Reader;
@@ -393,6 +393,7 @@ fn read_chart_body(chart: &Node<'_>, out: &mut Chart) {
         match child.name {
             "title" => out.title = Some(read_title(&child)),
             "autoTitleDeleted" => out.auto_title_deleted = child.flag(),
+            "view3D" if !past_plot => out.view_3d = Some(read_view_3d(&child)),
             "plotArea" => {
                 past_plot = true;
                 read_plot_area(&child, out);
@@ -401,6 +402,27 @@ fn read_chart_body(chart: &Node<'_>, out: &mut Chart) {
             _ if past_plot => out.markup.after_legend.push_str(child.outer),
             _ => out.markup.before_plot_area.push_str(child.outer),
         }
+    }
+}
+
+/// Reads `<c:view3D>`, clamping each number into the schema's range. The
+/// percentages may carry the strict schema's `%`.
+fn read_view_3d(node: &Node<'_>) -> View3D {
+    let kids = node.children();
+    let find = |name: &str| kids.iter().find(|n| n.name == name);
+    let number = |name: &str, lo: i64, hi: i64| {
+        find(name)
+            .and_then(Node::val)
+            .and_then(|v| v.trim().trim_end_matches('%').parse::<i64>().ok())
+            .map(|v| v.clamp(lo, hi))
+    };
+    View3D {
+        rot_x: number("rotX", -90, 90).and_then(|v| v.try_into().ok()),
+        rot_y: number("rotY", 0, 360).and_then(|v| v.try_into().ok()),
+        depth_percent: number("depthPercent", 20, 2000).and_then(|v| v.try_into().ok()),
+        right_angle_axes: find("rAngAx").map(Node::flag),
+        perspective: number("perspective", 0, 240).and_then(|v| v.try_into().ok()),
+        height_percent: number("hPercent", 5, 500).and_then(|v| v.try_into().ok()),
     }
 }
 

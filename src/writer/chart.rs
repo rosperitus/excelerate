@@ -16,7 +16,7 @@ use super::xlsx::relative_target;
 use super::xmlesc::escape;
 use crate::error::{Error, Result};
 use crate::model::chart::{Anchor, ChartText, DataSource, Marker, Plot, PlotKind, Series, Title};
-use crate::model::chart::{BarDirection, Chart, ChartAxis, Legend, ManualLayout};
+use crate::model::chart::{BarDirection, Chart, ChartAxis, Legend, ManualLayout, View3D};
 use crate::model::chart::{
     ChartColor, ChartFont, ColorBase, DataLabel, DataLabels, DataPoint, Fill, GradientPath,
     GradientStop, LabelPosition, LineFormat, SeriesMarker, ShapeFormat, UpDownBars,
@@ -530,7 +530,18 @@ pub(crate) fn render_chart(chart: &Chart) -> String {
         "autoTitleDeleted",
         Some(if chart.auto_title_deleted { "1" } else { "0" }),
     );
-    w.s.push_str(&m.before_plot_area);
+    // The view stands after the pivot field buttons and before the floor
+    // and walls, all of which the carried markup may hold.
+    let kept = children(&m.before_plot_area);
+    let at = kept
+        .iter()
+        .find(|n| n.name != "pivotFmts")
+        .map_or(m.before_plot_area.len(), |n| n.span.start);
+    w.s.push_str(&m.before_plot_area[..at]);
+    if let Some(view) = &chart.view_3d {
+        w.view_3d(view);
+    }
+    w.s.push_str(&m.before_plot_area[at..]);
     w.open("plotArea");
     if m.plot_area_layout.is_empty() {
         w.empty("layout", None);
@@ -650,6 +661,29 @@ impl Out {
         }
         self.close("manualLayout");
         self.close("layout");
+    }
+
+    /// `<c:view3D>` with what the view says, in the schema's order.
+    fn view_3d(&mut self, view: &View3D) {
+        self.open("view3D");
+        let numbers = [
+            ("rotX", view.rot_x.map(i32::from)),
+            ("hPercent", view.height_percent.map(i32::from)),
+            ("rotY", view.rot_y.map(i32::from)),
+            ("depthPercent", view.depth_percent.map(i32::from)),
+        ];
+        for (name, value) in numbers {
+            if let Some(v) = value {
+                self.empty(name, Some(&v.to_string()));
+            }
+        }
+        if let Some(on) = view.right_angle_axes {
+            self.empty("rAngAx", Some(if on { "1" } else { "0" }));
+        }
+        if let Some(v) = view.perspective {
+            self.empty("perspective", Some(&v.to_string()));
+        }
+        self.close("view3D");
     }
 
     fn open(&mut self, name: &str) {

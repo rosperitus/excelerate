@@ -1773,3 +1773,78 @@ fn a_chart_sheet_is_written_as_one() {
             .contains(&excelerate::writer::xlsb::XlsbLoss::ChartSheet { sheet: 1 })
     );
 }
+
+/// A 3-D column chart turned and lifted by hand, with a pivot chart's field
+/// buttons ahead of its view, as the schema orders them; some values are out
+/// of range and one carries the strict schema's percent sign.
+const TURNED: &str = concat!(
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+    r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" "#,
+    r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" "#,
+    r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">"#,
+    r#"<c:chart><c:autoTitleDeleted val="1"/><c:pivotFmts/>"#,
+    r#"<c:view3D><c:rotX val="120"/><c:hPercent val="150%"/><c:rotY val="30"/>"#,
+    r#"<c:depthPercent val="9999"/><c:rAngAx val="0"/><c:perspective val="x"/></c:view3D>"#,
+    r#"<c:floor><c:thickness val="0"/></c:floor><c:plotArea><c:layout/>"#,
+    r#"<c:bar3DChart><c:barDir val="col"/><c:grouping val="clustered"/>"#,
+    r#"<c:ser><c:idx val="0"/><c:order val="0"/><c:val><c:numRef><c:f>Sheet1!$B$2:$B$3</c:f>"#,
+    r#"</c:numRef></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:bar3DChart>"#,
+    r#"<c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/>"#,
+    r#"<c:axPos val="b"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling>"#,
+    r#"<c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/>"#,
+    r#"<c:crossAx val="1"/></c:valAx></c:plotArea><c:plotVisOnly val="1"/></c:chart></c:chartSpace>"#,
+);
+
+#[test]
+fn the_three_d_view_is_read_and_rewritten() {
+    use excelerate::model::chart::View3D;
+    let (mut book, path) = with_chart_part(TURNED);
+    let read = View3D {
+        rot_x: Some(90),
+        rot_y: Some(30),
+        depth_percent: Some(2000),
+        right_angle_axes: Some(false),
+        perspective: None,
+        height_percent: Some(150),
+    };
+    let chart = &book.sheet(0).unwrap().charts[0];
+    assert_eq!(chart.view_3d, Some(read));
+    assert!(!chart.markup.before_plot_area.contains("view3D"));
+
+    // Turned further: the view is written from the model, between the
+    // field buttons and the floor, and only with what it says.
+    let turned = View3D {
+        rot_y: Some(200),
+        ..read
+    };
+    book.sheet_mut(0).unwrap().charts[0].view_3d = Some(turned);
+    let back = cycle(&book);
+    assert_eq!(back.sheet(0).unwrap().charts[0].view_3d, Some(turned));
+    // xlsb keeps its charts as the same XML parts.
+    let mut bytes = Vec::new();
+    excelerate::writer::xlsb::write_xlsb_to(&book, Cursor::new(&mut bytes)).unwrap();
+    let binary = excelerate::reader::xlsb::read_xlsb_from(Cursor::new(bytes)).unwrap();
+    assert_eq!(binary.sheet(0).unwrap().charts[0].view_3d, Some(turned));
+    let text = text_of(&back, &path);
+    assert!(
+        text.contains(concat!(
+            r#"<c:pivotFmts/><c:view3D><c:rotX val="90"/><c:hPercent val="150"/>"#,
+            r#"<c:rotY val="200"/><c:depthPercent val="2000"/><c:rAngAx val="0"/>"#,
+            r#"</c:view3D><c:floor>"#
+        )),
+        "{text}"
+    );
+
+    // Taken away, it is not written at all.
+    book.sheet_mut(0).unwrap().charts[0].view_3d = None;
+    let back = cycle(&book);
+    assert_eq!(back.sheet(0).unwrap().charts[0].view_3d, None);
+    assert!(!text_of(&back, &path).contains("view3D"));
+
+    // A chart without one does not grow one when it is rewritten.
+    let mut book = open("chart2.xlsx");
+    assert_eq!(book.sheet(0).unwrap().charts[0].view_3d, None);
+    book.sheet_mut(0).unwrap().charts[0].auto_title_deleted ^= true;
+    let back = cycle(&book);
+    assert_eq!(back.sheet(0).unwrap().charts[0].view_3d, None);
+}
