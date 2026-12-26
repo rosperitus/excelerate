@@ -175,11 +175,16 @@ reads its cells through a formula (`DataSource::formula`) and keeps the values
 Excel cached next to it. Series fill and line (`ShapeFormat`: none, solid,
 gradient or pattern), markers, data points, data labels, and a stock chart's
 high-low lines and up/down bars, and the box of the chart, the plot area, the
-title and the legend (`format` on each) are fields of the model; each keeps the
-element it was read from, so pictures, effects and extensions the model does
-not name survive an edit. Fonts,
-trend lines and the rest stay in the `markup` fields as the XML they were
-written in.
+title and the legend (`format` on each) are fields of the model, and so are
+an axis's major and minor gridlines (`ChartAxis::major_gridlines`,
+`minor_gridlines`: present or not, and their line) and the fonts - size,
+bold, italic, typeface, colour, as `ChartFont` - of the whole chart
+(`Chart::text`), of an axis, a title, the legend and data labels (`font` on
+each, the element's `c:txPr`). Each keeps the element it was read from, so
+pictures, effects, the rotation of labels and extensions the model does not
+name survive an edit. A title typed into the chart carries its font in its
+rich text, not in `Title::font`. Trend lines and the rest stay in the
+`markup` fields as the XML they were written in.
 
 The cached values are what a program drawing the chart reads, and they go
 stale when the cells change. `formula::chart::refresh_caches` reads them again

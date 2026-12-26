@@ -405,6 +405,9 @@ pub struct Title {
     /// Fill and outline of its box (`c:spPr`); `None` - neither, as Excel
     /// draws a new title.
     pub format: Option<ShapeFormat>,
+    /// The font (`c:txPr`), which a title Excel words itself or reads from
+    /// a cell is drawn in; typed text carries its own in the rich text.
+    pub font: Option<ChartFont>,
     /// Overlay, text formatting and a layout the model does not read,
     /// carried as written.
     pub markup: String,
@@ -1201,7 +1204,7 @@ pub struct DataPoint {
 
 /// Data labels of a series or a plot (`c:dLbls`).
 ///
-/// Number format, font and fill are not modelled and stay in `source`.
+/// Their fill is not modelled and stays in `source`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -1227,6 +1230,8 @@ pub struct DataLabels {
     /// The number format of the labels (`c:numFmt`) and whether it follows
     /// the source cells.
     pub number_format: Option<(String, bool)>,
+    /// The font of the labels (`c:txPr`); `None` - the chart's.
+    pub font: Option<ChartFont>,
     /// The element as read; `None` for one made in code.
     pub source: Option<String>,
 }
@@ -1427,6 +1432,14 @@ pub struct ChartAxis {
     /// The number format of the labels, and whether it follows the source
     /// cells.
     pub number_format: Option<(String, bool)>,
+    /// The major gridlines (`c:majorGridlines`) and their line, in the
+    /// `line` of the format; `None` - no gridlines. A default format is
+    /// the gridlines Excel draws by its style.
+    pub major_gridlines: Option<ShapeFormat>,
+    /// The minor gridlines (`c:minorGridlines`), the same way.
+    pub minor_gridlines: Option<ShapeFormat>,
+    /// The font of its labels (`c:txPr`); `None` - the chart's.
+    pub font: Option<ChartFont>,
     /// Formatting, carried as written.
     pub markup: AxisMarkup,
 }
@@ -1459,6 +1472,9 @@ impl ChartAxis {
             log_base: None,
             title: None,
             number_format: None,
+            major_gridlines: None,
+            minor_gridlines: None,
+            font: None,
             markup: AxisMarkup::default(),
         }
     }
@@ -1467,7 +1483,10 @@ impl ChartAxis {
 /// What an axis says beyond the model, split where the model's elements sit.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AxisMarkup {
-    /// The major and minor gridlines.
+    /// Gridlines as markup. The reader leaves it empty, as it reads them
+    /// into [`ChartAxis::major_gridlines`] and
+    /// [`ChartAxis::minor_gridlines`]; the writer uses it only when both
+    /// are `None`.
     pub gridlines: String,
     /// Tick marks, label position, line and label formatting.
     pub ticks: String,
@@ -1550,6 +1569,8 @@ pub struct Legend {
     /// Fill and outline of its box (`c:spPr`); `None` - neither, as Excel
     /// draws a new legend.
     pub format: Option<ShapeFormat>,
+    /// The font of its entries (`c:txPr`); `None` - the chart's.
+    pub font: Option<ChartFont>,
     /// Hidden entries, overlay, text formatting and a layout the model does
     /// not read, carried as written.
     pub markup: String,
@@ -1597,10 +1618,12 @@ impl LegendPosition {
     }
 }
 
-/// The font of the chart's text, from `c:chartSpace/c:txPr`.
+/// The font of a chart's text, from a `c:txPr`: the default run properties
+/// (`a:defRPr`) of its first paragraph.
 ///
-/// A font set here applies to every label, tick and title of the chart, as
-/// the chart area font does in Excel.
+/// Set on the chart ([`Chart::text`]) it applies to every label, tick and
+/// title, as the chart area font does in Excel; set on an axis, a title, the
+/// legend or data labels, to their text.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ChartFont {
     /// Size in points.
@@ -1616,6 +1639,10 @@ pub struct ChartFont {
     /// The element as read; `None` for one made in code.
     pub source: Option<String>,
 }
+
+// The reader keeps only a finite size, so equality is reflexive for what it
+// reads; this lets the titles, legends and labels that hold a font stay `Eq`.
+impl Eq for ChartFont {}
 
 /// What a chart says beyond the model, split where the model's elements sit.
 ///

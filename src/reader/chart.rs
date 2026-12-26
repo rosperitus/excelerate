@@ -432,6 +432,8 @@ fn read_title(node: &Node<'_>) -> Title {
             out.layout = Some(layout);
         } else if child.name == "spPr" {
             out.format = Some(read_shape_format(&child));
+        } else if child.name == "txPr" {
+            out.font = Some(read_chart_font(&child));
         } else {
             out.markup.push_str(child.outer);
         }
@@ -491,6 +493,8 @@ fn read_legend(node: &Node<'_>) -> Legend {
             out.layout = Some(layout);
         } else if child.name == "spPr" {
             out.format = Some(read_shape_format(&child));
+        } else if child.name == "txPr" {
+            out.font = Some(read_chart_font(&child));
         } else {
             out.markup.push_str(child.outer);
         }
@@ -844,6 +848,7 @@ pub(crate) fn read_labels(node: &Node<'_>) -> DataLabels {
                 n.attr("sourceLinked").is_some_and(is_true),
             )
         }),
+        font: find("txPr").map(read_chart_font),
         source: Some(node.outer.to_owned()),
     }
 }
@@ -852,6 +857,7 @@ pub(crate) fn read_labels(node: &Node<'_>) -> DataLabels {
 pub(crate) fn read_label(node: &Node<'_>) -> DataLabel {
     let DataLabels {
         points: _,
+        font: _,
         deleted,
         position,
         show_legend_key,
@@ -901,6 +907,7 @@ pub(crate) fn read_chart_font(node: &Node<'_>) -> ChartFont {
         size: def
             .attr("sz")
             .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| v.is_finite())
             .map(|v| v / 100.0),
         bold: def.attr("b").is_some_and(is_true),
         italic: def.attr("i").is_some_and(is_true),
@@ -1018,7 +1025,18 @@ fn read_axis(node: &Node<'_>) -> Option<ChartAxis> {
             }
             "delete" => out.deleted = child.flag(),
             "axPos" => out.position = AxisPosition::parse(child.val().unwrap_or_default()),
-            "majorGridlines" | "minorGridlines" => markup.gridlines.push_str(child.outer),
+            "majorGridlines" | "minorGridlines" => {
+                let format = child
+                    .child("spPr")
+                    .map(|n| read_shape_format(&n))
+                    .unwrap_or_default();
+                if child.name == "majorGridlines" {
+                    out.major_gridlines = Some(format);
+                } else {
+                    out.minor_gridlines = Some(format);
+                }
+            }
+            "txPr" if !past_cross => out.font = Some(read_chart_font(&child)),
             "title" => out.title = Some(read_title(&child)),
             "numFmt" => {
                 out.number_format = Some((

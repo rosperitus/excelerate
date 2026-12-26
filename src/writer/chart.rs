@@ -574,18 +574,42 @@ pub(crate) fn render_chart(chart: &Chart) -> String {
 }
 
 /// The carried markup of a title or a legend (past its hidden entries) with
-/// its `c:spPr` in place: after the layout and the overlay, before the text
-/// formatting and the extension list.
-fn with_format(markup: &str, p: &str, format: Option<&ShapeFormat>) -> String {
-    let Some(format) = format else {
+/// its `c:spPr` and its `c:txPr` in place: after the layout and the
+/// overlay, before text formatting carried in the markup and the extension
+/// list.
+fn with_format(
+    markup: &str,
+    p: &str,
+    format: Option<&ShapeFormat>,
+    font: Option<&ChartFont>,
+) -> String {
+    if format.is_none() && font.is_none() {
         return markup.to_owned();
-    };
+    }
     let at = [format!("<{p}txPr"), format!("<{p}extLst")]
         .iter()
         .filter_map(|tag| markup.find(tag.as_str()))
         .min()
         .unwrap_or(markup.len());
-    [&markup[..at], &shape_format(p, format), &markup[at..]].concat()
+    let format = format.map_or_else(String::new, |f| shape_format(p, f));
+    [&markup[..at], &format, &text_props(p, font), &markup[at..]].concat()
+}
+
+/// `c:txPr` of an element's own font: the element as read while the font
+/// says what it said, else built from the model; empty for none.
+fn text_props(p: &str, font: Option<&ChartFont>) -> String {
+    font.map_or_else(String::new, |f| {
+        chart_text(p, Some(f), f.source.as_deref().unwrap_or_default())
+    })
+}
+
+/// `c:majorGridlines` or `c:minorGridlines`, bare when the format says
+/// nothing of its own.
+fn gridlines(p: &str, name: &str, format: &ShapeFormat) -> String {
+    if *format == ShapeFormat::default() {
+        return format!("<{p}{name}/>");
+    }
+    format!("<{p}{name}>{}</{p}{name}>", shape_format(p, format))
 }
 
 /// Carried markup without its `c:layout`, which a layout set by hand
@@ -687,6 +711,7 @@ impl Out {
             &markup[entries..],
             &self.p,
             legend.format.as_ref(),
+            legend.font.as_ref(),
         ));
         self.close("legend");
     }
@@ -714,8 +739,12 @@ impl Out {
         if fresh && markup.is_empty() {
             self.empty("overlay", Some("0"));
         }
-        self.s
-            .push_str(&with_format(&markup, &self.p, title.format.as_ref()));
+        self.s.push_str(&with_format(
+            &markup,
+            &self.p,
+            title.format.as_ref(),
+            title.font.as_ref(),
+        ));
         self.close("title");
     }
 
@@ -968,7 +997,17 @@ impl Out {
         self.close("scaling");
         self.empty("delete", Some(if axis.deleted { "1" } else { "0" }));
         self.empty("axPos", Some(axis.position.as_str()));
-        self.s.push_str(&axis.markup.gridlines);
+        if axis.major_gridlines.is_none() && axis.minor_gridlines.is_none() {
+            self.s.push_str(&axis.markup.gridlines);
+        }
+        for (name, lines) in [
+            ("majorGridlines", &axis.major_gridlines),
+            ("minorGridlines", &axis.minor_gridlines),
+        ] {
+            if let Some(format) = lines {
+                self.s.push_str(&gridlines(&self.p, name, format));
+            }
+        }
         if let Some(title) = &axis.title {
             self.title(title, fresh);
         }
@@ -987,6 +1026,8 @@ impl Out {
             self.empty("tickLblPos", Some("nextTo"));
         }
         self.s.push_str(&axis.markup.ticks);
+        // `c:txPr` is the last of the formatting, before what it crosses.
+        self.s.push_str(&text_props(&self.p, axis.font.as_ref()));
         self.empty("crossAx", Some(&axis.cross_axis.to_string()));
         if fresh && axis.markup.tail.is_empty() {
             self.empty("crosses", Some("autoZero"));
@@ -1424,6 +1465,14 @@ fn data_labels(p: &str, labels: &DataLabels) -> String {
         num_fmt_slot(LABELS),
         label_num_fmt(p, labels.number_format.as_ref()),
     ));
+    let font_slot = LABELS
+        .iter()
+        .position(|names| names.contains(&"txPr"))
+        .unwrap_or(0);
+    // Hidden labels state nothing but that.
+    if !labels.deleted {
+        owned.push((font_slot, text_props(p, labels.font.as_ref())));
+    }
     label_element(p, "dLbls", LABELS, read, owned, labels.deleted)
 }
 
@@ -1481,7 +1530,10 @@ fn chart_text(p: &str, font: Option<&ChartFont>, read: &str) -> String {
     match (font, node) {
         (None, _) => read.to_owned(),
         (Some(font), Some(node)) if read_chart_font(&node) == *font => read.to_owned(),
-        (Some(font), _) => {
+        (Some(font), node) => {
+            if let Some(text) = node.and_then(|n| patched_text(&n, font)) {
+                return text;
+            }
             let mut attrs = String::new();
             if let Some(size) = font.size {
                 let _ = write!(attrs, r#" sz="{:.0}""#, size * 100.0);
@@ -1503,6 +1555,83 @@ fn chart_text(p: &str, font: Option<&ChartFont>, read: &str) -> String {
             )
         }
     }
+}
+
+/// A `c:txPr` as read with the default run properties of its first
+/// paragraph set to `font`; the rest - the rotation, the other properties
+/// of the run - stays. `None` when it has no `a:p/a:pPr/a:defRPr`, or
+/// spells the drawing namespace with a prefix other than `a`.
+fn patched_text(read: &Node<'_>, font: &ChartFont) -> Option<String> {
+    let p = read.child("p")?;
+    let ppr = p.child("pPr")?;
+    let def = ppr.child("defRPr")?;
+    if def.prefix != "a" {
+        return None;
+    }
+    let start = read.inner_start + p.inner_start + ppr.inner_start + def.span.start;
+    let end = start.checked_add(def.outer.len())?;
+    let flag = |on: bool, name: &str| {
+        (on || def.attr(name).is_some()).then(|| String::from(if on { "1" } else { "0" }))
+    };
+    let mut tag = set_attr(
+        def.tag,
+        "sz",
+        font.size.map(|size| format!("{:.0}", size * 100.0)),
+    );
+    tag = set_attr(&tag, "b", flag(font.bold, "b"));
+    tag = set_attr(&tag, "i", flag(font.italic, "i"));
+    // The fill follows `a:ln`; the typeface goes before the East Asian and
+    // complex script ones and what follows them.
+    let mut kids: Vec<(&str, String)> = def
+        .children()
+        .into_iter()
+        .filter(|k| {
+            k.name != "latin"
+                && !(k.name == "solidFill" || font.color.is_some() && FILLS.contains(&k.name))
+        })
+        .map(|k| (k.name, k.outer.to_owned()))
+        .collect();
+    if let Some(color) = &font.color {
+        let at = usize::from(kids.first().is_some_and(|(n, _)| *n == "ln"));
+        kids.insert(
+            at,
+            (
+                "solidFill",
+                format!("<a:solidFill>{}</a:solidFill>", color_xml(color)),
+            ),
+        );
+    }
+    if let Some(name) = &font.name {
+        let after = [
+            "ea",
+            "cs",
+            "sym",
+            "hlinkClick",
+            "hlinkMouseOver",
+            "rtl",
+            "extLst",
+        ];
+        let at = kids
+            .iter()
+            .position(|(n, _)| after.contains(n))
+            .unwrap_or(kids.len());
+        kids.insert(
+            at,
+            (
+                "latin",
+                format!(r#"<a:latin typeface="{}"/>"#, escape(name)),
+            ),
+        );
+    }
+    let body: String = kids.into_iter().map(|(_, text)| text).collect();
+    let outer = read.outer;
+    let base = read.span.start;
+    let (start, end) = (start.checked_sub(base)?, end.checked_sub(base)?);
+    Some(format!(
+        "{}{tag}{body}</a:defRPr>{}",
+        outer.get(..start)?,
+        outer.get(end..)?
+    ))
 }
 
 /// What a label element says through the model, as slots of `order`: the

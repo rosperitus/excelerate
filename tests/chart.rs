@@ -1565,3 +1565,94 @@ fn a_title_and_a_legend_keep_their_fill_and_outline() {
         back.sheet(0).unwrap().charts
     );
 }
+
+#[test]
+fn gridlines_and_the_fonts_of_axes_titles_legends_and_labels() {
+    use excelerate::model::chart::ChartFont;
+    let book = open("chart2.xlsx");
+    let chart = &book.sheet(0).unwrap().charts[0];
+    // Excel's file: gridlines on one axis, a font on every axis and on the
+    // legend, the rotation of the labels in the same element.
+    let lined: Vec<bool> = chart
+        .axes
+        .iter()
+        .map(|a| a.major_gridlines.is_some())
+        .collect();
+    assert!(lined.contains(&true) && lined.contains(&false), "{lined:?}");
+    assert!(chart.axes.iter().all(|a| a.font.is_some()));
+    assert!(chart.axes.iter().all(|a| a.markup.gridlines.is_empty()));
+    assert!(chart.legend.as_ref().unwrap().font.is_some());
+    let grid = chart.axes.iter().find_map(|a| a.major_gridlines.as_ref());
+    assert!(grid.unwrap().line.is_some(), "{grid:?}");
+
+    let red = ChartColor::rgb(0xFF_0000);
+    let font = |size| ChartFont {
+        size: Some(size),
+        bold: true,
+        color: Some(red.clone()),
+        ..ChartFont::default()
+    };
+    let mut changed = book.clone();
+    let chart = &mut changed.sheet_mut(0).unwrap().charts[0];
+    for axis in &mut chart.axes {
+        let was = axis.font.take().unwrap();
+        axis.font = Some(ChartFont {
+            size: Some(14.0),
+            bold: true,
+            ..was
+        });
+        axis.minor_gridlines = Some(ShapeFormat::default());
+    }
+    chart.axes[0].major_gridlines = Some(ShapeFormat {
+        line: Some(LineFormat {
+            fill: Some(Fill::Solid(red.clone())),
+            ..LineFormat::default()
+        }),
+        ..ShapeFormat::default()
+    });
+    chart.axes[1].major_gridlines = None;
+    chart.legend.as_mut().unwrap().font = Some(font(9.0));
+    chart.title.as_mut().unwrap().font = Some(font(20.0));
+    let labels = chart.plots[0]
+        .labels
+        .get_or_insert_with(DataLabels::default);
+    labels.deleted = false;
+    labels.show_value = true;
+    labels.font = Some(font(8.0));
+    let want = changed.sheet(0).unwrap().charts[0].clone();
+
+    let back = cycle(&changed);
+    let got = &back.sheet(0).unwrap().charts[0];
+    let said = |f: &Option<ChartFont>| {
+        f.as_ref()
+            .map(|f| (f.size, f.bold, f.italic, f.name.clone(), f.color.clone()))
+    };
+    for (got, want) in got.axes.iter().zip(&want.axes) {
+        assert_eq!(said(&got.font), said(&want.font));
+        assert_eq!(
+            got.minor_gridlines.is_some(),
+            want.minor_gridlines.is_some()
+        );
+        assert_eq!(
+            got.major_gridlines.as_ref().map(|g| g.line.clone()),
+            want.major_gridlines.as_ref().map(|g| g.line.clone())
+        );
+        // The rotation the font did not touch stays.
+        let source = got.font.as_ref().unwrap().source.as_deref().unwrap();
+        assert!(source.contains("rot=\"-60000000\""), "{source}");
+    }
+    assert_eq!(
+        said(&got.legend.as_ref().unwrap().font),
+        said(&Some(font(9.0)))
+    );
+    assert_eq!(
+        said(&got.title.as_ref().unwrap().font),
+        said(&Some(font(20.0)))
+    );
+    let labels = got.plots[0].labels.as_ref().unwrap();
+    assert_eq!(said(&labels.font), said(&Some(font(8.0))));
+    // Read back, it is what was read: a second write changes nothing.
+    let part_path = chart_part(got).to_owned();
+    let again = cycle(&back);
+    assert_eq!(part(&again, &part_path), part(&back, &part_path));
+}

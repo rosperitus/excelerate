@@ -24,6 +24,18 @@
   element stayed in `markup` and a program could not see or change it.
   A struct literal naming every field of `Title` or `Legend` needs the new
   field, or `..Default::default()`.
+- Charts: `ChartAxis::major_gridlines` and `minor_gridlines`, whether an
+  axis has them and their line, as `ShapeFormat`; and `font`, a
+  `ChartFont`, on `ChartAxis`, `Title`, `Legend` and `DataLabels`, read
+  from and written to their `c:txPr`. A font changed on an element read
+  from a file is set into its `a:defRPr`, so the rest of the element - the
+  rotation of axis labels among it - stays; that goes for `Chart::text`
+  too, which before was rebuilt whole. Before, all of it stayed in the
+  markup. `AxisMarkup::gridlines` is no longer filled by the reader, and
+  is written only when both gridline fields are `None`. `ChartFont` is now
+  `Eq`, and the reader keeps only a finite size. A struct literal naming
+  every field of `ChartAxis`, `Title`, `Legend` or `DataLabels` needs the
+  new ones, or `..Default::default()` where the type has it.
 - `Worksheet::background`, the picture tiled behind a sheet's cells, as
   `image::Background` (the bytes and the format), read from and written to
   xlsx (`<picture r:id>`) and xlsb (`BrtBkHim`). Before, xlsx carried the
