@@ -255,9 +255,18 @@ fn render_cache(cache: &PivotCache) -> String {
                 // What excelize writes: one blank item, no values.
                 s.push_str(r#"<sharedItems containsBlank="1"><m/></sharedItems>"#);
             } else {
-                let _ = write!(s, r#"<sharedItems count="{}">"#, field.shared_items.len());
+                s.push_str("<sharedItems");
+                if field.shared_items.iter().any(String::is_empty) {
+                    s.push_str(r#" containsBlank="1""#);
+                }
+                let _ = write!(s, r#" count="{}">"#, field.shared_items.len());
                 for item in &field.shared_items {
-                    let _ = write!(s, r#"<s v="{}""#, escape(item));
+                    // A blank goes back as the `<m/>` it was read from.
+                    if item.is_empty() {
+                        s.push_str("<m");
+                    } else {
+                        let _ = write!(s, r#"<s v="{}""#, escape(item));
+                    }
                     if is_missing(field, item) {
                         s.push_str(r#" u="1""#);
                     }

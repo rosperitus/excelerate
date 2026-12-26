@@ -14,7 +14,7 @@ use crate::model::pivot::{
     CacheField, CacheSource, DataField, DatePart, Grouping, PivotAxis, PivotCache, PivotField,
     PivotForm, PivotSort, PivotStyleInfo, PivotTable, RangeGroup, Subtotal,
 };
-use crate::reader::xlsx::{ReadPivot, Relationship, discrete_groupings, resolve};
+use crate::reader::xlsx::{ReadPivot, Relationship, discrete_groupings, lone_blanks, resolve};
 use std::collections::HashMap;
 use std::io::{Read, Seek};
 
@@ -188,7 +188,9 @@ fn cache_part(data: &[u8]) -> Cache {
             | id::PCDI_DATETIME
                 if in_items =>
             {
-                let value = item(record, body);
+                // A blank is an empty item: indexes into the list count it.
+                let value =
+                    item(record, body).or_else(|| (record == id::PCDI_MISSING).then(String::new));
                 if let (Some(field), Some(value)) = (cache.fields.last_mut(), &value) {
                     field.shared_items.push(value.clone());
                 }
@@ -199,6 +201,7 @@ fn cache_part(data: &[u8]) -> Cache {
             _ => {}
         }
     }
+    lone_blanks(&mut cache, &mut raw);
     discrete_groupings(&mut cache, &raw, discrete);
     (cache, raw)
 }

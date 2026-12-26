@@ -806,3 +806,114 @@ fn a_table_slicer_made_in_code_is_written_as_excel_writes_one() {
         [pair("North", false), pair("South", true)]
     );
 }
+
+/// `chart1.xlsx` with a blank first among the years, as Excel lists a blank
+/// cell of the source: `<m/>` among the shared items, counted by the `x` of
+/// the reports' items and of the slicer's.
+fn with_blank_year() -> Vec<u8> {
+    use std::io::Write;
+    let path = format!("{}/tests/chart1.xlsx", env!("CARGO_MANIFEST_DIR"));
+    let edits: [(&str, &str, &str); 3] = [
+        (
+            "xl/pivotCache/pivotCacheDefinition1.xml",
+            r#"count="3"><n v="2028"/>"#,
+            r#"containsBlank="1" count="4"><m/><n v="2028"/>"#,
+        ),
+        (
+            "xl/pivotTables/pivotTable",
+            r#"<items count="4"><item h="1" x="0"/><item x="1"/><item h="1" x="2"/>"#,
+            r#"<items count="5"><item h="1" x="1"/><item x="2"/><item h="1" x="3"/><item h="1" x="0"/>"#,
+        ),
+        (
+            "xl/slicerCaches/slicerCache2.xml",
+            r#"<items count="3"><i x="0"/><i x="1" s="1"/><i x="2"/></items>"#,
+            r#"<items count="4"><i x="1"/><i x="2" s="1"/><i x="3"/><i x="0"/></items>"#,
+        ),
+    ];
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    let mut files: Vec<_> = raw(&std::fs::read(path).unwrap()).into_iter().collect();
+    files.sort();
+    for (name, mut data) in files {
+        for (part, from, to) in edits {
+            if name.starts_with(part) {
+                let text = String::from_utf8(data).unwrap();
+                assert!(text.contains(from), "{name}");
+                data = text.replace(from, to).into_bytes();
+            }
+        }
+        out.start_file(name, options).unwrap();
+        out.write_all(&data).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
+#[test]
+fn a_blank_shared_item_keeps_the_indexes_of_the_others() {
+    use excelerate::edit::{PivotCaptions, select_slicer_items, slicer_items};
+    let book = read_xlsx_from(Cursor::new(with_blank_year())).unwrap();
+    let pair = |l: &str, s| (l.to_owned(), s);
+    let year = |b: &Spreadsheet| slicer_items(b, 1).unwrap();
+    assert_eq!(
+        year(&book),
+        [
+            pair("2028", false),
+            pair("2029", true),
+            pair("2030", false),
+            pair("", false)
+        ]
+    );
+    assert_eq!(
+        book.pivot_caches[0].fields[0].shared_items,
+        ["", "2028", "2029", "2030"]
+    );
+    let control = book
+        .sheets()
+        .iter()
+        .position(|s| s.title() == "Control")
+        .unwrap();
+    // The report with the year on its rows.
+    let report = |b: &Spreadsheet| {
+        let tables = &b.sheet(control).unwrap().pivot_tables;
+        let table = tables.iter().find(|t| t.name == "PivotTable3").unwrap();
+        table.fields[0].clone()
+    };
+    assert_eq!(report(&book).hidden_items, ["2028", "2030", ""]);
+
+    // Read back unchanged, and again with the reports laid out anew.
+    let back = read_xlsx_from(Cursor::new(write(&book))).unwrap();
+    assert_eq!(year(&back), year(&book));
+    assert_eq!(back.pivot_caches[0].fields, book.pivot_caches[0].fields);
+    assert_eq!(report(&back).hidden_items, report(&book).hidden_items);
+
+    let mut book = back;
+    select_slicer_items(&mut book, 1, &["2030", ""], &PivotCaptions::default()).unwrap();
+    let pressed = [
+        pair("2028", false),
+        pair("2029", false),
+        pair("2030", true),
+        pair("", true),
+    ];
+    assert_eq!(year(&book), pressed);
+    let bytes = write(&book);
+    let files = parts(&bytes);
+    let definition = &files["xl/pivotCache/pivotCacheDefinition1.xml"];
+    // The source has no blank: the blank stays in its place, gone from it.
+    assert!(
+        definition.contains(r#"containsBlank="1" count="4"><m u="1"/>"#),
+        "{definition}"
+    );
+    let back = read_xlsx_from(Cursor::new(bytes)).unwrap();
+    assert_eq!(year(&back), pressed);
+    assert_eq!(back.pivot_caches[0].fields, book.pivot_caches[0].fields);
+    assert_eq!(report(&back).hidden_items, ["2028", "2029"]);
+
+    // xlsb spells the blank `PCDIMissing`, and counts it the same way.
+    let mut bytes = Vec::new();
+    excelerate::writer::xlsb::write_xlsb_to(&book, Cursor::new(&mut bytes)).unwrap();
+    let back = excelerate::reader::xlsb::read_xlsb_from(Cursor::new(bytes)).unwrap();
+    // (xlsb does not keep which shared items the source lost.)
+    let items = |b: &Spreadsheet| b.pivot_caches[0].fields[0].shared_items.clone();
+    assert_eq!(items(&back), items(&book));
+    assert_eq!(report(&back).hidden_items, ["2028", "2029"]);
+}

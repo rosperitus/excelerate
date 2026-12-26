@@ -191,10 +191,15 @@ pub(super) fn cache_part(cache: &PivotCache) -> Vec<u8> {
 /// A field's table of items: its shared items as text.
 fn items(out: &mut Vec<u8>, field: &CacheField) {
     // No items is written as one blank, the way excelize does.
+    let blank = if field.shared_items.iter().any(String::is_empty) {
+        0x10
+    } else {
+        0
+    };
     let (flags, count): (u16, usize) = if field.shared_items.is_empty() {
         (0x01 | 0x10, 1)
     } else {
-        (0x01 | 0x08, field.shared_items.len())
+        (0x01 | 0x08 | blank, field.shared_items.len())
     };
     let mut body = flags.to_le_bytes().to_vec();
     body.extend_from_slice(&u32_of(count));
@@ -203,6 +208,11 @@ fn items(out: &mut Vec<u8>, field: &CacheField) {
         record(out, id::PCDI_MISSING, &[]);
     }
     for item in &field.shared_items {
+        // A blank goes back as the `PCDIMissing` it was read from.
+        if item.is_empty() {
+            record(out, id::PCDI_MISSING, &[]);
+            continue;
+        }
         let mut body = Vec::new();
         wide(&mut body, item);
         record(out, id::PCDI_STRING, &body);

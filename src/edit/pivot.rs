@@ -1359,6 +1359,16 @@ fn in_place(column: &[Item], before: &[String], epoch: Epoch) -> (Vec<String>, V
             _ => new.push(item.text()),
         }
     }
+    // `arranged` leaves blanks out; a blank the cache had stays found while
+    // the column has one.
+    if column.iter().any(Item::is_blank)
+        && let Some(slot) = before
+            .iter()
+            .position(String::is_empty)
+            .and_then(|at| kept.get_mut(at))
+    {
+        slot.get_or_insert_with(String::new);
+    }
     let mut missing = Vec::new();
     let mut out: Vec<String> = kept
         .into_iter()

@@ -437,7 +437,9 @@ pub struct CacheField {
     /// Number format of its values, as an index into the stylesheet.
     pub number_format: Option<u32>,
     /// The distinct values the cache remembers for it, when it lists them.
-    /// A cache written with `saveData="false"` lists none.
+    /// A cache written with `saveData="false"` lists none. A blank (`<m/>`)
+    /// is an empty string in its place, since the indexes of reports and
+    /// slicers count it; a field whose only item is a blank lists none.
     pub shared_items: Vec<String>,
     /// The shared items the source no longer has, as text: a refresh keeps
     /// them in their places, so a slicer's buttons and a report's items,

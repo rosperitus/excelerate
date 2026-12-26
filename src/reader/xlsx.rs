@@ -996,8 +996,9 @@ fn read_pivot_caches<R: Read + Seek>(
             continue;
         };
         let path = resolve(base, &rel.target);
-        if let Ok((mut cache, raw)) = read_pivot_cache(zip, &path) {
+        if let Ok((mut cache, mut raw)) = read_pivot_cache(zip, &path) {
             cache.id = *id;
+            lone_blanks(&mut cache, &mut raw);
             cache.definition_part = path;
             cache.origin = Some(Box::new(cache.clone()));
             out.push((cache, raw));
@@ -1617,7 +1618,10 @@ fn read_pivot_cache<R: Read + Seek>(
                     }
                 }
                 "s" | "n" | "b" | "d" | "e" | "m" if in_shared => {
-                    let value = attr(e, "v");
+                    // A blank is an item like the others, an empty one:
+                    // the indexes of the reports and slicers count it.
+                    let value =
+                        attr(e, "v").or_else(|| (e.local_name().as_ref() == "m").then(String::new));
                     if let (Some(field), Some(value)) = (out.fields.last_mut(), &value) {
                         field.shared_items.push(value.clone());
                         if attr(e, "u").is_some_and(|v| is_true(&v)) {
@@ -1640,6 +1644,19 @@ fn read_pivot_cache<R: Read + Seek>(
     }
     discrete_groupings(&mut out, &raw, discrete);
     Ok((out, raw))
+}
+
+/// A field whose only shared item is a blank lists none, and a report's
+/// item on it reads as none: that is how a field without values is written
+/// (excelize, and this crate's writers).
+pub(crate) fn lone_blanks(cache: &mut PivotCache, raw: &mut [Vec<Option<String>>]) {
+    for (field, raw) in cache.fields.iter_mut().zip(raw) {
+        if field.shared_items == [""] && raw.as_slice() == [Some(String::new())] {
+            field.shared_items.clear();
+            field.missing_items.clear();
+            raw[0] = None;
+        }
+    }
 }
 
 /// The groupings of chosen items in words: per field grouped that way, its

@@ -141,6 +141,14 @@
 
 ### Fixed
 
+- A blank among a pivot cache field's shared items (`<m/>`, xlsb
+  `PCDIMissing`) is read into `CacheField::shared_items` as an empty string
+  in its place instead of being skipped: the indexes of the reports' items
+  and of a slicer's count it, so the labels after it were shifted and a
+  rewritten report pointed at the wrong items. It is written back as `<m/>`
+  (`u="1"` once the source has no blank) with `containsBlank="1"`, and a
+  refresh keeps it while the source has a blank. A field whose only item
+  is a blank still lists none.
 - `edit::refresh_pivot` keeps a shared item the source no longer has in
   its place, as Excel does while `missingItemsLimit` is unset, instead of
   dropping it and shifting the indexes after it: a slicer's buttons, which
