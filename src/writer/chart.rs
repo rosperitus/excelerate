@@ -22,12 +22,14 @@ use crate::model::chart::{
     GradientPath, GradientStop, LabelPosition, LineFormat, SeriesMarker, ShapeFormat, Trendline,
     TrendlineKind, UpDownBars,
 };
+use crate::model::chart::{ErrorBarDirection, ErrorBars};
 use crate::model::{Attachment, OpaquePart, Spreadsheet, Worksheet};
 use crate::reader::chart::{FILLS, Node, children, read_chart, rich_text, scan_drawing};
 use crate::reader::chart::{
     read_chart_font, read_data_table, read_fill, read_label, read_labels, read_line, read_marker,
     read_point, read_shape_format, read_trendline, read_up_down_bars, tag_attr,
 };
+use crate::reader::chart::{read_data, read_error_bars};
 use core::ops::Range;
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -957,6 +959,9 @@ impl Out {
         for trendline in &series.trendlines {
             self.s.push_str(&trendline_xml(&self.p, trendline));
         }
+        for bars in &series.error_bars {
+            self.s.push_str(&error_bars_xml(&self.p, bars));
+        }
         self.s.push_str(&series.markup.before_data);
         let (cat, val) = if xy { ("xVal", "yVal") } else { ("cat", "val") };
         if let Some(data) = &series.categories {
@@ -1164,6 +1169,17 @@ const DATA_TABLE: &[&[&str]] = &[
     &["showKeys"],
     &["spPr"],
     &["txPr"],
+    &["extLst"],
+];
+const ERROR_BARS: &[&[&str]] = &[
+    &["errDir"],
+    &["errBarType"],
+    &["errValType"],
+    &["noEndCap"],
+    &["plus"],
+    &["minus"],
+    &["val"],
+    &["spPr"],
     &["extLst"],
 ];
 const TRENDLINE: &[&[&str]] = &[
@@ -1556,6 +1572,59 @@ fn data_table(p: &str, table: &DataTable) -> String {
             rebuild(&node, DATA_TABLE, &owned, |_| false, None)
         }
         None => format!("<{p}dTable>{}</{p}dTable>", owned.concat()),
+    }
+}
+
+fn error_bars_xml(p: &str, bars: &ErrorBars) -> String {
+    let read = bars.source.as_deref().and_then(element);
+    if let Some(node) = &read
+        && read_error_bars(node) == *bars
+    {
+        return node.outer.to_owned();
+    }
+    let kids = read.as_ref().map(Node::children).unwrap_or_default();
+    // A custom amount the model did not change goes back as read: its cache
+    // keeps the `#N/A` that tells Excel to draw no bar at a point.
+    let data = |name: &str, data: Option<&DataSource>| {
+        let Some(data) = data else {
+            return String::new();
+        };
+        if let Some(kept) = kids.iter().find(|n| n.name == name)
+            && read_data(kept).as_ref() == Some(data)
+        {
+            return kept.outer.to_owned();
+        }
+        let mut w = Out {
+            s: String::new(),
+            p: p.to_owned(),
+        };
+        w.data(name, data);
+        w.s
+    };
+    let direction = bars.direction.map_or_else(String::new, |d| {
+        let d = if d == ErrorBarDirection::X { "x" } else { "y" };
+        format!(r#"<{p}errDir val="{d}"/>"#)
+    });
+    let owned = [
+        direction,
+        format!(r#"<{p}errBarType val="{}"/>"#, bars.bar_type.as_str()),
+        format!(r#"<{p}errValType val="{}"/>"#, bars.value_type.as_str()),
+        format!(r#"<{p}noEndCap val="{}"/>"#, u8::from(bars.no_end_cap)),
+        data("plus", bars.plus.as_ref()),
+        data("minus", bars.minus.as_ref()),
+        bars.value
+            .filter(|v| v.is_finite())
+            .map_or_else(String::new, |v| format!(r#"<{p}val val="{v}"/>"#)),
+        bars.format
+            .as_ref()
+            .map_or_else(String::new, |f| shape_format(p, f)),
+    ];
+    match read {
+        Some(node) => {
+            let owned: Vec<(usize, String)> = owned.into_iter().enumerate().collect();
+            rebuild(&node, ERROR_BARS, &owned, |_| false, None)
+        }
+        None => format!("<{p}errBars>{}</{p}errBars>", owned.concat()),
     }
 }
 

@@ -28,7 +28,7 @@
 
 mod trend;
 
-pub use trend::{EquationRun, TrendFit};
+pub use trend::{EquationRun, ErrorBarEnds, TrendFit};
 
 use crate::coordinate::{Col, Row};
 use crate::model::DefinedName;
@@ -167,6 +167,11 @@ impl Chart {
             ] {
                 out.extend(data.as_mut().and_then(DataSource::formula_mut));
             }
+            for bars in &mut series.error_bars {
+                for data in [&mut bars.plus, &mut bars.minus] {
+                    out.extend(data.as_mut().and_then(DataSource::formula_mut));
+                }
+            }
         }
         out
     }
@@ -215,12 +220,19 @@ impl Chart {
                     after_data,
                 } = &mut series.markup;
                 out.extend([after_format, before_data, after_data]);
-                // A trend line's label can show a cell too.
+                // A trend line's label can show a cell too, and custom error
+                // bars read theirs.
                 out.extend(
                     series
                         .trendlines
                         .iter_mut()
                         .filter_map(|t| t.source.as_mut()),
+                );
+                out.extend(
+                    series
+                        .error_bars
+                        .iter_mut()
+                        .filter_map(|e| e.source.as_mut()),
                 );
                 for data in [
                     &mut series.categories,
@@ -915,6 +927,9 @@ pub struct Series {
     pub labels: Option<DataLabels>,
     /// Its trend lines (`c:trendline`), in the order they are drawn.
     pub trendlines: Vec<Trendline>,
+    /// Its error bars (`c:errBars`): one set, or on a scatter or bubble
+    /// series one per direction.
+    pub error_bars: Vec<ErrorBars>,
     /// Formatting around the data, carried as written.
     pub markup: SeriesMarkup,
 }
@@ -925,7 +940,8 @@ pub struct SeriesMarkup {
     /// Between the fill and the marker: `invertIfNegative`,
     /// `pictureOptions`, `explosion`.
     pub after_format: String,
-    /// Error bars - what sits between the trend lines and the data.
+    /// What sits between the error bars and the data that the schema does
+    /// not name; empty for a file Excel wrote.
     pub before_data: String,
     /// Smoothing, bar shape, extensions - everything after the data.
     pub after_data: String,
@@ -991,6 +1007,96 @@ impl TrendlineKind {
             Self::Polynomial(_) => "poly",
             Self::Power => "power",
             Self::MovingAverage(_) => "movingAvg",
+        }
+    }
+}
+
+/// Error bars of a series (`c:errBars`).
+///
+/// [`ErrorBars::ends`] works out where each bar starts and stops.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ErrorBars {
+    /// Along x or along y; `None` for y, which is all a chart that is not
+    /// scatter or bubble has.
+    pub direction: Option<ErrorBarDirection>,
+    /// Which way the bars go from the point.
+    pub bar_type: ErrorBarType,
+    /// How long they are.
+    pub value_type: ErrorValueType,
+    /// The amount: the fixed value, the percentage, or the number of
+    /// standard deviations; `None` for Excel's default (1, 5%, 1).
+    pub value: Option<f64>,
+    /// The custom amounts above or right of the points (`c:plus`).
+    pub plus: Option<DataSource>,
+    /// The custom amounts below or left of them (`c:minus`).
+    pub minus: Option<DataSource>,
+    /// Whether the bars end without a cap (`c:noEndCap`).
+    pub no_end_cap: bool,
+    /// Their line (`c:spPr`); `None` leaves it to the chart style.
+    pub format: Option<ShapeFormat>,
+    /// The element as read; `None` for one made in code.
+    pub source: Option<String>,
+}
+
+/// Which values error bars stand on (`c:errDir`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorBarDirection {
+    /// The x values.
+    X,
+    /// The y values.
+    Y,
+}
+
+/// Which way error bars go from their point (`c:errBarType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ErrorBarType {
+    /// Both ways.
+    #[default]
+    Both,
+    /// Down or left only.
+    Minus,
+    /// Up or right only.
+    Plus,
+}
+
+impl ErrorBarType {
+    /// The `c:errBarType` value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Both => "both",
+            Self::Minus => "minus",
+            Self::Plus => "plus",
+        }
+    }
+}
+
+/// How long error bars are (`c:errValType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ErrorValueType {
+    /// Read from [`ErrorBars::plus`] and [`ErrorBars::minus`].
+    Custom,
+    /// One amount for every point.
+    #[default]
+    FixedValue,
+    /// A percentage of each point's value.
+    Percentage,
+    /// A number of standard deviations of the series, around its mean.
+    StandardDeviation,
+    /// The standard error of the series, around each point.
+    StandardError,
+}
+
+impl ErrorValueType {
+    /// The `c:errValType` value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Custom => "cust",
+            Self::FixedValue => "fixedVal",
+            Self::Percentage => "percentage",
+            Self::StandardDeviation => "stdDev",
+            Self::StandardError => "stdErr",
         }
     }
 }

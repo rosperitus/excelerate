@@ -1,5 +1,6 @@
 //! Working a trend line out: the fit, the points to draw it through, and the
-//! text of its label.
+//! text of its label. And where error bars end, which takes the same kind of
+//! statistics over a series.
 //!
 //! The fit is least squares, as Excel's: a linear, polynomial or logarithmic
 //! line straight over the points; an exponential or a power curve over the
@@ -8,7 +9,7 @@
 //! is then taken about zero rather than about the mean, as `LINEST` does
 //! with `const` false.
 
-use super::{Trendline, TrendlineKind};
+use super::{DataSource, ErrorBarType, ErrorBars, ErrorValueType, Trendline, TrendlineKind};
 use crate::shared::matrix::invert_matrix;
 
 /// How many stretches a curve is drawn in; a straight line needs one.
@@ -246,6 +247,110 @@ fn short(value: f64) -> String {
     format!("{sign}{mantissa}E{mark}{:02}", exponent.unsigned_abs())
 }
 
+/// Where one error bar starts and stops, in the units of the values it
+/// stands on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ErrorBarEnds {
+    /// The point's index in the series.
+    pub index: u32,
+    /// The low end: below or left of the point.
+    pub low: f64,
+    /// The high end: above or right of it.
+    pub high: f64,
+}
+
+impl ErrorBars {
+    /// Where the bar of each point ends, for the series' values in the bars'
+    /// direction: `(index, value)` as [`DataSource::Numbers`] holds them, the
+    /// y values or, for bars along x, the x values.
+    ///
+    /// As Excel draws them: a fixed value or a percentage of the point's
+    /// value either side of the point; the standard error of the series
+    /// (its sample standard deviation over the square root of the count)
+    /// either side of each point; `value` standard deviations either side of
+    /// the series' mean, so every bar of the series stands at the same
+    /// place; custom amounts from [`ErrorBars::plus`] and
+    /// [`ErrorBars::minus`] by point, one amount for all when the source
+    /// holds one value, and none where it holds nothing. A one-sided bar
+    /// has its other end at the point (or the mean).
+    #[must_use]
+    pub fn ends(&self, values: &[(u32, f64)]) -> Vec<ErrorBarEnds> {
+        // ponytail: the standard error follows the statistics, SD/sqrt(n);
+        // Microsoft's page prints a sum of squares instead, and no Excel
+        // file has settled which one Excel draws.
+        let values: Vec<(u32, f64)> = values
+            .iter()
+            .copied()
+            .filter(|(_, v)| v.is_finite())
+            .collect();
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a point count a chart could hold"
+        )]
+        let count = values.len() as f64;
+        let mean = values.iter().map(|p| p.1).sum::<f64>() / count;
+        let deviation = if values.len() > 1 {
+            (values.iter().map(|p| (p.1 - mean).powi(2)).sum::<f64>() / (count - 1.0)).sqrt()
+        } else {
+            0.0
+        };
+        let amount = |default: f64| self.value.unwrap_or(default).abs();
+        values
+            .iter()
+            .map(|&(index, value)| {
+                let (center, minus, plus) = match self.value_type {
+                    ErrorValueType::FixedValue => (value, amount(1.0), amount(1.0)),
+                    ErrorValueType::Percentage => {
+                        let a = value.abs() * amount(5.0) / 100.0;
+                        (value, a, a)
+                    }
+                    ErrorValueType::StandardDeviation => {
+                        let a = deviation * amount(1.0);
+                        (mean, a, a)
+                    }
+                    ErrorValueType::StandardError => {
+                        let a = deviation / count.sqrt();
+                        (value, a, a)
+                    }
+                    ErrorValueType::Custom => (
+                        value,
+                        custom(self.minus.as_ref(), index),
+                        custom(self.plus.as_ref(), index),
+                    ),
+                };
+                let minus = if self.bar_type == ErrorBarType::Plus {
+                    0.0
+                } else {
+                    minus
+                };
+                let plus = if self.bar_type == ErrorBarType::Minus {
+                    0.0
+                } else {
+                    plus
+                };
+                ErrorBarEnds {
+                    index,
+                    low: center - minus,
+                    high: center + plus,
+                }
+            })
+            .collect()
+    }
+}
+
+/// A custom error amount for a point: the source's value at its index, or
+/// its one value for every point. A negative amount is taken as its size.
+fn custom(source: Option<&DataSource>, index: u32) -> f64 {
+    let Some(DataSource::Numbers { points, count, .. }) = source else {
+        return 0.0;
+    };
+    let one = points.len() == 1 && count.is_none_or(|c| c <= 1);
+    points
+        .iter()
+        .find(|p| p.0 == index || one)
+        .map_or(0.0, |p| p.1.abs())
+}
+
 /// The coefficients (constant first, as [`TrendFit::coefficients`] holds
 /// them) and R squared of a fitted curve.
 fn regression(
@@ -398,8 +503,10 @@ fn moving_average(points: &[(f64, f64)], period: u32) -> Option<TrendFit> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{EquationRun, TrendFit, short};
-    use crate::model::chart::{Trendline, TrendlineKind};
+    use super::{EquationRun, ErrorBarEnds, TrendFit, short};
+    use crate::model::chart::{
+        DataSource, ErrorBarType, ErrorBars, ErrorValueType, Trendline, TrendlineKind,
+    };
 
     fn line(kind: TrendlineKind) -> Trendline {
         Trendline {
@@ -572,6 +679,90 @@ mod tests {
         let through = through.fit(&[(1.0, 2.0), (2.0, 4.0)]).unwrap();
         assert_eq!(text(&through.equation()), "y = 2x");
         assert!(pinned.is_some());
+    }
+
+    fn bars(value_type: ErrorValueType, value: Option<f64>) -> ErrorBars {
+        ErrorBars {
+            value_type,
+            value,
+            ..ErrorBars::default()
+        }
+    }
+
+    fn spans(bars: &ErrorBars, values: &[(u32, f64)]) -> Vec<(f64, f64)> {
+        bars.ends(values).iter().map(|e| (e.low, e.high)).collect()
+    }
+
+    #[test]
+    fn error_bars_end_where_excel_draws_them() {
+        let values = [(0, 2.0), (1, 4.0), (2, -6.0)];
+        let fixed = bars(ErrorValueType::FixedValue, Some(1.5));
+        assert_eq!(
+            spans(&fixed, &values),
+            [(0.5, 3.5), (2.5, 5.5), (-7.5, -4.5)]
+        );
+        let percent = bars(ErrorValueType::Percentage, Some(50.0));
+        assert_eq!(
+            spans(&percent, &values),
+            [(1.0, 3.0), (2.0, 6.0), (-9.0, -3.0)]
+        );
+        // The sample deviation of 2, 4, 9 is sqrt(13); the bars stand at the
+        // mean, 5.
+        let values = [(0, 2.0), (1, 4.0), (2, 9.0)];
+        let sd = 13.0_f64.sqrt();
+        let deviation = bars(ErrorValueType::StandardDeviation, Some(2.0));
+        for e in deviation.ends(&values) {
+            assert!((e.low - (5.0 - 2.0 * sd)).abs() < 1e-12);
+            assert!((e.high - (5.0 + 2.0 * sd)).abs() < 1e-12);
+        }
+        let error = bars(ErrorValueType::StandardError, None);
+        let se = sd / 3.0_f64.sqrt();
+        let got = error.ends(&values);
+        assert!((got[2].low - (9.0 - se)).abs() < 1e-12);
+        assert!((got[2].high - (9.0 + se)).abs() < 1e-12);
+        // One-sided bars keep their other end at the point.
+        let mut up = bars(ErrorValueType::FixedValue, None);
+        up.bar_type = ErrorBarType::Plus;
+        assert_eq!(spans(&up, &[(0, 2.0)]), [(2.0, 3.0)]);
+    }
+
+    #[test]
+    fn custom_error_bars_read_their_points() {
+        let mut custom = bars(ErrorValueType::Custom, None);
+        // One value for every point above; below, by index with gaps.
+        custom.plus = Some(DataSource::Numbers {
+            formula: None,
+            format_code: None,
+            count: Some(1),
+            points: vec![(0, 1.0)],
+        });
+        custom.minus = Some(DataSource::Numbers {
+            formula: Some("S!$G$2:$G$4".into()),
+            format_code: None,
+            count: Some(3),
+            points: vec![(1, -2.0)],
+        });
+        let got = custom.ends(&[(0, 10.0), (1, 20.0), (2, f64::NAN), (3, 30.0)]);
+        assert_eq!(
+            got,
+            [
+                ErrorBarEnds {
+                    index: 0,
+                    low: 10.0,
+                    high: 11.0
+                },
+                ErrorBarEnds {
+                    index: 1,
+                    low: 18.0,
+                    high: 21.0
+                },
+                ErrorBarEnds {
+                    index: 3,
+                    low: 30.0,
+                    high: 31.0
+                },
+            ]
+        );
     }
 
     /// The same fits through the engine's `LINEST` and `LOGEST`.

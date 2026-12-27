@@ -164,6 +164,11 @@ fn refresh_chart(
         for source in sources.into_iter().flatten() {
             touched |= reader.source(source);
         }
+        for bars in &mut series.error_bars {
+            for source in [&mut bars.plus, &mut bars.minus].into_iter().flatten() {
+                touched |= reader.source(source);
+            }
+        }
     }
     touched
 }

@@ -17,6 +17,7 @@ use crate::model::chart::{
     PivotSource, Plot, PlotKind, RadarStyle, ScatterStyle, Series, SeriesLayout, SeriesMarker,
     ShapeFormat, Title, Trendline, TrendlineKind, UpDownBars, View3D,
 };
+use crate::model::chart::{ErrorBarDirection, ErrorBarType, ErrorBars, ErrorValueType};
 use core::ops::Range;
 use quick_xml::Reader;
 use quick_xml::events::Event;
@@ -681,6 +682,7 @@ fn read_series(node: &Node<'_>) -> Series {
             "dPt" => out.data_points.push(read_point(&child)),
             "dLbls" => out.labels = Some(read_labels(&child)),
             "trendline" => out.trendlines.push(read_trendline(&child)),
+            "errBars" => out.error_bars.push(read_error_bars(&child)),
             // Named rather than placed: the schema puts these between the fill
             // and the marker, and so does the writer, even when a file (excelize)
             // wrote them elsewhere.
@@ -702,6 +704,39 @@ pub(crate) fn read_data_table(node: &Node<'_>) -> DataTable {
         show_vertical_border: flag("showVertBorder"),
         show_outline: flag("showOutline"),
         show_keys: flag("showKeys"),
+        source: Some(node.outer.to_owned()),
+    }
+}
+
+/// Reads `<c:errBars>`. A value the schema does not list reads as the
+/// default.
+pub(crate) fn read_error_bars(node: &Node<'_>) -> ErrorBars {
+    let kids = node.children();
+    let find = |name: &str| kids.iter().find(|n| n.name == name);
+    let val = |name: &str| find(name).and_then(Node::val).unwrap_or_default();
+    ErrorBars {
+        direction: match val("errDir") {
+            "x" => Some(ErrorBarDirection::X),
+            "y" => Some(ErrorBarDirection::Y),
+            _ => None,
+        },
+        bar_type: match val("errBarType") {
+            "minus" => ErrorBarType::Minus,
+            "plus" => ErrorBarType::Plus,
+            _ => ErrorBarType::Both,
+        },
+        value_type: match val("errValType") {
+            "cust" => ErrorValueType::Custom,
+            "percentage" => ErrorValueType::Percentage,
+            "stdDev" => ErrorValueType::StandardDeviation,
+            "stdErr" => ErrorValueType::StandardError,
+            _ => ErrorValueType::FixedValue,
+        },
+        value: val("val").parse::<f64>().ok().filter(|v| v.is_finite()),
+        plus: find("plus").and_then(read_data),
+        minus: find("minus").and_then(read_data),
+        no_end_cap: find("noEndCap").is_some_and(Node::flag),
+        format: find("spPr").map(read_shape_format),
         source: Some(node.outer.to_owned()),
     }
 }
@@ -1008,7 +1043,7 @@ pub(crate) fn read_chart_font(node: &Node<'_>) -> ChartFont {
     }
 }
 
-fn read_data(node: &Node<'_>) -> Option<DataSource> {
+pub(crate) fn read_data(node: &Node<'_>) -> Option<DataSource> {
     let source = node.children().into_iter().next()?;
     let formula = source.child("f").map(|f| f.text());
     Some(match source.name {

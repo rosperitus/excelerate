@@ -15,9 +15,10 @@ use excelerate::model::Spreadsheet;
 use excelerate::model::chart::{
     Anchor, AxisKind, BarDirection, Chart, ChartAxis, ChartColor, ChartEx, ChartLines, ChartText,
     ColorBase, ColorTransform, DataLabel, DataLabels, DataPoint, DataSource, DataTable, Dimension,
-    DimensionRole, ExLabels, ExLegend, ExSeries, Fill, GradientPath, GradientStop, Grouping,
-    LabelPosition, LegendPosition, LineFormat, Marker, MarkerSymbol, Plot, PlotKind, Series,
-    SeriesLayout, SeriesMarker, ShapeFormat, Title, Trendline, TrendlineKind, UpDownBars,
+    DimensionRole, ErrorBarDirection, ErrorBarType, ErrorBars, ErrorValueType, ExLabels, ExLegend,
+    ExSeries, Fill, GradientPath, GradientStop, Grouping, LabelPosition, LegendPosition,
+    LineFormat, Marker, MarkerSymbol, Plot, PlotKind, Series, SeriesLayout, SeriesMarker,
+    ShapeFormat, Title, Trendline, TrendlineKind, UpDownBars,
 };
 use excelerate::reader::xlsx::read_xlsx_from;
 use excelerate::writer::xlsx::write_xlsx_to;
@@ -2223,4 +2224,122 @@ fn a_data_table_is_read_and_rewritten() {
     )));
     book.sheet_mut(0).unwrap().charts[0].data_table = None;
     assert!(!text_of(&cycle(&book), &path).contains("dTable"));
+}
+
+#[test]
+fn error_bars_are_read_and_rewritten() {
+    let mut book = open("chart1.xlsx");
+    let path = "xl/charts/chart2.xml";
+    let original = text_of(&book, path);
+    let series = |chart: &Chart| {
+        chart
+            .plots
+            .iter()
+            .flat_map(|p| &p.series)
+            .find(|s| !s.error_bars.is_empty())
+            .cloned()
+            .unwrap()
+    };
+    let read = series(chart_at(&book, path));
+    assert!(!read.markup.before_data.contains("errBars"));
+    let [bars] = &read.error_bars[..] else {
+        panic!("one set of bars, got {:?}", read.error_bars);
+    };
+    assert_eq!(bars.direction, Some(ErrorBarDirection::Y));
+    assert_eq!(bars.bar_type, ErrorBarType::Minus);
+    assert_eq!(bars.value_type, ErrorValueType::Custom);
+    assert!(bars.no_end_cap);
+    assert_eq!(
+        bars.minus.as_ref().and_then(DataSource::formula),
+        Some("Processing!$G$2:$G$13")
+    );
+    let Some(DataSource::Numbers { points, .. }) = &bars.plus else {
+        panic!("a literal, got {:?}", bars.plus);
+    };
+    assert_eq!(points[..], [(0, 1.0)]);
+    let line = bars.format.as_ref().unwrap().line.as_ref().unwrap();
+    assert!(line.width.is_some());
+
+    // With end caps and both ways: the custom values, `#N/A` and all, stay
+    // as Excel wrote them.
+    let chart = chart_at_mut(&mut book, path);
+    let target = chart
+        .plots
+        .iter_mut()
+        .flat_map(|p| &mut p.series)
+        .find(|s| !s.error_bars.is_empty())
+        .unwrap();
+    target.error_bars[0].no_end_cap = false;
+    target.error_bars[0].bar_type = ErrorBarType::Both;
+    let back = cycle(&book);
+    let text = text_of(&back, path);
+    let got = series(chart_at(&back, path));
+    assert!(!got.error_bars[0].no_end_cap);
+    assert_eq!(got.error_bars[0].bar_type, ErrorBarType::Both);
+    assert_eq!(got.error_bars[0].minus, bars.minus);
+    let minus = |xml: &str| {
+        let from = xml.find("<c:minus>").unwrap();
+        xml[from..from + xml[from..].find("</c:minus>").unwrap()].to_owned()
+    };
+    assert_eq!(minus(&text), minus(&original));
+    assert!(text.contains(concat!(
+        r#"<c:errDir val="y"/><c:errBarType val="both"/><c:errValType val="cust"/>"#,
+        r#"<c:noEndCap val="0"/><c:plus><c:numLit>"#
+    )));
+}
+
+#[test]
+fn error_bars_made_in_code_are_written() {
+    let (mut book, path) = with_chart_part(TRENDS);
+    let series = &mut book.sheet_mut(0).unwrap().charts[0].plots[0].series[0];
+    series.error_bars.push(ErrorBars {
+        value_type: ErrorValueType::Percentage,
+        value: Some(5.0),
+        ..ErrorBars::default()
+    });
+    series.error_bars.push(ErrorBars {
+        direction: Some(ErrorBarDirection::X),
+        bar_type: ErrorBarType::Plus,
+        value_type: ErrorValueType::Custom,
+        plus: Some(DataSource::numbers("Sheet1!$C$2:$C$5")),
+        ..ErrorBars::default()
+    });
+    let wanted = series.error_bars.clone();
+    let back = cycle(&book);
+    let text = text_of(&back, &path);
+    assert!(text.contains(concat!(
+        r#"</c:trendline><c:errBars><c:errBarType val="both"/><c:errValType val="percentage"/>"#,
+        r#"<c:noEndCap val="0"/><c:val val="5"/></c:errBars><c:errBars><c:errDir val="x"/>"#,
+        r#"<c:errBarType val="plus"/><c:errValType val="cust"/><c:noEndCap val="0"/>"#,
+        r#"<c:plus><c:numRef><c:f>Sheet1!$C$2:$C$5</c:f></c:numRef></c:plus></c:errBars><c:val>"#
+    )), "{text}");
+    let got = &back.sheet(0).unwrap().charts[0].plots[0].series[0].error_bars;
+    assert_eq!(got.len(), 2);
+    for (got, want) in got.iter().zip(&wanted) {
+        assert_eq!(
+            (got.direction, got.bar_type, got.value_type, got.value),
+            (want.direction, want.bar_type, want.value_type, want.value)
+        );
+        assert_eq!(got.plus, want.plus);
+    }
+}
+
+#[test]
+fn inserted_rows_move_the_cells_custom_error_bars_read() {
+    let mut book = open("chart1.xlsx");
+    let data = book.sheet_index_by_name("Processing").unwrap();
+    insert_rows(&mut book, data, Row::from_one_based(1).unwrap(), 1).unwrap();
+    let chart = chart_at(&book, "xl/charts/chart2.xml");
+    let bars = chart
+        .plots
+        .iter()
+        .flat_map(|p| &p.series)
+        .flat_map(|s| &s.error_bars)
+        .next()
+        .unwrap();
+    assert_eq!(
+        bars.minus.as_ref().and_then(DataSource::formula),
+        Some("Processing!$G$3:$G$14")
+    );
+    assert!(chart.is_unchanged());
 }

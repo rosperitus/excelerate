@@ -223,8 +223,10 @@ intercept, whether the label shows the equation and R squared) are fields
 too, and `Trendline::fit` works one out for drawing: the coefficients, the
 points of the line, and the label's text (`TrendFit::equation`,
 `TrendFit::r_squared_text`). So is the data table under the plot area
-(`Chart::data_table`: which borders and whether the legend keys show). The
-rest stays in the `markup` fields as the
+(`Chart::data_table`: which borders and whether the legend keys show), and
+the error bars of a series (`Series::error_bars`: direction, which way, how
+long, custom amounts as data sources), with `ErrorBars::ends` saying where
+each bar ends. The rest stays in the `markup` fields as the
 XML it was written in.
 
 The cached values are what a program drawing the chart reads, and they go

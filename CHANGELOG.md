@@ -22,6 +22,18 @@
   (`DataTable`: `show_horizontal_border`, `show_vertical_border`,
   `show_outline`, `show_keys`), read and written in xlsx and xlsb; a changed
   one keeps its outline and font.
+- Error bars of chart series (`c:errBars`): `Series::error_bars`
+  (`ErrorBars`: `direction` as `ErrorBarDirection`, `bar_type` as
+  `ErrorBarType` - both, minus, plus - `value_type` as `ErrorValueType` -
+  custom, fixed value, percentage, standard deviation, standard error -
+  `value`, the custom `plus` and `minus` as `DataSource`s, `no_end_cap`,
+  `format`). Read and written in xlsx and xlsb; custom amounts the model did
+  not change go back as read, `#N/A` and all; their formulas move with
+  inserted rows and columns and `refresh_caches` reads their cells again.
+  `ErrorBars::ends(&[(index, value)]) -> Vec<ErrorBarEnds>` says where each
+  bar starts and stops as Excel draws it: standard deviation bars stand at
+  the series' mean, standard error bars at each point, one custom value
+  serves every point.
 - Groups of drawn objects (`model::group`, `<xdr:grpSp>`):
   `Worksheet::groups` (`DrawingGroup`: name and members, a nested group as
   `DrawingRef::Group`), `Worksheet::group(&[DrawingRef]) -> Option<usize>`,
