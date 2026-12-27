@@ -40,9 +40,8 @@ pub struct Chart {
     pub hidden: bool,
     /// Where the chart sits on the sheet.
     ///
-    /// A chart inside a group of shapes reports the group's anchor, and moving
-    /// it is not written: the group positions its members, and taking one out
-    /// of it is an edit of the group.
+    /// A chart inside a group ([`crate::model::group`]) is placed where the
+    /// group puts it, and moving it rebuilds the group.
     pub anchor: Anchor,
     /// The title above the plot, when the chart has one of its own.
     pub title: Option<Title>,

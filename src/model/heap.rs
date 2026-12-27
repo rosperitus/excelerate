@@ -159,6 +159,7 @@ impl Worksheet {
             debug_len(&self.extended_charts),
             debug_len(&self.drawing_order),
             debug_len(&self.shapes),
+            debug_len(&self.groups),
             debug_len(&self.sparklines),
             debug_len(&self.controls),
             debug_len(&self.slicers),

@@ -10,6 +10,7 @@ pub mod autofilter;
 pub mod chart;
 pub mod control;
 pub mod custom_view;
+pub mod group;
 mod heap;
 pub mod image;
 pub mod pivot;
@@ -1888,6 +1889,9 @@ pub struct Worksheet {
     /// The shapes on the sheet - boxes, arrows, callouts, text boxes - read
     /// and written both: see [`crate::model::shape`].
     pub shapes: Vec<shape::Shape>,
+    /// The groups of drawn objects, read and written in xlsx and xlsb: see
+    /// [`crate::model::group`]. A group inside another comes before it.
+    pub groups: Vec<group::DrawingGroup>,
     /// The sparkline groups, read out of [`Self::extensions`]: see
     /// [`crate::model::sparkline`].
     pub sparklines: Vec<sparkline::SparklineGroup>,
@@ -1925,6 +1929,9 @@ pub enum DrawingRef {
     Image(usize),
     /// An entry of [`Worksheet::shapes`].
     Shape(usize),
+    /// An entry of [`Worksheet::groups`]: never in
+    /// [`Worksheet::drawings_in_order`], which lists the objects themselves.
+    Group(usize),
 }
 
 impl Worksheet {
@@ -1934,12 +1941,7 @@ impl Worksheet {
     /// pointing past its list is skipped.
     #[must_use]
     pub fn drawings_in_order(&self) -> Vec<DrawingRef> {
-        let exists = |r: DrawingRef| match r {
-            DrawingRef::Chart(i) => i < self.charts.len(),
-            DrawingRef::ChartEx(i) => i < self.extended_charts.len(),
-            DrawingRef::Image(i) => i < self.images.len(),
-            DrawingRef::Shape(i) => i < self.shapes.len(),
-        };
+        let exists = |r: DrawingRef| !matches!(r, DrawingRef::Group(_)) && self.exists(r);
         let mut seen = std::collections::HashSet::new();
         let mut out: Vec<DrawingRef> = self
             .drawing_order
@@ -1953,7 +1955,7 @@ impl Worksheet {
             .chain((0..self.images.len()).map(DrawingRef::Image))
             .chain((0..self.shapes.len()).map(DrawingRef::Shape));
         out.extend(all.filter(|r| !seen.contains(r)));
-        out
+        self.stack_groups(out)
     }
 
     /// Whether an object is hidden, as the selection pane's eye hides it; a
@@ -1966,6 +1968,7 @@ impl Worksheet {
             DrawingRef::ChartEx(i) => self.extended_charts.get(i).is_some_and(|c| c.hidden),
             DrawingRef::Image(i) => self.images.get(i).is_some_and(|c| c.hidden),
             DrawingRef::Shape(i) => self.shapes.get(i).is_some_and(|c| c.hidden),
+            DrawingRef::Group(_) => false,
         }
     }
 
@@ -1976,6 +1979,7 @@ impl Worksheet {
             DrawingRef::ChartEx(i) => self.extended_charts.get_mut(i).map(|c| &mut c.hidden),
             DrawingRef::Image(i) => self.images.get_mut(i).map(|c| &mut c.hidden),
             DrawingRef::Shape(i) => self.shapes.get_mut(i).map(|c| &mut c.hidden),
+            DrawingRef::Group(_) => None,
         };
         flag.map(|f| *f = hidden).is_some()
     }
@@ -1983,8 +1987,13 @@ impl Worksheet {
     /// Removes an object from its list and from [`Worksheet::drawing_order`],
     /// moving the entries after it in the same list down by one. `false`
     /// when the sheet has no such object.
+    ///
+    /// The object leaves its group too, and a group left with one member is
+    /// taken apart. A group ([`DrawingRef::Group`]) goes with everything in
+    /// it, as deleting it in Excel does.
     pub fn remove_drawing(&mut self, drawing: DrawingRef) -> bool {
         let (at, len) = match drawing {
+            DrawingRef::Group(i) => return self.remove_group(i),
             DrawingRef::Chart(i) => (i, self.charts.len()),
             DrawingRef::ChartEx(i) => (i, self.extended_charts.len()),
             DrawingRef::Image(i) => (i, self.images.len()),
@@ -1998,6 +2007,7 @@ impl Worksheet {
             DrawingRef::ChartEx(i) => drop(self.extended_charts.remove(i)),
             DrawingRef::Image(i) => drop(self.images.remove(i)),
             DrawingRef::Shape(i) => drop(self.shapes.remove(i)),
+            DrawingRef::Group(_) => {}
         }
         let shift = |r: DrawingRef| -> Option<DrawingRef> {
             let lower = |i: usize| if i > at { i - 1 } else { i };
@@ -2015,6 +2025,7 @@ impl Worksheet {
             .iter()
             .filter_map(|&r| shift(r))
             .collect();
+        self.forget_in_groups(shift);
         true
     }
 

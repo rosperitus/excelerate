@@ -9,14 +9,20 @@
 //! hold (an OLE object, a picture linked to an outside file) keeps the
 //! object it came after.
 //!
+//! The same pass builds the sheet's groups into the drawing
+//! ([`super::group`]), since only here is every anchor's object known.
+//!
 //! ponytail: a sheet whose new objects are not where that rule expects
 //! them - a chart copied from another sheet whose origin still names that
-//! sheet's drawing - is written in the order the writers left; telling
-//! every object apart there needs each writer to report the id it gave.
+//! sheet's drawing - is written in the order the writers left, and without
+//! groups made or changed in the model; telling every object apart there
+//! needs each writer to report the id it gave.
 
-use super::chart::{DRAWING_TYPE, drawings, part_text, relationships, set_part};
+use super::chart::Relationship;
+use super::chart::{DRAWING_TYPE, drawings, max_object_id, part_text, relationships, set_part};
+use super::group::{Unit, arrange};
 use crate::model::{DrawingRef, Spreadsheet, Worksheet};
-use crate::reader::drawing_order::{anchors, owned, owners};
+use crate::reader::drawing_order::{Anchor, Key, anchors, owned, owners};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -59,12 +65,13 @@ fn reorder(book: &Spreadsheet, sheet: &Worksheet) -> Vec<(String, String)> {
         let found = anchors(xml, |id| {
             links.iter().find(|r| r.id == id).map(|r| r.target.clone())
         });
-        let refs = owned(&found, &owners(sheet, path));
-        scanned.push((*path, xml, found, refs));
+        let owners = owners(sheet, path);
+        let refs = owned(&found, &owners);
+        scanned.push((*path, xml, found, refs, owners, links));
     }
     let placed: HashSet<DrawingRef> = scanned
         .iter()
-        .flat_map(|(.., refs)| refs.iter().flatten().copied())
+        .flat_map(|(_, _, _, refs, ..)| refs.iter().flatten().copied())
         .collect();
     // What the writers added, in the order they add it.
     let new: Vec<DrawingRef> = (0..sheet.charts.len())
@@ -96,7 +103,7 @@ fn reorder(book: &Spreadsheet, sheet: &Worksheet) -> Vec<(String, String)> {
         )
         .collect();
     if !new.is_empty() {
-        let Some((_, _, found, refs)) = scanned.first_mut() else {
+        let Some((_, _, found, refs, ..)) = scanned.first_mut() else {
             return Vec::new();
         };
         let Some(tail) = found.len().checked_sub(new.len()) else {
@@ -112,36 +119,66 @@ fn reorder(book: &Spreadsheet, sheet: &Worksheet) -> Vec<(String, String)> {
             refs[tail + k] = vec![*r];
         }
     }
-    let mut out = Vec::new();
-    for (path, xml, found, refs) in scanned {
-        // An element the model does not hold keeps the one before it.
-        let mut last = 0;
-        let mut keys: Vec<(usize, usize)> = refs
-            .iter()
-            .enumerate()
-            .map(|(i, refs)| {
-                if let Some(r) = refs.iter().filter_map(|r| rank.get(r)).min() {
-                    last = *r;
-                }
-                (last, i)
-            })
-            .collect();
-        keys.sort_unstable();
-        if keys.iter().enumerate().all(|(i, &(_, at))| i == at) {
-            continue;
-        }
-        let (Some(first), Some(end)) = (found.first(), found.last()) else {
-            continue;
-        };
-        let mut text = String::with_capacity(xml.len());
-        text.push_str(&xml[..first.span.start]);
-        for (_, at) in keys {
-            text.push_str(&xml[found[at].span.clone()]);
-        }
-        text.push_str(&xml[end.span.end..]);
-        out.push((path.to_owned(), text));
+    scanned
+        .into_iter()
+        .filter_map(|(path, xml, found, refs, owners, links)| {
+            let text = restack(sheet, &rank, xml, &found, &refs, &owners, &links, path)?;
+            Some((path.to_owned(), text))
+        })
+        .collect()
+}
+
+/// The new text of one drawing, its anchors in the sheet's order and its
+/// groups built; `None` when it already is.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "what the scan of one drawing found, taken apart"
+)]
+fn restack(
+    sheet: &Worksheet,
+    rank: &HashMap<DrawingRef, usize>,
+    xml: &str,
+    found: &[Anchor],
+    refs: &[Vec<DrawingRef>],
+    owners: &HashMap<Key, DrawingRef>,
+    links: &[Relationship],
+    path: &str,
+) -> Option<String> {
+    // An element the model does not hold keeps the one before it.
+    let mut last = 0;
+    let mut keys: Vec<(usize, usize)> = refs
+        .iter()
+        .enumerate()
+        .map(|(i, refs)| {
+            if let Some(r) = refs.iter().filter_map(|r| rank.get(r)).min() {
+                last = *r;
+            }
+            (last, i)
+        })
+        .collect();
+    keys.sort_unstable();
+    let units: Vec<Unit<'_>> = keys
+        .iter()
+        .map(|&(_, at)| Unit {
+            text: &xml[found[at].span.clone()],
+            object: &found[at].object,
+            refs: &refs[at],
+        })
+        .collect();
+    let part_of = |id: &str| links.iter().find(|r| r.id == id).map(|r| r.target.clone());
+    let grouped = arrange(sheet, path, &units, owners, &part_of, max_object_id(xml));
+    if grouped.is_none() && keys.iter().enumerate().all(|(i, &(_, at))| i == at) {
+        return None;
     }
-    out
+    let (first, end) = (found.first()?, found.last()?);
+    let mut text = String::with_capacity(xml.len());
+    text.push_str(&xml[..first.span.start]);
+    match grouped {
+        Some(texts) => texts.iter().for_each(|t| text.push_str(t)),
+        None => units.iter().for_each(|u| text.push_str(u.text)),
+    }
+    text.push_str(&xml[end.span.end..]);
+    Some(text)
 }
 
 /// The elements a new object of this kind is written as.
@@ -150,5 +187,6 @@ fn drawn_as(r: DrawingRef) -> &'static [&'static str] {
         DrawingRef::Chart(_) | DrawingRef::ChartEx(_) => &["graphicFrame"],
         DrawingRef::Image(_) => &["pic"],
         DrawingRef::Shape(_) => &["sp", "cxnSp"],
+        DrawingRef::Group(_) => &[],
     }
 }

@@ -307,46 +307,7 @@ pub(super) fn walk(
     (index, left)
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "clamped to a u32 range first"
-)]
-fn points_to_pixels(points: f64) -> u32 {
-    (points * 96.0 / 72.0)
-        .round()
-        .clamp(0.0, f64::from(u32::MAX)) as u32
-}
-
-/// A column in pixels, at the maximum digit width of Calibri 11 - seven
-/// pixels - that Excel's widths assume.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "clamped to a u32 range first"
-)]
-pub(super) fn column_pixels(sheet: &Worksheet, index: u32) -> u32 {
-    let Some(col) = crate::coordinate::Col::new(index) else {
-        return 0;
-    };
-    if sheet.column_run(col).is_some_and(|run| run.hidden) {
-        return 0;
-    }
-    // 8.43 characters and five pixels of padding: 64 pixels.
-    let width = sheet.column_width(col).unwrap_or(9.140_625);
-    (width * 7.0).round().clamp(0.0, f64::from(u32::MAX)) as u32
-}
-
-/// A row in pixels at 96 dpi.
-pub(super) fn row_pixels(sheet: &Worksheet, index: u32) -> u32 {
-    let Some(row) = crate::coordinate::Row::new(index) else {
-        return 0;
-    };
-    if sheet.rows.get(&row).is_some_and(|r| r.hidden) {
-        return 0;
-    }
-    points_to_pixels(sheet.row_height(row).unwrap_or(15.0))
-}
+pub(super) use crate::model::group::{column_pixels, points_to_pixels, row_pixels};
 
 #[cfg(test)]
 mod tests {

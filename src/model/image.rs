@@ -28,8 +28,8 @@ pub struct Image {
     pub hidden: bool,
     /// Where it sits.
     ///
-    /// A picture inside a group of shapes reports the group's anchor, and
-    /// moving it is not written: the group positions its members.
+    /// A picture inside a group ([`crate::model::group`]) is placed where the
+    /// group puts it, and moving it rebuilds the group.
     pub anchor: Anchor,
     /// What kind of file [`Image::data`] is.
     pub format: ImageFormat,
@@ -242,8 +242,8 @@ impl ImageOrigin {
         &self.drawing
     }
 
-    /// Whether the picture sits inside a group of shapes, which places it:
-    /// moving such a picture through [`Image::anchor`] is not written.
+    /// Whether the picture was read inside a group; see
+    /// [`crate::model::group`] for the group itself.
     #[must_use]
     pub const fn grouped(&self) -> bool {
         self.grouped

@@ -7,6 +7,7 @@ mod control;
 pub mod csv;
 pub mod encryption;
 mod external;
+mod group;
 pub mod html;
 mod image;
 mod metadata;

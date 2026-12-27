@@ -38,8 +38,8 @@ pub struct Shape {
     pub hidden: bool,
     /// Where it sits.
     ///
-    /// A shape inside a group reports the group's anchor, and moving it is
-    /// not written: the group positions its members.
+    /// A shape inside a group ([`crate::model::group`]) is placed where the
+    /// group puts it, and moving it rebuilds the group.
     ///
     /// For a turned shape this is not its frame. Excel anchors a shape turned
     /// by 45 to 135 or 225 to 315 degrees by its frame turned a quarter: the
@@ -253,8 +253,8 @@ impl ShapeOrigin {
         &self.drawing
     }
 
-    /// Whether the shape sits inside a group, which places it: moving such a
-    /// shape through [`Shape::anchor`] is not written.
+    /// Whether the shape was read inside a group; see
+    /// [`crate::model::group`] for the group itself.
     #[must_use]
     pub const fn grouped(&self) -> bool {
         self.grouped

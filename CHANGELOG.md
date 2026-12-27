@@ -4,6 +4,18 @@
 
 ### Added
 
+- Groups of drawn objects (`model::group`, `<xdr:grpSp>`):
+  `Worksheet::groups` (`DrawingGroup`: name and members, a nested group as
+  `DrawingRef::Group`), `Worksheet::group(&[DrawingRef]) -> Option<usize>`,
+  `ungroup`, `group_of`, `group_objects` and `group_anchor` (the frame
+  around the members). Read and written in xlsx and xlsb, nested to any
+  depth: a group left alone goes back as its bytes, a renamed one gets its
+  name, any other is rebuilt around its members in sheet coordinates,
+  keeping the connectors and unmodelled groups it held. Members stack
+  together in `drawings_in_order`, where the frontmost one was;
+  `remove_drawing(DrawingRef::Group(g))` removes a group with its contents,
+  and removing a member takes a group left with one member apart. xls
+  writes the pictures of a group on their own.
 - `formula::eval::steps(book, sheet, at) -> Vec<Step>`: Excel's Evaluate
   Formula. Each `Step` is the formula text with the parts already worked out
   replaced by their values, the `span` of the part worked out next, and its
@@ -268,6 +280,9 @@
 
 ### Changed
 
+- A chart, picture or shape inside a group is read with an anchor of its
+  own, where the group places it, instead of the group's anchor, and moving
+  it is written (the group is rebuilt).
 - Breaking: `ChartFont::bold` and `ChartFont::italic` are `Option<bool>`,
   not `bool`. `None` is a `c:txPr` without the `b` or `i` attribute, which
   inherits from the level above; `Some(false)` is `b="0"`, which switches

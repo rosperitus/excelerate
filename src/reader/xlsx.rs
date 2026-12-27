@@ -355,6 +355,7 @@ fn read_whole_sheet<R: Read + Seek>(
     sheet.shapes = read_sheet_shapes(&drawings, context.theme);
     sheet.drawing_order =
         super::drawing_order::read_order(&sheet, &drawings, |d| drawing_targets(zip, d));
+    super::group::read_groups(&mut sheet, &drawings, |d| drawing_targets(zip, d));
     sheet.attachments = attachments(&links, sheet_base, &["hyperlink", "comments", "table"]);
     sheet.extension_links = extension_links(sheet.extensions.as_deref(), &links, sheet_base);
     if sheet.background.is_some() {

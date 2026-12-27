@@ -197,10 +197,22 @@ fn a_removed_picture_is_gone_and_the_rest_stay() {
         sheet.images[alone].name.clone(),
         sheet.images[grouped].name.clone(),
     ];
-    let group_anchor = sheet.images[grouped].anchor;
+    // The shapes grouped with the picture.
+    let group = sheet
+        .group_of(excelerate::model::DrawingRef::Image(grouped))
+        .unwrap();
+    let mates: Vec<String> = sheet
+        .group_objects(group)
+        .into_iter()
+        .filter_map(|r| match r {
+            excelerate::model::DrawingRef::Shape(i) => Some(sheet.shapes[i].name.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_ne!(mates.len(), 0);
     let (first, second) = (alone.max(grouped), alone.min(grouped));
-    sheet.images.remove(first);
-    sheet.images.remove(second);
+    assert!(sheet.remove_drawing(excelerate::model::DrawingRef::Image(first)));
+    assert!(sheet.remove_drawing(excelerate::model::DrawingRef::Image(second)));
 
     let back = rewrite(&book);
     assert_eq!(all_images(&back).len(), before - 2);
@@ -212,25 +224,15 @@ fn a_removed_picture_is_gone_and_the_rest_stay() {
     for name in &removed {
         assert!(!names.contains(&name.as_str()), "{name} is still there");
     }
-    // The group itself stays, with its shapes: its anchor still holds an
-    // object in the drawing.
-    let drawing = back.sheets()[index].images[0]
-        .origin
-        .as_ref()
-        .unwrap()
-        .drawing()
-        .to_owned();
-    let xml = String::from_utf8(part(&back, &drawing).to_vec()).unwrap();
-    let Anchor::TwoCell { from, .. } = group_anchor else {
-        panic!("{group_anchor:?}")
-    };
-    let marker = format!(
-        "<xdr:col>{}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{}</xdr:row>",
-        from.col.index(),
-        from.col_offset,
-        from.row.index()
-    );
-    assert!(xml.contains(&marker), "the group is gone");
+    // The shapes it was grouped with stay.
+    let shapes: Vec<&str> = back.sheets()[index]
+        .shapes
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
+    for name in &mates {
+        assert!(shapes.contains(&name.as_str()), "{name} is gone");
+    }
     for (a, b) in book.sheets()[index]
         .images
         .iter()

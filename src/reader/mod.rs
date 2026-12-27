@@ -6,6 +6,7 @@ pub mod detect;
 pub(crate) mod drawing_order;
 pub mod encryption;
 pub mod gnumeric;
+pub(crate) mod group;
 pub mod html;
 pub(crate) mod image;
 pub mod ods;

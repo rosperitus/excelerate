@@ -15,7 +15,7 @@ use quick_xml::events::Event;
 use std::collections::HashMap;
 
 /// What tells an object apart inside its drawing.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Key {
     /// A drawing object id.
     Id(u32),
@@ -26,10 +26,6 @@ pub(crate) enum Key {
 /// One top-level element of a drawing: an anchor, or the
 /// `mc:AlternateContent` around one.
 #[derive(Debug)]
-#[cfg_attr(
-    not(feature = "write"),
-    expect(dead_code, reason = "only the writer reorders the anchors")
-)]
 pub(crate) struct Anchor {
     /// Where it sits in the drawing part.
     pub span: Range<usize>,
@@ -49,36 +45,7 @@ pub(crate) fn anchors(xml: &str, part_of: impl Fn(&str) -> Option<String>) -> Ve
     root.children()
         .into_iter()
         .map(|child| {
-            let mut object = String::new();
-            let mut keys = Vec::new();
-            let mut reader = Reader::from_str(child.outer);
-            loop {
-                match reader.read_event() {
-                    Ok(Event::Start(e) | Event::Empty(e)) => {
-                        let name = e.local_name();
-                        match name.as_ref() {
-                            "cNvPr" => {
-                                if let Some(id) = attr(&e, "id").and_then(|v| v.parse().ok()) {
-                                    keys.push(Key::Id(id));
-                                }
-                            }
-                            "chart" => {
-                                if let Some(part) = attr(&e, "id").and_then(|id| part_of(&id)) {
-                                    keys.push(Key::Part(part));
-                                }
-                            }
-                            "graphicFrame" | "pic" | "sp" | "cxnSp" | "grpSp"
-                                if object.is_empty() =>
-                            {
-                                name.as_ref().clone_into(&mut object);
-                            }
-                            _ => {}
-                        }
-                    }
-                    Ok(Event::Eof) | Err(_) => break,
-                    Ok(_) => {}
-                }
-            }
+            let (object, keys) = keys(child.outer, &part_of);
             Anchor {
                 span: root.inner_start + child.span.start..root.inner_start + child.span.end,
                 object,
@@ -86,6 +53,40 @@ pub(crate) fn anchors(xml: &str, part_of: impl Fn(&str) -> Option<String>) -> Ve
             }
         })
         .collect()
+}
+
+/// The first drawn element in `xml` by local name (empty when it has none),
+/// and the ids and chart parts inside, in document order.
+pub(crate) fn keys(xml: &str, part_of: impl Fn(&str) -> Option<String>) -> (String, Vec<Key>) {
+    let mut object = String::new();
+    let mut keys = Vec::new();
+    let mut reader = Reader::from_str(xml);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e) | Event::Empty(e)) => {
+                let name = e.local_name();
+                match name.as_ref() {
+                    "cNvPr" => {
+                        if let Some(id) = attr(&e, "id").and_then(|v| v.parse().ok()) {
+                            keys.push(Key::Id(id));
+                        }
+                    }
+                    "chart" => {
+                        if let Some(part) = attr(&e, "id").and_then(|id| part_of(&id)) {
+                            keys.push(Key::Part(part));
+                        }
+                    }
+                    "graphicFrame" | "pic" | "sp" | "cxnSp" | "grpSp" if object.is_empty() => {
+                        name.as_ref().clone_into(&mut object);
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+    (object, keys)
 }
 
 /// The sheet's objects read from drawing `path`, by what finds them there.
