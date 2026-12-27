@@ -19,13 +19,14 @@ use crate::model::chart::{Anchor, ChartText, DataSource, Marker, Plot, PlotKind,
 use crate::model::chart::{BarDirection, Chart, ChartAxis, Legend, ManualLayout, View3D};
 use crate::model::chart::{
     ChartColor, ChartFont, ColorBase, DataLabel, DataLabels, DataPoint, Fill, GradientPath,
-    GradientStop, LabelPosition, LineFormat, SeriesMarker, ShapeFormat, UpDownBars,
+    GradientStop, LabelPosition, LineFormat, SeriesMarker, ShapeFormat, Trendline, TrendlineKind,
+    UpDownBars,
 };
 use crate::model::{Attachment, OpaquePart, Spreadsheet, Worksheet};
 use crate::reader::chart::{FILLS, Node, children, read_chart, rich_text, scan_drawing};
 use crate::reader::chart::{
     read_chart_font, read_fill, read_label, read_labels, read_line, read_marker, read_point,
-    read_shape_format, read_up_down_bars, tag_attr,
+    read_shape_format, read_trendline, read_up_down_bars, tag_attr,
 };
 use core::ops::Range;
 use std::borrow::Cow;
@@ -945,6 +946,9 @@ impl Out {
         if let Some(labels) = &series.labels {
             self.s.push_str(&data_labels(&self.p, labels));
         }
+        for trendline in &series.trendlines {
+            self.s.push_str(&trendline_xml(&self.p, trendline));
+        }
         self.s.push_str(&series.markup.before_data);
         let (cat, val) = if xy { ("xVal", "yVal") } else { ("cat", "val") };
         if let Some(data) = &series.categories {
@@ -1145,6 +1149,20 @@ const POINT: &[&[&str]] = &[
     &["extLst"],
 ];
 const UP_DOWN: &[&[&str]] = &[&["gapWidth"], &["upBars"], &["downBars"], &["extLst"]];
+const TRENDLINE: &[&[&str]] = &[
+    &["name"],
+    &["spPr"],
+    &["trendlineType"],
+    &["order"],
+    &["period"],
+    &["forward"],
+    &["backward"],
+    &["intercept"],
+    &["dispRSqr"],
+    &["dispEq"],
+    &["trendlineLbl"],
+    &["extLst"],
+];
 const LABEL: &[&[&str]] = &[
     &["idx"],
     &["delete"],
@@ -1498,6 +1516,50 @@ fn up_down_bars(p: &str, bars: &UpDownBars) -> String {
             None,
         ),
         None => format!("<{p}upDownBars>{gap}{up}{down}</{p}upDownBars>"),
+    }
+}
+
+fn trendline_xml(p: &str, line: &Trendline) -> String {
+    let read = line.source.as_deref().and_then(element);
+    if let Some(node) = &read
+        && read_trendline(node) == *line
+    {
+        return node.outer.to_owned();
+    }
+    let number = |name: &str, v: Option<f64>| {
+        v.filter(|v| v.is_finite())
+            .map_or_else(String::new, |v| format!(r#"<{p}{name} val="{v}"/>"#))
+    };
+    let flag = |name: &str, on: bool| format!(r#"<{p}{name} val="{}"/>"#, u8::from(on));
+    let (order, period) = match line.kind {
+        TrendlineKind::Polynomial(order) => (Some(u32::from(order.clamp(2, 6))), None),
+        TrendlineKind::MovingAverage(period) => (None, Some(period.max(2))),
+        _ => (None, None),
+    };
+    let order = order.map_or_else(String::new, |v| format!(r#"<{p}order val="{v}"/>"#));
+    let period = period.map_or_else(String::new, |v| format!(r#"<{p}period val="{v}"/>"#));
+    let owned = [
+        line.name
+            .as_ref()
+            .map_or_else(String::new, |n| format!("<{p}name>{}</{p}name>", escape(n))),
+        line.format
+            .as_ref()
+            .map_or_else(String::new, |f| shape_format(p, f)),
+        format!(r#"<{p}trendlineType val="{}"/>"#, line.kind.as_str()),
+        order,
+        period,
+        number("forward", line.forward),
+        number("backward", line.backward),
+        number("intercept", line.intercept),
+        flag("dispRSqr", line.display_r_squared),
+        flag("dispEq", line.display_equation),
+    ];
+    match read {
+        Some(node) => {
+            let owned: Vec<(usize, String)> = owned.into_iter().enumerate().collect();
+            rebuild(&node, TRENDLINE, &owned, |_| false, None)
+        }
+        None => format!("<{p}trendline>{}</{p}trendline>", owned.concat()),
     }
 }
 

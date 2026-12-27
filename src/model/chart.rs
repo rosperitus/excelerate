@@ -26,6 +26,10 @@
 //! the same way, by comparison, but edited in place rather than rendered: its
 //! part keeps the formatting the model does not name.
 
+mod trend;
+
+pub use trend::{EquationRun, TrendFit};
+
 use crate::coordinate::{Col, Row};
 use crate::model::DefinedName;
 
@@ -207,6 +211,13 @@ impl Chart {
                     after_data,
                 } = &mut series.markup;
                 out.extend([after_format, before_data, after_data]);
+                // A trend line's label can show a cell too.
+                out.extend(
+                    series
+                        .trendlines
+                        .iter_mut()
+                        .filter_map(|t| t.source.as_mut()),
+                );
                 for data in [
                     &mut series.categories,
                     &mut series.values,
@@ -876,6 +887,8 @@ pub struct Series {
     pub data_points: Vec<DataPoint>,
     /// The series' data labels (`c:dLbls`), which win over the plot's.
     pub labels: Option<DataLabels>,
+    /// Its trend lines (`c:trendline`), in the order they are drawn.
+    pub trendlines: Vec<Trendline>,
     /// Formatting around the data, carried as written.
     pub markup: SeriesMarkup,
 }
@@ -886,11 +899,74 @@ pub struct SeriesMarkup {
     /// Between the fill and the marker: `invertIfNegative`,
     /// `pictureOptions`, `explosion`.
     pub after_format: String,
-    /// Trend lines and error bars - what sits between the labels and the
-    /// data.
+    /// Error bars - what sits between the trend lines and the data.
     pub before_data: String,
     /// Smoothing, bar shape, extensions - everything after the data.
     pub after_data: String,
+}
+
+/// A trend line of a series (`c:trendline`).
+///
+/// The fields are what a program asks; `source` is the element as read, so
+/// its label's position, font and number format survive an edit. To draw it,
+/// [`Trendline::fit`] works the line out from the series' points.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Trendline {
+    /// What curve is fitted.
+    pub kind: TrendlineKind,
+    /// The name the legend shows; `None` for the one Excel makes up
+    /// ("Linear (Series1)").
+    pub name: Option<String>,
+    /// Its line (`c:spPr`); `None` leaves it to the chart style.
+    pub format: Option<ShapeFormat>,
+    /// How far past the last point the line goes, in units of x.
+    pub forward: Option<f64>,
+    /// How far before the first point the line starts, in units of x.
+    pub backward: Option<f64>,
+    /// The value at x = 0 the fit is pinned to, for a linear, polynomial or
+    /// exponential line; `None` lets it be fitted.
+    pub intercept: Option<f64>,
+    /// Whether the label shows the equation (`c:dispEq`).
+    pub display_equation: bool,
+    /// Whether the label shows R squared (`c:dispRSqr`).
+    pub display_r_squared: bool,
+    /// The element as read; `None` for one made in code.
+    pub source: Option<String>,
+}
+
+/// The curve of a trend line (`c:trendlineType` with its `c:order` or
+/// `c:period`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum TrendlineKind {
+    /// `y = m*x + b`.
+    #[default]
+    Linear,
+    /// `y = a*e^(b*x)`.
+    Exponential,
+    /// `y = a*ln(x) + b`.
+    Logarithmic,
+    /// A polynomial of the order given, 2 to 6.
+    Polynomial(u8),
+    /// `y = a*x^b`.
+    Power,
+    /// The mean of the last `period` points, 2 or more.
+    MovingAverage(u32),
+}
+
+impl TrendlineKind {
+    /// The `c:trendlineType` value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::Exponential => "exp",
+            Self::Logarithmic => "log",
+            Self::Polynomial(_) => "poly",
+            Self::Power => "power",
+            Self::MovingAverage(_) => "movingAvg",
+        }
+    }
 }
 
 /// Fill and outline of a series, a point or a label (`c:spPr`).

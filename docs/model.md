@@ -217,8 +217,13 @@ when inherited - of the whole chart
 each, the element's `c:txPr`). Each keeps the element it was read from, so
 pictures, effects, the rotation of labels and extensions the model does not
 name survive an edit. A title typed into the chart carries its font in its
-rich text, not in `Title::font`. Trend lines and the rest stay in the
-`markup` fields as the XML they were written in.
+rich text, not in `Title::font`. A series' trend lines
+(`Series::trendlines`: kind, name, line, forward and backward reach, pinned
+intercept, whether the label shows the equation and R squared) are fields
+too, and `Trendline::fit` works one out for drawing: the coefficients, the
+points of the line, and the label's text (`TrendFit::equation`,
+`TrendFit::r_squared_text`). The rest stays in the `markup` fields as the
+XML it was written in.
 
 The cached values are what a program drawing the chart reads, and they go
 stale when the cells change. `formula::chart::refresh_caches` reads them again

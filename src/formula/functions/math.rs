@@ -833,7 +833,7 @@ pub fn minverse(args: &[Arg]) -> Value {
     let Some(square) = square_matrix(arg) else {
         return Value::Error(CellError::Value);
     };
-    match crate::formula::functions::regression::invert_matrix(&square) {
+    match crate::shared::matrix::invert_matrix(&square) {
         Some(inverse) => Value::array(
             inverse
                 .into_iter()

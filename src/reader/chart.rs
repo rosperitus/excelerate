@@ -14,8 +14,8 @@ use crate::model::chart::{
     DataLabel, DataLabels, DataPoint, DataSource, Dimension, DimensionRole, EditAs, ExLabels,
     ExLegend, ExPoint, ExSeries, Fill, GradientPath, GradientStop, Grouping, LabelPosition, Legend,
     LegendPosition, LineFormat, ManualLayout, Marker, MarkerSymbol, PivotSource, Plot, PlotKind,
-    RadarStyle, ScatterStyle, Series, SeriesLayout, SeriesMarker, ShapeFormat, Title, UpDownBars,
-    View3D,
+    RadarStyle, ScatterStyle, Series, SeriesLayout, SeriesMarker, ShapeFormat, Title, Trendline,
+    TrendlineKind, UpDownBars, View3D,
 };
 use core::ops::Range;
 use quick_xml::Reader;
@@ -678,6 +678,7 @@ fn read_series(node: &Node<'_>) -> Series {
             "marker" => out.marker = Some(read_marker(&child)),
             "dPt" => out.data_points.push(read_point(&child)),
             "dLbls" => out.labels = Some(read_labels(&child)),
+            "trendline" => out.trendlines.push(read_trendline(&child)),
             // Named rather than placed: the schema puts these between the fill
             // and the marker, and so does the writer, even when a file (excelize)
             // wrote them elsewhere.
@@ -688,6 +689,44 @@ fn read_series(node: &Node<'_>) -> Series {
         }
     }
     out
+}
+
+/// Reads `<c:trendline>`. A flag that is not there is off.
+pub(crate) fn read_trendline(node: &Node<'_>) -> Trendline {
+    let kids = node.children();
+    let find = |name: &str| kids.iter().find(|n| n.name == name);
+    let val = |name: &str| find(name).and_then(Node::val);
+    let number = |name: &str| {
+        val(name)
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+    };
+    // Out of the schema's range, the order and the period are held to it.
+    let order = val("order")
+        .and_then(|v| v.parse::<u8>().ok())
+        .map_or(2, |v| v.clamp(2, 6));
+    let period = val("period")
+        .and_then(|v| v.parse::<u32>().ok())
+        .map_or(2, |v| v.max(2));
+    let kind = match val("trendlineType").unwrap_or_default() {
+        "exp" => TrendlineKind::Exponential,
+        "log" => TrendlineKind::Logarithmic,
+        "poly" => TrendlineKind::Polynomial(order),
+        "power" => TrendlineKind::Power,
+        "movingAvg" => TrendlineKind::MovingAverage(period),
+        _ => TrendlineKind::Linear,
+    };
+    Trendline {
+        kind,
+        name: find("name").map(Node::text),
+        format: find("spPr").map(read_shape_format),
+        forward: number("forward"),
+        backward: number("backward"),
+        intercept: number("intercept"),
+        display_equation: find("dispEq").is_some_and(Node::flag),
+        display_r_squared: find("dispRSqr").is_some_and(Node::flag),
+        source: Some(node.outer.to_owned()),
+    }
 }
 
 /// The fill elements of `DrawingML`, one of which a shape or line may hold.

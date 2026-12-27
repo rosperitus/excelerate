@@ -11,6 +11,7 @@ pub(crate) mod date_parse;
 #[cfg_attr(not(feature = "write"), allow(dead_code))]
 pub(crate) mod escher;
 pub(crate) mod future;
+pub(crate) mod matrix;
 #[cfg_attr(not(any(feature = "write", feature = "formulas")), allow(dead_code))]
 pub(crate) mod odf_formula;
 #[cfg_attr(not(any(feature = "write", feature = "formulas")), allow(dead_code))]

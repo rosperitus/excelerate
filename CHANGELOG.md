@@ -4,6 +4,20 @@
 
 ### Added
 
+- Trend lines of chart series (`c:trendline`): `Series::trendlines`
+  (`Trendline`: `kind` as `TrendlineKind` - linear, exponential,
+  logarithmic, polynomial of order 2 to 6, power, moving average with its
+  period - `name`, `format`, `forward`, `backward`, `intercept`,
+  `display_equation`, `display_r_squared`). Read and written in xlsx and
+  xlsb; a changed one keeps its label and whatever else the model does not
+  name. `Trendline::fit(&[(x, y)]) -> Option<TrendFit>` works the line out
+  for drawing as Excel does: least squares (over the logarithms for
+  exponential and power curves, so R squared matches `LOGEST`), a pinned
+  intercept, the reach forward and back; `TrendFit` has the
+  `coefficients`, `r_squared`, the `points` of the line, `value_at(x)`,
+  and the label's text, `equation()` as `EquationRun`s with the powers
+  raised and `r_squared_text()`, numbers squeezed as Excel's label shows
+  them (`17.871`, `3E-05`).
 - Groups of drawn objects (`model::group`, `<xdr:grpSp>`):
   `Worksheet::groups` (`DrawingGroup`: name and members, a nested group as
   `DrawingRef::Group`), `Worksheet::group(&[DrawingRef]) -> Option<usize>`,

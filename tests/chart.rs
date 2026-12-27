@@ -17,7 +17,7 @@ use excelerate::model::chart::{
     ColorBase, ColorTransform, DataLabel, DataLabels, DataPoint, DataSource, Dimension,
     DimensionRole, ExLabels, ExLegend, ExSeries, Fill, GradientPath, GradientStop, Grouping,
     LabelPosition, LegendPosition, LineFormat, Marker, MarkerSymbol, Plot, PlotKind, Series,
-    SeriesLayout, SeriesMarker, ShapeFormat, Title, UpDownBars,
+    SeriesLayout, SeriesMarker, ShapeFormat, Title, Trendline, TrendlineKind, UpDownBars,
 };
 use excelerate::reader::xlsx::read_xlsx_from;
 use excelerate::writer::xlsx::write_xlsx_to;
@@ -2048,4 +2048,128 @@ fn categories_of_several_levels_read_from_their_cache() {
             let _ = levels(&markup[..end]);
         }
     }
+}
+
+/// A line chart with two trend lines on its series: a cubic with a label
+/// whose number format and a dash the model does not name, and a moving
+/// average.
+const TRENDS: &str = concat!(
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+    r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" "#,
+    r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" "#,
+    r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">"#,
+    r#"<c:chart><c:autoTitleDeleted val="1"/><c:plotArea><c:layout/><c:lineChart>"#,
+    r#"<c:grouping val="standard"/><c:varyColors val="0"/>"#,
+    r#"<c:ser><c:idx val="0"/><c:order val="0"/>"#,
+    r#"<c:trendline><c:name>Fit</c:name><c:spPr><a:ln w="19050" cap="rnd"><a:solidFill>"#,
+    r#"<a:srgbClr val="FF0000"/></a:solidFill><a:prstDash val="sysDot"/></a:ln></c:spPr>"#,
+    r#"<c:trendlineType val="poly"/><c:order val="3"/><c:forward val="2"/>"#,
+    r#"<c:backward val="0.5"/><c:intercept val="1"/><c:dispRSqr val="1"/><c:dispEq val="1"/>"#,
+    r#"<c:trendlineLbl><c:numFmt formatCode="0.00" sourceLinked="0"/></c:trendlineLbl>"#,
+    r#"</c:trendline>"#,
+    r#"<c:trendline><c:trendlineType val="movingAvg"/><c:period val="3"/>"#,
+    r#"<c:dispRSqr val="0"/><c:dispEq val="0"/></c:trendline>"#,
+    r#"<c:val><c:numRef><c:f>Sheet1!$B$2:$B$5</c:f><c:numCache><c:formatCode>General</c:formatCode>"#,
+    r#"<c:ptCount val="4"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>4</c:v></c:pt>"#,
+    r#"<c:pt idx="2"><c:v>9</c:v></c:pt><c:pt idx="3"><c:v>16</c:v></c:pt></c:numCache>"#,
+    r#"</c:numRef></c:val><c:smooth val="0"/></c:ser>"#,
+    r#"<c:marker val="1"/><c:axId val="1"/><c:axId val="2"/></c:lineChart>"#,
+    r#"<c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/>"#,
+    r#"<c:axPos val="b"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling>"#,
+    r#"<c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/>"#,
+    r#"<c:crossAx val="1"/></c:valAx></c:plotArea><c:plotVisOnly val="1"/></c:chart></c:chartSpace>"#,
+);
+
+#[test]
+fn trend_lines_are_read_and_rewritten() {
+    let (mut book, path) = with_chart_part(TRENDS);
+    let series = &book.sheet(0).unwrap().charts[0].plots[0].series[0];
+    assert!(!series.markup.before_data.contains("trendline"));
+    let [fit, average] = &series.trendlines[..] else {
+        panic!("two trend lines, got {:?}", series.trendlines);
+    };
+    assert_eq!(fit.kind, TrendlineKind::Polynomial(3));
+    assert_eq!(fit.name.as_deref(), Some("Fit"));
+    assert_eq!(
+        (fit.forward, fit.backward, fit.intercept),
+        (Some(2.0), Some(0.5), Some(1.0))
+    );
+    assert!(fit.display_equation && fit.display_r_squared);
+    let line = fit.format.as_ref().unwrap().line.as_ref().unwrap();
+    assert_eq!(line.width, Some(19050));
+    assert_eq!(average.kind, TrendlineKind::MovingAverage(3));
+    assert_eq!(
+        (average.name.as_ref(), average.forward, average.intercept),
+        (None, None, None)
+    );
+    assert!(!average.display_equation && !average.display_r_squared);
+
+    // The cubic becomes an exponential curve; its dash and its label stay.
+    // A new linear line is added after the average.
+    let series = &mut book.sheet_mut(0).unwrap().charts[0].plots[0].series[0];
+    let fit = &mut series.trendlines[0];
+    fit.kind = TrendlineKind::Exponential;
+    fit.backward = None;
+    fit.display_equation = false;
+    fit.format.as_mut().unwrap().line.as_mut().unwrap().width = Some(28575);
+    series.trendlines.push(Trendline {
+        name: Some("Straight".into()),
+        ..Trendline::default()
+    });
+    let back = cycle(&book);
+    let text = text_of(&back, &path);
+    let got = &back.sheet(0).unwrap().charts[0].plots[0].series[0].trendlines;
+    assert_eq!(got.len(), 3);
+    assert_eq!(got[0].kind, TrendlineKind::Exponential);
+    assert_eq!((got[0].forward, got[0].backward), (Some(2.0), None));
+    assert!(!got[0].display_equation && got[0].display_r_squared);
+    assert_eq!(
+        got[0].format.as_ref().unwrap().line.as_ref().unwrap().width,
+        Some(28575)
+    );
+    assert_eq!(got[1].kind, TrendlineKind::MovingAverage(3));
+    assert_eq!(got[2].kind, TrendlineKind::Linear);
+    assert_eq!(got[2].name.as_deref(), Some("Straight"));
+    assert!(text.contains(r#"<a:prstDash val="sysDot"/>"#), "{text}");
+    assert!(text.contains(concat!(
+        r#"<c:trendlineType val="exp"/><c:forward val="2"/><c:intercept val="1"/>"#,
+        r#"<c:dispRSqr val="1"/><c:dispEq val="0"/><c:trendlineLbl>"#
+    )));
+    assert!(!text.contains("<c:order val=\"3\"/>"), "{text}");
+    // The average went back as it was read, and both sit before the data.
+    assert!(text.contains(concat!(
+        r#"<c:trendline><c:trendlineType val="movingAvg"/><c:period val="3"/>"#,
+        r#"<c:dispRSqr val="0"/><c:dispEq val="0"/></c:trendline><c:trendline>"#,
+        r#"<c:name>Straight</c:name><c:trendlineType val="linear"/>"#,
+        r#"<c:dispRSqr val="0"/><c:dispEq val="0"/></c:trendline><c:val>"#
+    )));
+}
+
+#[test]
+fn a_trend_line_is_drawn_from_the_series_points() {
+    let (book, _) = with_chart_part(TRENDS);
+    let series = &book.sheet(0).unwrap().charts[0].plots[0].series[0];
+    let Some(DataSource::Numbers { points, .. }) = &series.values else {
+        panic!("numbers");
+    };
+    // A line chart puts its points at the category numbers, 1 for the first.
+    let xy: Vec<(f64, f64)> = points.iter().map(|&(i, y)| (f64::from(i + 1), y)).collect();
+    let average = series.trendlines[1].fit(&xy).unwrap();
+    let want = [(3.0, 14.0 / 3.0), (4.0, 29.0 / 3.0)];
+    for ((x, y), (wx, wy)) in average.points.iter().zip(want) {
+        assert!((x - wx).abs() < 1e-12 && (y - wy).abs() < 1e-12);
+    }
+    // y = x^2 exactly, pinned at 0 rather than the file's 1.
+    let mut square = series.trendlines[0].clone();
+    square.kind = TrendlineKind::Polynomial(2);
+    square.intercept = Some(0.0);
+    let fit = square.fit(&xy).unwrap();
+    assert!((fit.value_at(5.0).unwrap() - 25.0).abs() < 1e-9);
+    let runs = fit.equation();
+    assert_eq!(
+        (runs[0].text.as_str(), runs[0].superscript),
+        ("y = 1x", false)
+    );
+    assert_eq!((runs[1].text.as_str(), runs[1].superscript), ("2", true));
+    assert_eq!(fit.r_squared_text().as_deref(), Some("R\u{b2} = 1"));
 }
