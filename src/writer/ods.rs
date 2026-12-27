@@ -15,7 +15,7 @@
 
 use super::xmlesc::escape;
 use crate::error::{Error, Result};
-use crate::model::{CellValue, Hyperlink, Spreadsheet, Worksheet};
+use crate::model::{Cell, CellValue, Hyperlink, Spreadsheet, Worksheet};
 use crate::shared::odf_formula;
 use crate::style::{
     Border, BorderStyle, Color, DiffFont, HorizontalAlign, Pattern, Script, Style, StyleId,
@@ -424,7 +424,8 @@ fn table(
             } else {
                 "table:table-cell"
             };
-            let result = match sheet.get(at).map(|c| &c.value) {
+            let found = sheet.get(at);
+            let result = match found.map(|c| &c.value) {
                 Some(CellValue::Formula {
                     formula,
                     cached: None,
@@ -436,7 +437,7 @@ fn table(
                 sheet,
                 at,
                 (&names, fonts),
-                (tag, result),
+                (tag, found, result),
                 &mut element,
             );
             match &mut run {
@@ -479,10 +480,9 @@ fn cell(
     sheet: &Worksheet,
     at: CellRef,
     (names, fonts): (&[String], &[DiffFont]),
-    (tag, result): (&str, Option<CellValue>),
+    (tag, cell, result): (&str, Option<&Cell>, Option<CellValue>),
     out: &mut String,
 ) {
-    let cell = sheet.get(at);
     let value = cell.map_or(&CellValue::Empty, |c| &c.value);
     let style = cell.map_or_else(StyleId::default, |c| c.style);
 
