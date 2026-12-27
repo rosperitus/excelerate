@@ -18,15 +18,15 @@ use crate::error::{Error, Result};
 use crate::model::chart::{Anchor, ChartText, DataSource, Marker, Plot, PlotKind, Series, Title};
 use crate::model::chart::{BarDirection, Chart, ChartAxis, Legend, ManualLayout, View3D};
 use crate::model::chart::{
-    ChartColor, ChartFont, ColorBase, DataLabel, DataLabels, DataPoint, Fill, GradientPath,
-    GradientStop, LabelPosition, LineFormat, SeriesMarker, ShapeFormat, Trendline, TrendlineKind,
-    UpDownBars,
+    ChartColor, ChartFont, ColorBase, DataLabel, DataLabels, DataPoint, DataTable, Fill,
+    GradientPath, GradientStop, LabelPosition, LineFormat, SeriesMarker, ShapeFormat, Trendline,
+    TrendlineKind, UpDownBars,
 };
 use crate::model::{Attachment, OpaquePart, Spreadsheet, Worksheet};
 use crate::reader::chart::{FILLS, Node, children, read_chart, rich_text, scan_drawing};
 use crate::reader::chart::{
-    read_chart_font, read_fill, read_label, read_labels, read_line, read_marker, read_point,
-    read_shape_format, read_trendline, read_up_down_bars, tag_attr,
+    read_chart_font, read_data_table, read_fill, read_label, read_labels, read_line, read_marker,
+    read_point, read_shape_format, read_trendline, read_up_down_bars, tag_attr,
 };
 use core::ops::Range;
 use std::borrow::Cow;
@@ -582,17 +582,7 @@ pub(crate) fn render_chart(chart: &Chart) -> String {
     for axis in &chart.axes {
         w.axis(axis, fresh);
     }
-    // The plot area's `spPr` sits after a data table and before the
-    // extension list, both of which the carried markup may hold.
-    let tail = m
-        .after_axes
-        .find(&format!("<{}extLst", w.p))
-        .unwrap_or(m.after_axes.len());
-    w.s.push_str(&m.after_axes[..tail]);
-    if let Some(format) = &chart.plot_format {
-        w.s.push_str(&shape_format(&w.p, format));
-    }
-    w.s.push_str(&m.after_axes[tail..]);
+    w.plot_area_tail(chart);
     w.close("plotArea");
     if let Some(legend) = &chart.legend {
         w.legend(legend, fresh);
@@ -712,6 +702,24 @@ impl Out {
             self.empty("perspective", Some(&v.to_string()));
         }
         self.close("view3D");
+    }
+
+    /// What follows the axes in the plot area: the data table, the carried
+    /// markup, and the plot area's `spPr` before the extensions the markup
+    /// may hold.
+    fn plot_area_tail(&mut self, chart: &Chart) {
+        if let Some(table) = &chart.data_table {
+            self.s.push_str(&data_table(&self.p, table));
+        }
+        let after = &chart.markup.after_axes;
+        let tail = after
+            .find(&format!("<{}extLst", self.p))
+            .unwrap_or(after.len());
+        self.s.push_str(&after[..tail]);
+        if let Some(format) = &chart.plot_format {
+            self.s.push_str(&shape_format(&self.p, format));
+        }
+        self.s.push_str(&after[tail..]);
     }
 
     fn open(&mut self, name: &str) {
@@ -1149,6 +1157,15 @@ const POINT: &[&[&str]] = &[
     &["extLst"],
 ];
 const UP_DOWN: &[&[&str]] = &[&["gapWidth"], &["upBars"], &["downBars"], &["extLst"]];
+const DATA_TABLE: &[&[&str]] = &[
+    &["showHorzBorder"],
+    &["showVertBorder"],
+    &["showOutline"],
+    &["showKeys"],
+    &["spPr"],
+    &["txPr"],
+    &["extLst"],
+];
 const TRENDLINE: &[&[&str]] = &[
     &["name"],
     &["spPr"],
@@ -1516,6 +1533,29 @@ fn up_down_bars(p: &str, bars: &UpDownBars) -> String {
             None,
         ),
         None => format!("<{p}upDownBars>{gap}{up}{down}</{p}upDownBars>"),
+    }
+}
+
+fn data_table(p: &str, table: &DataTable) -> String {
+    let read = table.source.as_deref().and_then(element);
+    if let Some(node) = &read
+        && read_data_table(node) == *table
+    {
+        return node.outer.to_owned();
+    }
+    let flag = |name: &str, on: bool| format!(r#"<{p}{name} val="{}"/>"#, u8::from(on));
+    let owned = [
+        flag("showHorzBorder", table.show_horizontal_border),
+        flag("showVertBorder", table.show_vertical_border),
+        flag("showOutline", table.show_outline),
+        flag("showKeys", table.show_keys),
+    ];
+    match read {
+        Some(node) => {
+            let owned: Vec<(usize, String)> = owned.into_iter().enumerate().collect();
+            rebuild(&node, DATA_TABLE, &owned, |_| false, None)
+        }
+        None => format!("<{p}dTable>{}</{p}dTable>", owned.concat()),
     }
 }
 

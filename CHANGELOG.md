@@ -18,6 +18,10 @@
   and the label's text, `equation()` as `EquationRun`s with the powers
   raised and `r_squared_text()`, numbers squeezed as Excel's label shows
   them (`17.871`, `3E-05`).
+- The data table under a chart's plot area (`c:dTable`): `Chart::data_table`
+  (`DataTable`: `show_horizontal_border`, `show_vertical_border`,
+  `show_outline`, `show_keys`), read and written in xlsx and xlsb; a changed
+  one keeps its outline and font.
 - Groups of drawn objects (`model::group`, `<xdr:grpSp>`):
   `Worksheet::groups` (`DrawingGroup`: name and members, a nested group as
   `DrawingRef::Group`), `Worksheet::group(&[DrawingRef]) -> Option<usize>`,

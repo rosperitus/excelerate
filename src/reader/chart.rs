@@ -11,11 +11,11 @@ use crate::coordinate::{Col, Row};
 use crate::model::chart::{
     Anchor, AxisKind, AxisMarkup, AxisPosition, BarDirection, BinEdge, Binning, Bins, Chart,
     ChartAxis, ChartColor, ChartEx, ChartFont, ChartLines, ChartText, ColorBase, ColorTransform,
-    DataLabel, DataLabels, DataPoint, DataSource, Dimension, DimensionRole, EditAs, ExLabels,
-    ExLegend, ExPoint, ExSeries, Fill, GradientPath, GradientStop, Grouping, LabelPosition, Legend,
-    LegendPosition, LineFormat, ManualLayout, Marker, MarkerSymbol, PivotSource, Plot, PlotKind,
-    RadarStyle, ScatterStyle, Series, SeriesLayout, SeriesMarker, ShapeFormat, Title, Trendline,
-    TrendlineKind, UpDownBars, View3D,
+    DataLabel, DataLabels, DataPoint, DataSource, DataTable, Dimension, DimensionRole, EditAs,
+    ExLabels, ExLegend, ExPoint, ExSeries, Fill, GradientPath, GradientStop, Grouping,
+    LabelPosition, Legend, LegendPosition, LineFormat, ManualLayout, Marker, MarkerSymbol,
+    PivotSource, Plot, PlotKind, RadarStyle, ScatterStyle, Series, SeriesLayout, SeriesMarker,
+    ShapeFormat, Title, Trendline, TrendlineKind, UpDownBars, View3D,
 };
 use core::ops::Range;
 use quick_xml::Reader;
@@ -447,6 +447,8 @@ fn read_plot_area(area: &Node<'_>, out: &mut Chart) {
             child.outer.clone_into(&mut out.markup.plot_area_layout);
         } else if child.name == "spPr" {
             out.plot_format = Some(read_shape_format(&child));
+        } else if child.name == "dTable" {
+            out.data_table = Some(read_data_table(&child));
         } else if let Some(plot) = read_plot(&child) {
             out.plots.push(plot);
         } else if let Some(axis) = read_axis(&child) {
@@ -689,6 +691,19 @@ fn read_series(node: &Node<'_>) -> Series {
         }
     }
     out
+}
+
+/// Reads `<c:dTable>`. A switch that is not there is off.
+pub(crate) fn read_data_table(node: &Node<'_>) -> DataTable {
+    let kids = node.children();
+    let flag = |name: &str| kids.iter().find(|n| n.name == name).is_some_and(Node::flag);
+    DataTable {
+        show_horizontal_border: flag("showHorzBorder"),
+        show_vertical_border: flag("showVertBorder"),
+        show_outline: flag("showOutline"),
+        show_keys: flag("showKeys"),
+        source: Some(node.outer.to_owned()),
+    }
 }
 
 /// Reads `<c:trendline>`. A flag that is not there is off.

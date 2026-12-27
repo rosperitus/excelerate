@@ -14,7 +14,7 @@ use excelerate::edit::insert_rows;
 use excelerate::model::Spreadsheet;
 use excelerate::model::chart::{
     Anchor, AxisKind, BarDirection, Chart, ChartAxis, ChartColor, ChartEx, ChartLines, ChartText,
-    ColorBase, ColorTransform, DataLabel, DataLabels, DataPoint, DataSource, Dimension,
+    ColorBase, ColorTransform, DataLabel, DataLabels, DataPoint, DataSource, DataTable, Dimension,
     DimensionRole, ExLabels, ExLegend, ExSeries, Fill, GradientPath, GradientStop, Grouping,
     LabelPosition, LegendPosition, LineFormat, Marker, MarkerSymbol, Plot, PlotKind, Series,
     SeriesLayout, SeriesMarker, ShapeFormat, Title, Trendline, TrendlineKind, UpDownBars,
@@ -2172,4 +2172,55 @@ fn a_trend_line_is_drawn_from_the_series_points() {
     );
     assert_eq!((runs[1].text.as_str(), runs[1].superscript), ("2", true));
     assert_eq!(fit.r_squared_text().as_deref(), Some("R\u{b2} = 1"));
+}
+
+#[test]
+fn a_data_table_is_read_and_rewritten() {
+    let table = concat!(
+        r#"<c:dTable><c:showHorzBorder val="1"/><c:showVertBorder val="0"/>"#,
+        r#"<c:showOutline val="1"/><c:showKeys val="1"/><c:spPr><a:ln w="9525">"#,
+        r#"<a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:ln></c:spPr></c:dTable>"#
+    );
+    let xml = TRENDS.replace(
+        "</c:valAx></c:plotArea>",
+        &format!("</c:valAx>{table}</c:plotArea>"),
+    );
+    let (mut book, path) = with_chart_part(&xml);
+    let chart = &book.sheet(0).unwrap().charts[0];
+    assert!(!chart.markup.after_axes.contains("dTable"));
+    let got = chart.data_table.as_ref().unwrap();
+    assert!(got.show_horizontal_border && !got.show_vertical_border);
+    assert!(got.show_outline && got.show_keys);
+
+    // Without the keys; the border colour stays, and the plot area's fill
+    // goes after the table.
+    let chart = &mut book.sheet_mut(0).unwrap().charts[0];
+    chart.data_table.as_mut().unwrap().show_keys = false;
+    chart.plot_format = Some(ShapeFormat::solid(ChartColor::rgb(0x11_2233)));
+    let back = cycle(&book);
+    let text = text_of(&back, &path);
+    let got = back.sheet(0).unwrap().charts[0].data_table.clone().unwrap();
+    assert!(got.show_horizontal_border && got.show_outline && !got.show_keys);
+    assert!(
+        text.contains(concat!(
+            r#"<c:showOutline val="1"/><c:showKeys val="0"/><c:spPr><a:ln w="9525">"#,
+            r#"<a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:ln></c:spPr></c:dTable>"#,
+            r#"<c:spPr><a:solidFill"#
+        )),
+        "{text}"
+    );
+
+    // One made in code says all four, as Excel writes them; none removes it.
+    let chart = &mut book.sheet_mut(0).unwrap().charts[0];
+    chart.data_table = Some(DataTable {
+        show_keys: true,
+        ..DataTable::default()
+    });
+    let text = text_of(&cycle(&book), &path);
+    assert!(text.contains(concat!(
+        r#"</c:valAx><c:dTable><c:showHorzBorder val="0"/><c:showVertBorder val="0"/>"#,
+        r#"<c:showOutline val="0"/><c:showKeys val="1"/></c:dTable><c:spPr>"#
+    )));
+    book.sheet_mut(0).unwrap().charts[0].data_table = None;
+    assert!(!text_of(&cycle(&book), &path).contains("dTable"));
 }

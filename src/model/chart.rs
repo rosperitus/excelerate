@@ -64,6 +64,8 @@ pub struct Chart {
     pub plots: Vec<Plot>,
     /// The axes the plots refer to by id.
     pub axes: Vec<ChartAxis>,
+    /// The table of the plotted values under the plot area (`c:dTable`).
+    pub data_table: Option<DataTable>,
     /// The legend, when there is one.
     pub legend: Option<Legend>,
     /// The fill and outline of the chart area (`c:chartSpace/c:spPr`);
@@ -122,6 +124,7 @@ impl Chart {
             pivot_source,
             plots,
             axes,
+            data_table,
             legend,
             format,
             plot_format,
@@ -135,6 +138,7 @@ impl Chart {
             && *pivot_source == other.pivot_source
             && *plots == other.plots
             && *axes == other.axes
+            && *data_table == other.data_table
             && *legend == other.legend
             && *format == other.format
             && *plot_format == other.plot_format
@@ -236,6 +240,28 @@ impl Chart {
         }
         out
     }
+}
+
+/// The table of the plotted values under a chart's plot area (`c:dTable`).
+///
+/// Its outline and font are not modelled and stay in `source`. A switch the
+/// file leaves out reads as off.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent switches, one element each in the file"
+)]
+pub struct DataTable {
+    /// Lines between the rows (`c:showHorzBorder`).
+    pub show_horizontal_border: bool,
+    /// Lines between the columns (`c:showVertBorder`).
+    pub show_vertical_border: bool,
+    /// A line around the table (`c:showOutline`).
+    pub show_outline: bool,
+    /// The legend keys beside the series' names (`c:showKeys`).
+    pub show_keys: bool,
+    /// The element as read; `None` for one made in code.
+    pub source: Option<String>,
 }
 
 /// The pivot table behind a pivot chart (`c:pivotSource`).
@@ -1890,7 +1916,7 @@ pub struct ChartMarkup {
     pub before_plot_area: String,
     /// The layout of the plot area.
     pub plot_area_layout: String,
-    /// After the axes, inside the plot area: data table, fill, extensions.
+    /// After the axes and the data table, inside the plot area: extensions.
     pub after_axes: String,
     /// After the legend: visible cells only, blanks, extensions.
     pub after_legend: String,
