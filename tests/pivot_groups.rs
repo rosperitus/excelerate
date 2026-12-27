@@ -232,7 +232,7 @@ fn a_number_group_folds_spans_and_the_rest() {
         [
             ["n", "Sum of v"],
             ["0-9", "10"],
-            ["10-19", "30"],
+            ["10-20", "30"],
             ["(other)", "44"],
             ["Grand Total", "84"],
         ],
@@ -576,4 +576,50 @@ fn groupings_round_trip_xlsb_as_xlsx() {
         let range = refresh_pivot(&mut binary, 1, 0, &PivotCaptions::default()).unwrap();
         assert_eq!(grid(&binary, 1, range), before, "{grouping:?}");
     }
+}
+
+/// Excel repairs a file where a grouping stands over text items, without the
+/// bounds or without the list of groups. A report nobody refreshed gets them
+/// from its source all the same.
+#[test]
+fn a_grouped_field_is_written_with_typed_items_bounds_and_groups() {
+    let book = dated_book(Grouping {
+        parts: vec![DatePart::Years, DatePart::Months],
+        ..Grouping::default()
+    });
+    let mut out = Cursor::new(Vec::new());
+    write_xlsx_to(&book, &mut out).unwrap();
+    let read = excelerate::reader::xlsx::read_xlsx_from(out).unwrap();
+    let part = |name: &str| {
+        let part = read.parts.iter().find(|p| p.path.contains(name)).unwrap();
+        String::from_utf8(part.data.clone()).unwrap()
+    };
+    let cache = part("pivotCacheDefinition");
+    for wanted in [
+        concat!(
+            r#"containsDate="1" containsString="0" minDate="2024-01-15T00:00:00" "#,
+            r#"maxDate="2025-02-21T00:00:00" count="5"><d v="2024-01-15T00:00:00"/>"#
+        ),
+        concat!(
+            r#"<rangePr groupBy="months" startDate="2024-01-15T00:00:00" "#,
+            r#"endDate="2025-02-21T00:00:00"/><groupItems count="14">"#,
+            r#"<s v="&lt;1/15/2024"/><s v="Jan"/>"#
+        ),
+        concat!(
+            r#"<groupItems count="4"><s v="&lt;1/15/2024"/><s v="2024"/>"#,
+            r#"<s v="2025"/><s v="&gt;2/21/2025"/></groupItems>"#
+        ),
+    ] {
+        assert!(cache.contains(wanted), "{wanted}\n{cache}");
+    }
+    let table = part("pivotTables/pivotTable");
+    for count in [r#"<items count="15">"#, r#"<items count="5">"#] {
+        assert!(table.contains(count), "{count}\n{table}");
+    }
+
+    // In xlsb the same items, read back as dates.
+    let read = xlsb_round_trip(&book);
+    let field = &read.pivot_caches[0].fields[1];
+    assert_eq!(field.shared_items.len(), 5);
+    assert_eq!(field.shared_items[0], "2024-01-15T00:00:00");
 }

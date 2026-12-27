@@ -44,7 +44,7 @@ use crate::model::control::{CheckState, ControlKind, FormControl, ScrollValues};
 use crate::model::image::{Background, Image};
 use crate::model::{
     CellValue, ColumnRun, DrawingRef, ExternalBook, ExternalSheet, Pane, PanePosition, PaneState,
-    Selection, Spreadsheet, Worksheet,
+    Selection, SheetVisibility, Spreadsheet, Worksheet,
 };
 use crate::shared::codepage;
 use crate::shared::date::Epoch;
@@ -568,7 +568,7 @@ struct Reader<'a> {
     /// The style each `XF` became, filled as cells ask for them.
     style_ids: HashMap<u16, StyleId>,
     /// Name and stream position of each sheet, from `BOUNDSHEET`.
-    sheets: Vec<(String, usize)>,
+    sheets: Vec<(String, usize, SheetVisibility)>,
     /// The sheet of the last linked book whose cached cells the `CRN`
     /// records are giving, as the last `XCT` named it.
     cached_sheet: Option<usize>,
@@ -630,12 +630,13 @@ impl<'a> Reader<'a> {
         if let Some(xf) = normal.copied() {
             self.styles = StyleTable::from_styles(vec![self.style(&xf)]);
         }
-        self.context.sheets = self.sheets.iter().map(|(name, _)| name.clone()).collect();
+        self.context.sheets = self.sheets.iter().map(|(name, ..)| name.clone()).collect();
         self.defined_names();
         let sheets = std::mem::take(&mut self.sheets);
-        for (name, at) in sheets {
+        for (name, at, visibility) in sheets {
             self.shared.clear();
-            let sheet = self.sheet(&name, at)?;
+            let mut sheet = self.sheet(&name, at)?;
+            sheet.visibility = visibility;
             self.book.add_sheet(sheet)?;
         }
         self.iteration();
@@ -647,6 +648,7 @@ impl<'a> Reader<'a> {
     }
 
     /// The globals substream: strings, formats, the sheet list.
+    #[expect(clippy::too_many_lines, reason = "one arm per record")]
     fn globals(&mut self) -> Result<()> {
         let mut at = 0;
         let Some(bof) = record_at(self.stream, at) else {
@@ -707,7 +709,12 @@ impl<'a> Reader<'a> {
                 record::BOUNDSHEET => {
                     let position = u32_at(record.data, 0) as usize;
                     let name = short_string(record.data, 6, self.biff, self.codepage);
-                    self.sheets.push((name, position));
+                    let visibility = match record.data.get(4).map_or(0, |b| b & 3) {
+                        1 => SheetVisibility::Hidden,
+                        2 => SheetVisibility::VeryHidden,
+                        _ => SheetVisibility::Visible,
+                    };
+                    self.sheets.push((name, position, visibility));
                 }
                 record::FORMAT => {
                     let index = u16_at(record.data, 0);
@@ -796,7 +803,7 @@ impl<'a> Reader<'a> {
             let sheet = self
                 .sheets
                 .iter()
-                .position(|(known, _)| known == &name)
+                .position(|(known, ..)| known == &name)
                 .and_then(|i| u16::try_from(i).ok())
                 .unwrap_or(u16::MAX);
             self.context.externs.push((0, sheet, sheet));
@@ -872,6 +879,7 @@ impl<'a> Reader<'a> {
     }
 
     /// One sheet substream.
+    #[expect(clippy::too_many_lines, reason = "one arm per record")]
     fn sheet(&mut self, name: &str, start: usize) -> Result<Worksheet> {
         let mut sheet = Worksheet::new(name)?;
         let mut at = start;
@@ -879,6 +887,11 @@ impl<'a> Reader<'a> {
         if let Some(bof) = record_at(self.stream, at)
             && bof.id == record::BOF
         {
+            // A chart sheet: its cells are the cache of the chart's series.
+            // It stays as an empty sheet, for the references count it.
+            if u16_at(bof.data, 2) == 0x0020 {
+                return Ok(sheet);
+            }
             at = bof.next;
         }
         // `PANE` comes after `WINDOW2` and only says where the split is;
@@ -902,7 +915,10 @@ impl<'a> Reader<'a> {
                 record::MSODRAWING | record::OBJ | record::TXO => {
                     self.drawing_record(&mut drawing, &record, &mut at);
                 }
-                record::DIMENSION | record::BOF => {}
+                record::DIMENSION => {}
+                // A chart on the sheet is a substream of its own, with cells
+                // that are its series' cache and an `EOF` that is not ours.
+                record::BOF => at = after_substream(self.stream, at),
                 record::WINDOW2 => {
                     window = u16_at(record.data, 0);
                     let view = &mut sheet.view;
@@ -1866,6 +1882,23 @@ fn name_text(data: &[u8], biff: Biff, page: u16) -> String {
     format!("_xlnm.{builtin}")
 }
 
+/// Where the records go on after a substream whose `BOF` ends at `at`,
+/// those inside it included.
+fn after_substream(stream: &[u8], mut at: usize) -> usize {
+    let mut depth = 1;
+    while depth > 0
+        && let Some(record) = record_at(stream, at)
+    {
+        at = record.next;
+        match record.id {
+            record::BOF => depth += 1,
+            record::EOF => depth -= 1,
+            _ => {}
+        }
+    }
+    at
+}
+
 /// A `SUPBOOK` record: this workbook, an add-in, or another file with the
 /// names of its sheets. Another file is also a link of the workbook, the
 /// `ordinal`-th, whose cache the `CRN` records after it fill.
@@ -2345,6 +2378,45 @@ mod tests {
         data.extend_from_slice(&u16::try_from(tokens.len()).unwrap().to_le_bytes());
         data.extend_from_slice(tokens);
         data
+    }
+
+    #[cfg(feature = "write")]
+    /// A chart on a sheet is a substream inside the sheet's: the cells in it
+    /// are the cache of its series, and its `EOF` does not end the sheet.
+    #[test]
+    fn a_chart_on_a_sheet_neither_adds_cells_nor_ends_it() {
+        let mut globals = Vec::new();
+        push(&mut globals, record::BOF, &[0x00, 0x06, 0x05, 0x00]);
+        let boundsheet_at = globals.len() + 4;
+        // The byte after the position: a hidden sheet.
+        let boundsheet = [0, 0, 0, 0, 1, 0, 4, 0, b'M', b'a', b'i', b'n'];
+        push(&mut globals, record::BOUNDSHEET, &boundsheet);
+        push(&mut globals, record::EOF, &[]);
+        let start = u32::try_from(globals.len()).unwrap();
+        globals[boundsheet_at..boundsheet_at + 4].copy_from_slice(&start.to_le_bytes());
+
+        let number = |row: u8| {
+            let mut data = vec![row, 0, 0, 0, 0, 0];
+            data.extend_from_slice(&7.0f64.to_le_bytes());
+            data
+        };
+        push(&mut globals, record::BOF, &[0x00, 0x06, 0x10, 0x00]);
+        push(&mut globals, record::NUMBER, &number(0));
+        push(&mut globals, record::BOF, &[0x00, 0x06, 0x20, 0x00]);
+        push(&mut globals, record::NUMBER, &number(1));
+        push(&mut globals, record::EOF, &[]);
+        push(
+            &mut globals,
+            record::MERGEDCELLS,
+            &[1, 0, 4, 0, 5, 0, 0, 0, 1, 0],
+        );
+        push(&mut globals, record::EOF, &[]);
+
+        let book = read_xls_from(&crate::writer::ole::streams(&[("Workbook", &globals)])).unwrap();
+        let sheet = book.sheet(0).unwrap();
+        assert_eq!(sheet.iter().count(), 1);
+        assert_eq!(sheet.merges[0].to_string(), "A5:B6");
+        assert_eq!(sheet.visibility, SheetVisibility::Hidden);
     }
 
     /// A shared formula, an array formula and a defined name, the three

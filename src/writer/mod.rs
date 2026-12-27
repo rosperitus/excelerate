@@ -27,12 +27,63 @@ pub mod xlsb;
 pub mod xlsx;
 pub(crate) mod xmlesc;
 
+use crate::coordinate::CellRef;
+use crate::formula::eval::{Engine, Origin, recalculate, stored};
+use crate::model::{CellValue, Spreadsheet};
+
 pub use csv::{write_csv, write_csv_to};
 pub use html::{HtmlOptions, write_html, write_html_to};
 pub use ods::{write_ods, write_ods_to};
 pub use xls::{write_xls, write_xls_to};
 pub use xlsb::{write_xlsb, write_xlsb_to};
 pub use xlsx::{write_xlsx, write_xlsx_to};
+
+/// The results of formulas that have none stored, for the formats Excel opens
+/// without computing them.
+///
+/// A circular reference must not come out as `#REF!`: with iteration on Excel
+/// starts from the stored value, and an error goes round the cycle for good.
+struct Results<'a> {
+    engine: Engine<'a>,
+    /// The workbook after its cycles were iterated, if it asks for that.
+    iterated: Option<Spreadsheet>,
+}
+
+impl<'a> Results<'a> {
+    fn new(book: &'a Spreadsheet) -> Self {
+        let pending = || {
+            book.sheets().iter().any(|sheet| {
+                sheet
+                    .iter()
+                    .any(|(_, cell)| matches!(cell.value, CellValue::Formula { cached: None, .. }))
+            })
+        };
+        // ponytail: a copy of the whole workbook and a full pass over it, for
+        // one that iterates and was not recalculated before it was written.
+        let iterated = (iteration(book).is_some() && pending()).then(|| {
+            let mut copy = book.clone();
+            recalculate(&mut copy, None, &crate::progress::Options::default());
+            copy
+        });
+        Self {
+            engine: Engine::new(book).keeping_circular_values(),
+            iterated,
+        }
+    }
+
+    /// What the formula in cell `at` of sheet `sheet` comes to.
+    fn of(&mut self, sheet: usize, at: CellRef, formula: &str) -> CellValue {
+        let iterated = self.iterated.as_ref().and_then(|book| book.sheet(sheet));
+        if let Some(CellValue::Formula {
+            cached: Some(value),
+            ..
+        }) = iterated.and_then(|s| s.get(at)).map(|cell| &cell.value)
+        {
+            return (**value).clone();
+        }
+        stored(&self.engine.eval(Origin::new(sheet, at), formula))
+    }
+}
 
 /// Whether the workbook iterates circular references (`iterate` of
 /// `<calcPr>`), with Maximum Iterations - no more than Excel's ceiling, which

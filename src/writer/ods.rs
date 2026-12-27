@@ -181,6 +181,7 @@ fn content(book: &Spreadsheet) -> String {
         .map(crate::shared::palette::theme_colors)
         .unwrap_or_default();
     let fonts = run_fonts(book);
+    let mut results = super::Results::new(book);
     out.push_str("<office:automatic-styles>");
     for (index, style) in book.styles.all().iter().enumerate() {
         cell_style(index, style, &theme, &mut out);
@@ -231,7 +232,7 @@ fn content(book: &Spreadsheet) -> String {
         );
     }
     for (index, sheet) in book.sheets().iter().enumerate() {
-        table(book, sheet, index, &fonts, &mut out);
+        table(book, sheet, index, &fonts, &mut results, &mut out);
     }
     if !book.defined_names.is_empty() {
         out.push_str("<table:named-expressions>");
@@ -358,6 +359,7 @@ fn table(
     sheet: &Worksheet,
     index: usize,
     fonts: &[DiffFont],
+    results: &mut super::Results<'_>,
     out: &mut String,
 ) {
     let _ = write!(
@@ -422,7 +424,21 @@ fn table(
             } else {
                 "table:table-cell"
             };
-            cell(book, sheet, at, &names, fonts, tag, &mut element);
+            let result = match sheet.get(at).map(|c| &c.value) {
+                Some(CellValue::Formula {
+                    formula,
+                    cached: None,
+                }) => Some(results.of(index, at, formula)),
+                _ => None,
+            };
+            cell(
+                book,
+                sheet,
+                at,
+                (&names, fonts),
+                (tag, result),
+                &mut element,
+            );
             match &mut run {
                 Some((previous, count)) if *previous == element => *count += 1,
                 Some((previous, count)) => {
@@ -462,9 +478,8 @@ fn cell(
     book: &Spreadsheet,
     sheet: &Worksheet,
     at: CellRef,
-    names: &[String],
-    fonts: &[DiffFont],
-    tag: &str,
+    (names, fonts): (&[String], &[DiffFont]),
+    (tag, result): (&str, Option<CellValue>),
     out: &mut String,
 ) {
     let cell = sheet.get(at);
@@ -498,7 +513,13 @@ fn cell(
             (cached.as_deref().unwrap_or(&CellValue::Empty).clone(), None)
         }
         CellValue::Formula { formula, cached } => (
-            cached.as_deref().unwrap_or(&CellValue::Empty).clone(),
+            // A formula nobody computed comes with its result: Excel shows an
+            // ODS cell without one as empty, and does not compute it.
+            cached
+                .as_deref()
+                .cloned()
+                .or(result)
+                .unwrap_or(CellValue::Empty),
             Some(odf_formula::from_a1(formula, names)),
         ),
         other => (other.clone(), None),

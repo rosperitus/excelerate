@@ -22,7 +22,8 @@ use crate::model::pivot::{
     CacheField, DatePart, Grouping, PivotCache, PivotField, PivotForm, PivotSort, PivotTable,
 };
 use crate::model::{Spreadsheet, Worksheet};
-use crate::writer::pivot::{CacheFields, discrete_layout, expand_fields, item_order};
+use crate::shared::date::{self, Epoch};
+use crate::writer::pivot::{CacheFields, Values, discrete_layout, expand_fields, item_order};
 
 mod id {
     pub const BEGIN_PIVOT_CACHE_DEF: u16 = 179;
@@ -46,7 +47,9 @@ mod id {
     pub const BEGIN_PCD_FG_DISCRETE: u16 = 225;
     pub const END_PCD_FG_DISCRETE: u16 = 226;
     pub const PCDI_MISSING: u16 = 20;
+    pub const PCDI_NUMBER: u16 = 21;
     pub const PCDI_STRING: u16 = 24;
+    pub const PCDI_DATETIME: u16 = 25;
     pub const PCDI_INDEX: u16 = 26;
     pub const BEGIN_SX_VIEW: u16 = 280;
     pub const END_SX_VI: u16 = 281;
@@ -99,7 +102,7 @@ pub(super) fn sheet_parts(
         else {
             continue;
         };
-        let Some(part) = table_part(table, &book.pivot_caches[at]) else {
+        let Some(part) = table_part(table, &book.pivot_caches[at], book.epoch) else {
             continue;
         };
         let number = first + i;
@@ -125,7 +128,7 @@ pub(super) fn sheet_parts(
 
 /// A `pivotCacheDefinitionN.bin`: where the data comes from and the fields
 /// with their items, no records, refreshed when the file opens.
-pub(super) fn cache_part(cache: &PivotCache) -> Vec<u8> {
+pub(super) fn cache_part(cache: &PivotCache, epoch: Epoch) -> Vec<u8> {
     let mut out = Vec::new();
     // Created at level 6, refreshable from 3, as the xlsx writer says it.
     let mut body = vec![6, 3, 6];
@@ -162,7 +165,7 @@ pub(super) fn cache_part(cache: &PivotCache) -> Vec<u8> {
     record(&mut out, id::END_PCD_SRANGE, &[]);
     record(&mut out, id::END_PCD_SOURCE, &[]);
 
-    let fields = expand_fields(cache);
+    let fields = expand_fields(cache, epoch);
     record(&mut out, id::BEGIN_PCD_FIELDS, &u32_of(fields.fields.len()));
     for (at, field) in fields.fields.iter().enumerate() {
         // fSrcField: a column of the source, which a level field is not.
@@ -176,10 +179,19 @@ pub(super) fn cache_part(cache: &PivotCache) -> Vec<u8> {
         // A level field has no values of its own, so no table of items,
         // as Excel writes no `sharedItems` for it in xlsx.
         if !level {
-            items(&mut out, field);
+            match &fields.values[at] {
+                Some(values) => value_items(&mut out, values, epoch),
+                None => items(&mut out, field),
+            }
         }
         if let Some(grouping) = &field.grouping {
             group(&mut out, &fields, at, grouping);
+        } else if let Some(par) = fields.par_of(at) {
+            // Only where the level fields take their values.
+            let mut body = par.to_le_bytes().to_vec();
+            body.extend_from_slice(&(-1i32).to_le_bytes());
+            record(&mut out, id::BEGIN_PCD_FGROUP, &body);
+            record(&mut out, id::END_PCD_FGROUP, &[]);
         }
         record(&mut out, id::END_PCD_FIELD, &[]);
     }
@@ -220,6 +232,49 @@ fn items(out: &mut Vec<u8>, field: &CacheField) {
     record(out, id::END_PCD_FATBL, &[]);
 }
 
+/// The items of a field grouped by dates or spans, as the numbers they are:
+/// Excel repairs a file where a grouping stands over text. The flags are
+/// those of a cache Excel wrote.
+fn value_items(out: &mut Vec<u8>, values: &Values, epoch: Epoch) {
+    // fNumMinMaxValid, then a date column, or fNonDates and fNumField.
+    let mut flags = 0x0100 | if values.dates { 0x04u16 } else { 0x02 | 0x40 };
+    if !values.dates && values.whole() {
+        flags |= 0x80;
+    }
+    if values.items.contains(&None) {
+        // fTextEtcField and fHasBlankItem.
+        flags |= 0x01 | 0x10;
+    }
+    let mut body = flags.to_le_bytes().to_vec();
+    body.extend_from_slice(&u32_of(values.items.len()));
+    let (min, max) = values.bounds();
+    body.extend_from_slice(&min.to_le_bytes());
+    body.extend_from_slice(&max.to_le_bytes());
+    record(out, id::BEGIN_PCD_FATBL, &body);
+    for item in &values.items {
+        match item {
+            None => record(out, id::PCDI_MISSING, &[]),
+            Some(serial) if values.dates => {
+                let d =
+                    date::from_serial(*serial, epoch).unwrap_or(date::DateTime::date(1900, 1, 1));
+                let mut body = u16::try_from(d.year).unwrap_or(1900).to_le_bytes().to_vec();
+                body.extend_from_slice(&u16::try_from(d.month).unwrap_or(1).to_le_bytes());
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "a second is below sixty"
+                )]
+                let second = d.second as u8;
+                let byte = |n: u32| u8::try_from(n).unwrap_or(0);
+                body.extend_from_slice(&[byte(d.day), byte(d.hour), byte(d.minute), second]);
+                record(out, id::PCDI_DATETIME, &body);
+            }
+            Some(number) => record(out, id::PCDI_NUMBER, &number.to_le_bytes()),
+        }
+    }
+    record(out, id::END_PCD_FATBL, &[]);
+}
+
 /// A field's grouping, as the xlsx writer spells it in `<fieldGroup>`:
 /// `BrtBeginPCDFGroup` with the senior-most level field and the base, then
 /// the date part or the spans (`BrtBeginPCDFGRange`), or for a grouping of
@@ -251,12 +306,12 @@ fn group(out: &mut Vec<u8>, fields: &CacheFields<'_>, at: usize, grouping: &Grou
             DatePart::Quarters => 6,
             DatePart::Years => 7,
         };
-        // fAutoStart, fAutoEnd and fDates, as `<rangePr groupBy>` leaves
-        // the bounds to the data.
+        // fAutoStart, fAutoEnd and fDates: the bounds are the data's.
+        let (start, end) = fields.bounds_of(at, grouping);
         record(
             out,
             id::BEGIN_PCD_FG_RANGE,
-            &range(by, 0x07, (0.0, 0.0, 1.0)),
+            &range(by, 0x07, (start, end, 1.0)),
         );
         record(out, id::END_PCD_FG_RANGE, &[]);
     } else if !grouping.discrete.is_empty() {
@@ -266,15 +321,23 @@ fn group(out: &mut Vec<u8>, fields: &CacheFields<'_>, at: usize, grouping: &Grou
             record(out, id::PCDI_INDEX, &u32_of(x));
         }
         record(out, id::END_PCD_FG_DISCRETE, &[]);
-        record(out, id::BEGIN_PCD_FG_ITEMS, &u32_of(labels.len()));
-        for label in labels {
-            let mut body = Vec::new();
-            wide(&mut body, label);
-            record(out, id::PCDI_STRING, &body);
-        }
-        record(out, id::END_PCD_FG_ITEMS, &[]);
+        group_items(out, &labels);
+    }
+    if grouping.discrete.is_empty() {
+        group_items(out, fields.items_of(at));
     }
     record(out, id::END_PCD_FGROUP, &[]);
+}
+
+/// The groups' labels.
+fn group_items(out: &mut Vec<u8>, labels: &[impl AsRef<str>]) {
+    record(out, id::BEGIN_PCD_FG_ITEMS, &u32_of(labels.len()));
+    for label in labels {
+        let mut body = Vec::new();
+        wide(&mut body, label.as_ref());
+        record(out, id::PCDI_STRING, &body);
+    }
+    record(out, id::END_PCD_FG_ITEMS, &[]);
 }
 
 /// A `pivotTableN.bin`: the report's flags and names, where it sits, its
@@ -282,7 +345,7 @@ fn group(out: &mut Vec<u8>, fields: &CacheFields<'_>, at: usize, grouping: &Grou
 ///
 /// `None` for a report with no place on its sheet, which `check_pivots`
 /// refuses before anything is written.
-pub(super) fn table_part(table: &PivotTable, cache: &PivotCache) -> Option<Vec<u8>> {
+pub(super) fn table_part(table: &PivotTable, cache: &PivotCache, epoch: Epoch) -> Option<Vec<u8>> {
     let location = table.location?;
     let mut out = Vec::new();
     record(&mut out, id::BEGIN_SX_VIEW, &view(table));
@@ -303,7 +366,7 @@ pub(super) fn table_part(table: &PivotTable, cache: &PivotCache) -> Option<Vec<u
     record(&mut out, id::BEGIN_SX_LOCATION, &body);
     record(&mut out, id::END_SX_LOCATION, &[]);
 
-    let expanded = expand_fields(cache);
+    let expanded = expand_fields(cache, epoch);
     fields(&mut out, table, &expanded);
 
     for (list, begin, end, lines) in [
@@ -341,7 +404,7 @@ pub(super) fn table_part(table: &PivotTable, cache: &PivotCache) -> Option<Vec<u
         record(&mut out, lines[1], &[]);
     }
 
-    filters_and_values(&mut out, table, cache, &expanded);
+    filters_and_values(&mut out, table, &expanded);
 
     let style = &table.style;
     let mut flags = 0x02u16; // fLastColumn, as the xlsx writer has it.
@@ -366,28 +429,15 @@ pub(super) fn table_part(table: &PivotTable, cache: &PivotCache) -> Option<Vec<u
 }
 
 /// The page filters, each with its chosen item, then the values area.
-fn filters_and_values(
-    out: &mut Vec<u8>,
-    table: &PivotTable,
-    cache: &PivotCache,
-    expanded: &CacheFields<'_>,
-) {
+fn filters_and_values(out: &mut Vec<u8>, table: &PivotTable, expanded: &CacheFields<'_>) {
     if !table.page_fields.is_empty() {
         record(out, id::BEGIN_SX_PIS, &u32_of(table.page_fields.len()));
         for &field in &table.page_fields {
             // The chosen item by its place among the field's items, or all
             // of them.
-            let item = usize::try_from(field)
-                .ok()
-                .and_then(|f| {
-                    let model = table.fields.get(f)?;
-                    let wanted = model.page_item.as_deref()?;
-                    let shared = &cache.fields.get(f)?.shared_items;
-                    let at = item_order(Some(model), shared)
-                        .iter()
-                        .position(|&x| shared[x] == wanted)?;
-                    u32::try_from(at).ok()
-                })
+            let item = expanded
+                .page_item(table, field)
+                .and_then(|at| u32::try_from(at).ok())
                 .unwrap_or(0x0010_00FE);
             // A grouped field's filter sits on its senior-most level.
             let written = expanded.slots_of(field).first().copied().unwrap_or(field);
@@ -515,10 +565,7 @@ fn fields(out: &mut Vec<u8>, table: &PivotTable, expanded: &CacheFields<'_>) {
         }
         record(out, id::BEGIN_SX_VD, &body);
 
-        let shared = expanded
-            .fields
-            .get(at)
-            .map_or(&[][..], |f| &f.shared_items[..]);
+        let shared = expanded.items_of(at);
         let placed = axis[..3].iter().any(|a| *a);
         let items = shared.len() + usize::from(model.default_subtotal);
         if placed && items > 0 {

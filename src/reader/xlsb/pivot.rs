@@ -73,6 +73,7 @@ mod id {
     pub const PCDI_STRING: u16 = 24;
     pub const PCDI_DATETIME: u16 = 25;
     pub const PCDI_INDEX: u16 = 26;
+    pub const BEGIN_PCDI_RUN: u16 = 191;
     pub const BEGIN_PCD_FGROUP: u16 = 219;
     pub const BEGIN_PCD_FG_ITEMS: u16 = 221;
     pub const END_PCD_FG_ITEMS: u16 = 222;
@@ -108,6 +109,7 @@ const SUBTOTALS: [Subtotal; 11] = [
 /// A cache definition part: the source and the fields, and beside them each
 /// field's items as the report's indexes count them, a blank as `None`.
 /// The id is the workbook's, filled in by the caller.
+#[expect(clippy::too_many_lines, reason = "one arm per record")]
 fn cache_part(data: &[u8]) -> Cache {
     let mut cache = PivotCache::default();
     let mut raw: Vec<Vec<Option<String>>> = Vec::new();
@@ -198,6 +200,19 @@ fn cache_part(data: &[u8]) -> Cache {
                     list.push(value);
                 }
             }
+            // Items of one type in a row, which is how Excel writes them.
+            id::BEGIN_PCDI_RUN if in_group || in_items => {
+                for value in run(body) {
+                    if let (Some(field), Some(value), false) =
+                        (cache.fields.last_mut(), &value, in_group)
+                    {
+                        field.shared_items.push(value.clone());
+                    }
+                    if let Some(list) = raw.last_mut() {
+                        list.push(value);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -269,6 +284,33 @@ fn source(body: &[u8]) -> Option<CacheSource> {
         out.range = rfx(body, at);
     }
     Some(out)
+}
+
+/// The items of a `BrtBeginPCDIRun`: their type, their number, and the values
+/// one after another. A type no file at hand shows ends the list.
+fn run(body: &[u8]) -> Vec<Option<String>> {
+    let (Some(kind), Some(count)) = (u16_at(body, 0), u32_at(body, 2)) else {
+        return Vec::new();
+    };
+    let mut at = 6;
+    let mut out = Vec::new();
+    for _ in 0..count {
+        let Some(rest) = body.get(at..).filter(|r| !r.is_empty()) else {
+            break;
+        };
+        let (record, size) = match kind {
+            0x01 => (id::PCDI_NUMBER, 8),
+            0x02 => match wide_string(rest, 0) {
+                Some((_, end)) => (id::PCDI_STRING, end),
+                None => break,
+            },
+            0x20 => (id::PCDI_DATETIME, 8),
+            _ => break,
+        };
+        out.push(item(record, rest));
+        at += size;
+    }
+    out
 }
 
 /// A shared item as the xlsx file spells its `v`: text, a number, `1` or
@@ -445,4 +487,26 @@ fn indexes(body: &[u8]) -> Vec<i32> {
         .take(count)
         .map(|b| i32::from_le_bytes(*b))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run;
+
+    /// The runs of a cache Excel 2024 wrote: two dates, then two texts.
+    #[test]
+    fn a_run_lists_items_of_one_type() {
+        let dates = [
+            0x20, 0, 2, 0, 0, 0, 0xE8, 7, 1, 0, 15, 0, 0, 0, 0xE8, 7, 4, 0, 2, 0, 0, 0,
+        ];
+        let read: Vec<_> = run(&dates).into_iter().flatten().collect();
+        assert_eq!(read, ["2024-01-15T00:00:00", "2024-04-02T00:00:00"]);
+        let texts = [
+            2, 0, 2, 0, 0, 0, 1, 0, 0, 0, b'a', 0, 2, 0, 0, 0, b'b', 0, b'c', 0,
+        ];
+        let read: Vec<_> = run(&texts).into_iter().flatten().collect();
+        assert_eq!(read, ["a", "bc"]);
+        // A count the record does not hold up.
+        assert_eq!(run(&[1, 0, 0xFF, 0xFF, 0xFF, 0xFF]).len(), 0);
+    }
 }

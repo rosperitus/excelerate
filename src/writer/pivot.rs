@@ -11,11 +11,13 @@ use super::chart::{REL_NS, XML_DECL, part_text, relationships, rels_path, set_pa
 use super::image::{free_path, set_attribute};
 use super::xlsx::relative_target;
 use super::xmlesc::escape;
+use crate::edit::pivot::{group_labels, iso_serial, list_items};
 use crate::error::{Error, Result};
 use crate::model::pivot::{
     CacheField, Grouping, PivotCache, PivotField, PivotForm, PivotSort, PivotTable,
 };
 use crate::model::{Attachment, Spreadsheet};
+use crate::shared::date::{self, Epoch};
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
@@ -59,12 +61,52 @@ pub(super) fn prepare(book: Cow<'_, Spreadsheet>) -> Result<Cow<'_, Spreadsheet>
             }
         }
     }
-    let mut book = book.into_owned();
+    let mut book = list_grouped(book, |cache| !cache.is_unchanged()).into_owned();
     write_caches(&mut book);
     for index in 0..book.sheets().len() {
         write_tables(&mut book, index);
     }
     Ok(Cow::Owned(book))
+}
+
+/// The workbook with the items of every field grouped by dates or spans
+/// listed: their bounds go into the file, and a report nobody refreshed has
+/// none. A field whose source cannot be read stays as it is.
+pub(super) fn list_grouped(
+    book: Cow<'_, Spreadsheet>,
+    wanted: impl Fn(&PivotCache) -> bool,
+) -> Cow<'_, Spreadsheet> {
+    let mut empty = Vec::new();
+    for (at, cache) in book.pivot_caches.iter().enumerate() {
+        if !wanted(cache) {
+            continue;
+        }
+        let own = book
+            .sheets()
+            .iter()
+            .position(|s| s.pivot_tables.iter().any(|t| t.cache_id == cache.id));
+        for (i, field) in cache.fields.iter().enumerate() {
+            let Some(grouping) = field.grouping.as_ref().filter(|g| g.discrete.is_empty()) else {
+                continue;
+            };
+            let base = grouping
+                .parent
+                .and_then(|p| usize::try_from(p).ok())
+                .unwrap_or(i);
+            let unlisted = |f: &CacheField| f.shared_items.is_empty();
+            if cache.fields.get(base).is_some_and(unlisted) {
+                empty.push((at, own.unwrap_or(0), base));
+            }
+        }
+    }
+    if empty.is_empty() {
+        return book;
+    }
+    let mut book = book.into_owned();
+    for (cache, own, field) in empty {
+        let _ = list_items(&mut book, cache, own, field);
+    }
+    Cow::Owned(book)
 }
 
 fn claimed(tables: &[PivotTable], part: &str) -> bool {
@@ -97,6 +139,36 @@ fn write_caches(book: &mut Spreadsheet) {
             set_part(book, &path, Some(CACHE_TYPE), text);
             continue;
         }
+        // A source that only moved, or whose sheet was renamed, is the same
+        // cache with another address: its records still hold.
+        if let Some(read) = cache.origin.as_deref()
+            && let Some(range) = cache.source.range
+            && (
+                read.id,
+                &read.source.name,
+                &read.fields,
+                &read.definition_part,
+                read.slicer_id,
+            ) == (
+                cache.id,
+                &cache.source.name,
+                &cache.fields,
+                &cache.definition_part,
+                cache.slicer_id,
+            )
+        {
+            let mut attributes = vec![("ref", range.to_string())];
+            if let Some(sheet) = &cache.source.sheet {
+                attributes.push(("sheet", sheet.clone()));
+            }
+            let text = part_text(book, &cache.definition_part)
+                .and_then(|t| with_attributes(t, "worksheetSource", &attributes));
+            if let Some(text) = text {
+                let path = cache.definition_part.clone();
+                set_part(book, &path, Some(CACHE_TYPE), text);
+                continue;
+            }
+        }
         let mut path = cache.definition_part.clone();
         if path.is_empty() {
             path = free_path(book, "xl/pivotCache/pivotCacheDefinition", "xml");
@@ -109,7 +181,7 @@ fn write_caches(book: &mut Spreadsheet) {
             // The records went with the old definition.
             remove_with_relationships(book, &path);
         }
-        let text = render_cache(&book.pivot_caches[index]);
+        let text = render_cache(&book.pivot_caches[index], book.epoch);
         set_part(book, &path, Some(CACHE_TYPE), text);
     }
 }
@@ -154,6 +226,21 @@ fn write_tables(book: &mut Spreadsheet, index: usize) {
         else {
             continue;
         };
+        // A report that only moved keeps its part, the laid-out rows with it.
+        if let Some(origin) = &table.origin
+            && let Some(location) = table.location
+            && {
+                let mut read = (*origin.read).clone();
+                read.origin.clone_from(&table.origin);
+                read.location = table.location;
+                read == *table
+            }
+            && let Some(text) = part_text(book, &origin.part)
+                .and_then(|t| with_attributes(t, "location", &[("ref", location.to_string())]))
+        {
+            set_part(book, &origin.part, Some(TABLE_TYPE), text);
+            continue;
+        }
         let path = if let Some(origin) = &table.origin {
             origin.part.clone()
         } else {
@@ -166,7 +253,12 @@ fn write_tables(book: &mut Spreadsheet, index: usize) {
             }
             path
         };
-        set_part(book, &path, Some(TABLE_TYPE), render_table(table, &cache));
+        set_part(
+            book,
+            &path,
+            Some(TABLE_TYPE),
+            render_table(table, &cache, book.epoch),
+        );
         let base = path.rsplit_once('/').map_or("", |(dir, _)| dir);
         let rels = format!(
             concat!(
@@ -210,8 +302,8 @@ fn refresh_on_load(book: &mut Spreadsheet, path: &str) {
     set_part(book, path, Some(CACHE_TYPE), text);
 }
 
-fn render_cache(cache: &PivotCache) -> String {
-    let fields = expand_fields(cache);
+fn render_cache(cache: &PivotCache, epoch: Epoch) -> String {
+    let fields = expand_fields(cache, epoch);
     let mut s = format!(
         concat!(
             r#"{}<pivotCacheDefinition xmlns="{}" xmlns:r="{}" saveData="0" refreshOnLoad="1" "#,
@@ -256,14 +348,26 @@ fn render_cache(cache: &PivotCache) -> String {
                 s.push_str(r#"<sharedItems containsBlank="1"><m/></sharedItems>"#);
             } else {
                 s.push_str("<sharedItems");
-                if field.shared_items.iter().any(String::is_empty) {
+                let blank = field.shared_items.iter().any(String::is_empty);
+                let values = &fields.values[i];
+                if let Some(values) = values {
+                    value_flags(&mut s, values, blank, epoch);
+                } else if blank {
                     s.push_str(r#" containsBlank="1""#);
                 }
                 let _ = write!(s, r#" count="{}">"#, field.shared_items.len());
-                for item in &field.shared_items {
+                for (x, item) in field.shared_items.iter().enumerate() {
                     // A blank goes back as the `<m/>` it was read from.
                     if item.is_empty() {
                         s.push_str("<m");
+                    } else if let Some(value) = values
+                        .as_ref()
+                        .and_then(|v| Some((v.dates, v.items.get(x).copied()??)))
+                    {
+                        let _ = match value {
+                            (true, serial) => write!(s, r#"<d v="{}""#, iso(serial, epoch)),
+                            (false, number) => write!(s, r#"<n v="{number}""#),
+                        };
                     } else {
                         let _ = write!(s, r#"<s v="{}""#, escape(item));
                     }
@@ -276,7 +380,11 @@ fn render_cache(cache: &PivotCache) -> String {
             }
         }
         if let Some(grouping) = &field.grouping {
-            field_group(&mut s, &fields, i, grouping);
+            field_group(&mut s, &fields, i, (grouping, epoch));
+        } else if let Some(par) = fields.par_of(i) {
+            // Every part of the grouping is a level field; this one is only
+            // where they take their values.
+            let _ = write!(s, r#"<fieldGroup par="{par}"/>"#);
         }
         s.push_str("</cacheField>");
     }
@@ -296,6 +404,18 @@ fn with_slicer_id(text: &str, id: u32) -> String {
         Some(at) => format!("{}{ext}{}", &text[..at], &text[at..]),
         None => format!("{}<extLst>{ext}</extLst>{}", &text[..close], &text[close..]),
     }
+}
+
+/// A part's text with these attributes on its first `name` element; `None`
+/// when it has no such element under that name.
+fn with_attributes(text: &str, name: &str, attributes: &[(&str, String)]) -> Option<String> {
+    let start = text.find(&format!("<{name} "))?;
+    let end = start + text[start..].find('>')?;
+    let mut tag = text[start..end].to_owned();
+    for (key, value) in attributes {
+        tag = set_attribute(&tag, key, value);
+    }
+    Some(format!("{}{tag}{}", &text[..start], &text[end..]))
 }
 
 /// The `<ext>` naming a cache's id for slicers.
@@ -332,9 +452,105 @@ pub(super) struct CacheFields<'a> {
     /// For each field of the model, the fields the file lists for it: the
     /// level fields senior first, then the field itself.
     slots: Vec<Vec<i32>>,
+    /// For each field grouped by dates or spans, by itself or through its
+    /// levels, its items as the numbers they are.
+    pub(super) values: Vec<Option<Values>>,
+    /// The `groupItems` of each field grouped that way, and what a report's
+    /// items point at then in place of the shared ones.
+    labels: Vec<Vec<String>>,
 }
 
-pub(super) fn expand_fields(cache: &PivotCache) -> CacheFields<'_> {
+/// The items of a grouped field, a blank as `None`. Excel takes the bounds of
+/// a grouping from them and repairs a file where they are text.
+pub(super) struct Values {
+    /// Whether the numbers are dates.
+    pub(super) dates: bool,
+    pub(super) items: Vec<Option<f64>>,
+}
+
+impl Values {
+    /// The items as numbers, unless one of them is neither that nor blank.
+    fn of(field: &CacheField, dates: bool, epoch: Epoch) -> Option<Self> {
+        let items = field.shared_items.iter().map(|text| {
+            if text.is_empty() {
+                return Some(None);
+            }
+            let number = text.parse::<f64>().ok().filter(|n| n.is_finite());
+            Some(Some(number.or_else(|| iso_serial(text, epoch))?))
+        });
+        let items = items.collect::<Option<Vec<_>>>()?;
+        Some(Self { dates, items })
+    }
+
+    /// The least and the greatest item.
+    fn extent(&self) -> Option<(f64, f64)> {
+        self.items.iter().flatten().fold(None, |found, &n| {
+            let (min, max) = found.unwrap_or((n, n));
+            Some((n.min(min), n.max(max)))
+        })
+    }
+
+    /// The bounds the file gives: of dates, the first day and the day after
+    /// the last one.
+    pub(super) fn bounds(&self) -> (f64, f64) {
+        let (min, max) = self.extent().unwrap_or((1.0, 1.0));
+        if self.dates {
+            (min.floor(), max.floor() + 1.0)
+        } else {
+            (min, max)
+        }
+    }
+
+    pub(super) fn whole(&self) -> bool {
+        self.items.iter().flatten().all(|n| n.fract() == 0.0)
+    }
+}
+
+/// A date as a cache spells it.
+fn iso(serial: f64, epoch: Epoch) -> String {
+    let d = date::from_serial(serial, epoch).unwrap_or(date::DateTime::date(1900, 1, 1));
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+        d.year,
+        d.month,
+        d.day,
+        d.hour,
+        d.minute,
+        d.second.floor()
+    )
+}
+
+/// What `<sharedItems>` says of dates or numbers.
+fn value_flags(s: &mut String, values: &Values, blank: bool, epoch: Epoch) {
+    // A blank among them counts as a mix, which is what the first says no to.
+    if !blank {
+        s.push_str(r#" containsSemiMixedTypes="0""#);
+    }
+    if values.dates {
+        s.push_str(r#" containsNonDate="0" containsDate="1""#);
+    }
+    s.push_str(r#" containsString="0""#);
+    if blank {
+        s.push_str(r#" containsBlank="1""#);
+    }
+    let (min, max) = values.bounds();
+    let _ = if values.dates {
+        let (min, max) = (iso(min, epoch), iso(max, epoch));
+        write!(s, r#" minDate="{min}" maxDate="{max}""#)
+    } else {
+        let whole = if values.whole() {
+            r#" containsInteger="1""#
+        } else {
+            ""
+        };
+        write!(
+            s,
+            r#" containsNumber="1"{whole} minValue="{min}" maxValue="{max}""#
+        )
+    };
+}
+
+pub(super) fn expand_fields(cache: &PivotCache, epoch: Epoch) -> CacheFields<'_> {
     let mut fields: Vec<Cow<'_, CacheField>> = cache.fields.iter().map(Cow::Borrowed).collect();
     let mut slots: Vec<Vec<i32>> = (0..cache.fields.len())
         .map(|i| i32::try_from(i).map(|i| vec![i]).unwrap_or_default())
@@ -361,8 +577,16 @@ pub(super) fn expand_fields(cache: &PivotCache) -> CacheFields<'_> {
             };
             let index = i32::try_from(fields.len()).unwrap_or(i32::MAX);
             level_fields.insert(0, index);
+            // A second grouped field has a "Years2": no two fields share a
+            // name.
+            let mut name = part.field_name().to_owned();
+            let mut n = 2;
+            while fields.iter().any(|f| f.name.eq_ignore_ascii_case(&name)) {
+                name = format!("{}{n}", part.field_name());
+                n += 1;
+            }
             fields.push(Cow::Owned(CacheField {
-                name: part.field_name().into(),
+                name,
                 number_format: Some(0),
                 shared_items: Vec::new(),
                 missing_items: Vec::new(),
@@ -378,14 +602,65 @@ pub(super) fn expand_fields(cache: &PivotCache) -> CacheFields<'_> {
         }
         slots[i] = level_fields;
     }
-    CacheFields {
+    let mut out = CacheFields {
+        values: fields.iter().map(|_| None).collect(),
+        labels: vec![Vec::new(); fields.len()],
         fields,
         generated,
         slots,
+    };
+    for at in 0..out.fields.len() {
+        let field = &out.fields[at];
+        let Some(grouping) = field.grouping.as_ref().filter(|g| g.discrete.is_empty()) else {
+            continue;
+        };
+        let base = grouping
+            .parent
+            .and_then(|p| usize::try_from(p).ok())
+            .unwrap_or(at);
+        let Some(source) = out.fields.get(base) else {
+            continue;
+        };
+        let values = Values::of(source, !grouping.parts.is_empty(), epoch);
+        let bounds = values.as_ref().map_or((1.0, 2.0), Values::bounds);
+        out.labels[at] = group_labels(grouping, bounds, epoch);
+        out.values[base] = values;
     }
+    out
 }
 
 impl CacheFields<'_> {
+    /// The items a report's field counts: the groups of a grouped field, the
+    /// shared items of any other.
+    pub(super) fn items_of(&self, at: usize) -> &[String] {
+        match self.labels.get(at) {
+            Some(labels) if !labels.is_empty() => labels,
+            _ => self.fields.get(at).map_or(&[], |f| &f.shared_items),
+        }
+    }
+
+    /// The bounds a date grouping at `at` gives its base's items.
+    pub(super) fn bounds_of(&self, at: usize, grouping: &Grouping) -> (f64, f64) {
+        let base = grouping
+            .parent
+            .and_then(|p| usize::try_from(p).ok())
+            .unwrap_or(at);
+        let values = self.values.get(base).and_then(Option::as_ref);
+        values.map_or((1.0, 2.0), Values::bounds)
+    }
+
+    /// Which item the page filter on the model's field `field` shows, among
+    /// those of the field it is written on, a grouping's senior-most level.
+    pub(super) fn page_item(&self, table: &PivotTable, field: i32) -> Option<usize> {
+        let model = table.fields.get(usize::try_from(field).ok()?)?;
+        let wanted = model.page_item.as_deref()?;
+        let written = self.slots_of(field).first().copied().unwrap_or(field);
+        let items = self.items_of(usize::try_from(written).ok()?);
+        item_order(Some(model), items)
+            .iter()
+            .position(|&x| items[x] == wanted)
+    }
+
     /// The fields the file lists for one field of the model; an index that
     /// is not a field, such as the values field's `-2`, stands for itself.
     pub(super) fn slots_of(&self, x: i32) -> Cow<'_, [i32]> {
@@ -400,7 +675,8 @@ impl CacheFields<'_> {
     /// senior ones last. A level field itself points at none.
     pub(super) fn par_of(&self, at: usize) -> Option<i32> {
         let own = u32::try_from(at).ok()?;
-        if self.fields.get(at)?.grouping.as_ref()?.parent.is_some() {
+        let grouping = self.fields.get(at)?.grouping.as_ref();
+        if grouping.is_some_and(|g| g.parent.is_some()) {
             return None;
         }
         (0..self.fields.len())
@@ -426,7 +702,12 @@ impl CacheFields<'_> {
 /// The `<fieldGroup>` of one field: `base` names the field whose values the
 /// levels come from - the field itself when the grouping rides it - and
 /// `par`, on a base field, the senior-most level field of its grouping.
-fn field_group(s: &mut String, fields: &CacheFields<'_>, at: usize, grouping: &Grouping) {
+fn field_group(
+    s: &mut String,
+    fields: &CacheFields<'_>,
+    at: usize,
+    (grouping, epoch): (&Grouping, Epoch),
+) {
     let base = grouping
         .parent
         .unwrap_or_else(|| u32::try_from(at).unwrap_or(u32::MAX));
@@ -446,9 +727,24 @@ fn field_group(s: &mut String, fields: &CacheFields<'_>, at: usize, grouping: &G
             range.start, range.end, range.interval
         );
     } else if let Some(finest) = grouping.parts.iter().copied().max() {
-        let _ = write!(s, r#"<rangePr groupBy="{}"/>"#, finest.as_str());
+        let (start, end) = fields.bounds_of(at, grouping);
+        let _ = write!(
+            s,
+            r#"<rangePr groupBy="{}" startDate="{}" endDate="{}"/>"#,
+            finest.as_str(),
+            iso(start, epoch),
+            iso(end, epoch)
+        );
     } else if !grouping.discrete.is_empty() {
         discrete_groups(s, fields, grouping);
+    }
+    let labels = &fields.labels[at];
+    if !labels.is_empty() {
+        let _ = write!(s, r#"<groupItems count="{}">"#, labels.len());
+        for label in labels {
+            let _ = write!(s, r#"<s v="{}"/>"#, escape(label));
+        }
+        s.push_str("</groupItems>");
     }
     s.push_str("</fieldGroup>");
 }
@@ -499,8 +795,8 @@ pub(super) fn discrete_layout<'a>(
 }
 
 #[expect(clippy::too_many_lines, reason = "the part in schema order")]
-fn render_table(table: &PivotTable, cache: &PivotCache) -> String {
-    let fields = expand_fields(cache);
+fn render_table(table: &PivotTable, cache: &PivotCache, epoch: Epoch) -> String {
+    let fields = expand_fields(cache, epoch);
     let mut s = format!(
         r#"{}<pivotTableDefinition xmlns="{}" name="{}" cacheId="{}" dataCaption="Values" updatedVersion="6" minRefreshableVersion="3" createdVersion="6""#,
         XML_DECL,
@@ -562,15 +858,7 @@ fn render_table(table: &PivotTable, cache: &PivotCache) -> String {
             let _ = write!(s, r#"<pageField fld="{written}""#);
             // The item's index is its place among the field's items, in the
             // order `render_fields` lists them.
-            let at = usize::try_from(fld).ok().and_then(|f| {
-                let model = table.fields.get(f)?;
-                let wanted = model.page_item.as_deref()?;
-                let shared = &cache.fields.get(f)?.shared_items;
-                item_order(Some(model), shared)
-                    .iter()
-                    .position(|&x| shared[x] == wanted)
-            });
-            if let Some(at) = at {
+            if let Some(at) = fields.page_item(table, fld) {
                 let _ = write!(s, r#" item="{at}""#);
             }
             s.push_str(r#" hier="-1"/>"#);
@@ -702,15 +990,18 @@ fn render_fields(s: &mut String, table: &PivotTable, fields: &CacheFields<'_>) {
         if let Some(sort) = model.map(|f| f.sort).filter(|&s| s != PivotSort::Manual) {
             let _ = write!(s, r#" sortType="{}""#, sort.as_str());
         }
-        let shared = field.shared_items.len();
-        let items = shared + usize::from(model.is_some_and(|f| f.default_subtotal));
+        let listed = fields.items_of(i);
+        let shared = listed.len();
+        // Without `defaultSubtotal="0"` the field has a subtotal, and Excel
+        // wants the item that stands for it.
+        let items = shared + usize::from(model.is_none_or(|f| f.default_subtotal));
         let hidden = model.map_or(&[][..], |f| f.hidden_items.as_slice());
         // A field off the report lists its items when some are unticked, as
         // Excel writes the field a slicer filters.
         if (axis.is_some() || !hidden.is_empty()) && items > 0 {
             let _ = write!(s, r#"><items count="{items}">"#);
-            for x in item_order(model, &field.shared_items) {
-                let item = &field.shared_items[x];
+            for x in item_order(model, listed) {
+                let item = &listed[x];
                 s.push_str("<item");
                 if hidden.iter().any(|h| h.eq_ignore_ascii_case(item)) {
                     s.push_str(r#" h="1""#);

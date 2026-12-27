@@ -16,7 +16,7 @@ mod flash;
 mod new_slicer;
 mod outline;
 mod paste;
-mod pivot;
+pub(crate) mod pivot;
 mod range;
 mod series;
 mod sheet;
@@ -609,12 +609,37 @@ fn apply(book: &mut Spreadsheet, sheet: usize, shift: &Shift) -> Result<()> {
         }
     }
 
+    move_pivot_sources(book, sheet, &title, shift);
+
     let Some(target) = book.sheet_mut(sheet) else {
         return Ok(());
     };
+    for table in &mut target.pivot_tables {
+        if let Some(moved) = table.location.and_then(range) {
+            table.location = Some(moved);
+        }
+    }
     move_cells(target, shift);
     move_furniture(target, shift);
     Ok(())
+}
+
+/// Moves the ranges pivot caches read, as a reference to them would move. One
+/// removed whole is left as it was: a cache has no way to say `#REF!`.
+fn move_pivot_sources(book: &mut Spreadsheet, sheet: usize, title: &str, shift: &Shift) {
+    // A source without a sheet is on the sheet of its report.
+    let own: Vec<u32> = book.sheet(sheet).map_or_else(Vec::new, |s| {
+        s.pivot_tables.iter().map(|t| t.cache_id).collect()
+    });
+    for cache in &mut book.pivot_caches {
+        let here = match &cache.source.sheet {
+            Some(name) => name.eq_ignore_ascii_case(title),
+            None => own.contains(&cache.id),
+        };
+        if here && let Some(moved) = cache.source.range.and_then(|r| shift.range(r)) {
+            cache.source.range = Some(moved);
+        }
+    }
 }
 
 /// Moves the cells themselves, dropping what the edit removed.
@@ -922,6 +947,14 @@ pub fn rename_sheet(book: &mut Spreadsheet, sheet: usize, to: &str) -> Result<()
             {
                 to.clone_into(&mut table.sheet);
             }
+        }
+    }
+    // So does a pivot cache name the sheet of its source.
+    for cache in &mut book.pivot_caches {
+        if let Some(sheet) = cache.source.sheet.as_mut()
+            && sheet.eq_ignore_ascii_case(&from)
+        {
+            to.clone_into(sheet);
         }
     }
     // A pivot chart names its report by sheet, and Excel renames it there too.

@@ -34,8 +34,6 @@ mod pivot;
 use super::xls_formula::{self, Compiled, Links, Place};
 use super::xmlesc::escape;
 use crate::error::{Error, Result};
-use crate::formula::eval::{Engine, Origin};
-use crate::formula::value::Value as FormulaValue;
 use crate::model::{
     CellValue, PanePosition, PaneState, Selection, SheetVisibility, Spreadsheet, TextRun, Worksheet,
 };
@@ -466,7 +464,7 @@ pub fn write_xlsb_to_with<W: Write + Seek>(
             super::chart::prepare(book)?,
         )?)),
     )));
-    let prepared = super::properties::prepare(prepared);
+    let prepared = super::pivot::list_grouped(super::properties::prepare(prepared), |_| true);
     let book: &Spreadsheet = &prepared;
     check_pivots(book)?;
     let plan = Plan::new(book, threads);
@@ -499,7 +497,7 @@ pub fn write_xlsb_to_with<W: Write + Seek>(
     for (i, cache) in book.pivot_caches.iter().enumerate() {
         parts.push((
             format!("xl/pivotCache/pivotCacheDefinition{}.bin", i + 1),
-            pivot::cache_part(cache),
+            pivot::cache_part(cache, book.epoch),
         ));
     }
     // Tables and pivot tables are numbered across the workbook, sheet after
@@ -673,7 +671,7 @@ impl Plan {
     /// several threads first. A batch at a time, not the whole book: the
     /// trees of 650,000 formulas held at once are a gigabyte.
     fn cells(&mut self, book: &Spreadsheet, styles: &mut StylePlan, threads: usize) {
-        let mut engine = Engine::new(book);
+        let mut results = super::Results::new(book);
         let mut cells = book
             .sheets()
             .iter()
@@ -698,7 +696,7 @@ impl Plan {
                     CellValue::Formula { formula, cached } => {
                         let value = match cached {
                             Some(cached) => (**cached).clone(),
-                            None => from_formula(engine.eval(Origin::new(index, at), formula)),
+                            None => results.of(index, at, formula),
                         };
                         let compiled = tree.and_then(|expr| {
                             xls_formula::compile(&expr, Place::Cell(index), &mut self.links)
@@ -793,9 +791,7 @@ impl Plan {
         for name in &book.defined_names {
             let compiled = crate::formula::parser::parse(&name.formula)
                 .ok()
-                .and_then(|expr| {
-                    xls_formula::compile(&expr, Place::Name(name.sheet), &mut plan.links)
-                });
+                .and_then(|expr| xls_formula::compile_name(&expr, name.sheet, &mut plan.links));
             plan.names.push(compiled);
         }
         plan.styles = styles;
@@ -1071,23 +1067,6 @@ fn rich(runs: &[TextRun], base: &Font, mut font_index: impl FnMut(&Font) -> u16)
         text.push_str(&run.text);
     }
     Pooled { text, runs: starts }
-}
-
-/// A computed result as a cell value.
-fn from_formula(value: FormulaValue) -> CellValue {
-    match value {
-        FormulaValue::Number(n) => CellValue::Number(n),
-        FormulaValue::Text(t) => CellValue::Text(t.into()),
-        FormulaValue::Bool(b) => CellValue::Bool(b),
-        FormulaValue::Error(e) => CellValue::Error(e),
-        FormulaValue::Lambda(_) => CellValue::Error(crate::error::CellError::Calc),
-        FormulaValue::Array(rows) => rows
-            .first()
-            .and_then(|line| line.first())
-            .cloned()
-            .map_or(CellValue::Empty, from_formula),
-        FormulaValue::Blank => CellValue::Empty,
-    }
 }
 
 /// The style tables: each cell style split into the pieces the format keeps

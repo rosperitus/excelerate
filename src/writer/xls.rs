@@ -35,11 +35,13 @@
 use super::xls_drawing::Art;
 use super::xls_formula::{self, Compiled, Links, Place};
 use crate::error::{Error, Result};
-use crate::formula::eval::{Engine, Origin};
-use crate::formula::value::Value as FormulaValue;
-use crate::model::{CellValue, PanePosition, PaneState, SheetView, Spreadsheet, Worksheet};
+use crate::model::{
+    CellValue, Orientation, PanePosition, PaneState, SheetView, SheetVisibility, Spreadsheet,
+    Worksheet,
+};
 use crate::shared::date::Epoch;
 use crate::shared::palette;
+use crate::style::format::builtin_code;
 use crate::style::{
     BorderStyle, Color, DiagonalDirection, HorizontalAlign, NumberFormat, Pattern, ProtectionState,
     Script, Style, VerticalAlign,
@@ -92,8 +94,7 @@ fn workbook_stream(book: &Spreadsheet) -> Result<Vec<u8>> {
     if book.sheets().is_empty() {
         return Err(Error::Xls("a workbook needs at least one sheet".to_owned()));
     }
-    let mut engine = Engine::new(book);
-    let mut plan = Plan::new(book, &mut engine);
+    let mut plan = Plan::new(book);
 
     // The sheets are built first: the globals name where each one starts, and
     // that is only known once the globals have their own length.
@@ -165,11 +166,14 @@ struct Plan {
     iteration: Option<(u16, f64)>,
     /// The pictures and form controls.
     art: Art,
+    /// The sheets whose tabs are selected.
+    selected: Vec<usize>,
 }
 
 impl Plan {
     /// Walks the workbook once, collecting what the globals have to declare.
-    fn new(book: &Spreadsheet, engine: &mut Engine<'_>) -> Self {
+    fn new(book: &Spreadsheet) -> Self {
+        let mut results = super::Results::new(book);
         let mut plan = Self {
             palette: Colors::plan(book),
             fonts: Vec::new(),
@@ -194,6 +198,9 @@ impl Plan {
             boundsheet_offsets: Vec::new(),
             iteration: super::iteration(book),
             art: Art::default(),
+            selected: (0..book.sheets().len())
+                .filter(|&i| book.sheet(i).is_some_and(|s| is_selected(book, i, s)))
+                .collect(),
         };
         for style in book.styles.all() {
             plan.font_of.push(plan_font(&mut plan.fonts, &style.font));
@@ -213,7 +220,7 @@ impl Plan {
                     CellValue::Formula { formula, cached } => {
                         let value = match cached {
                             Some(cached) => (**cached).clone(),
-                            None => from_formula(engine.eval(Origin::new(index, at), formula)),
+                            None => results.of(index, at, formula),
                         };
                         plan.resolved.insert((index, at), value.clone());
                         let compiled =
@@ -259,9 +266,7 @@ impl Plan {
         for name in &book.defined_names {
             let compiled = crate::formula::parser::parse(&name.formula)
                 .ok()
-                .and_then(|expr| {
-                    xls_formula::compile(&expr, Place::Name(name.sheet), &mut plan.links)
-                });
+                .and_then(|expr| xls_formula::compile_name(&expr, name.sheet, &mut plan.links));
             plan.names.push(compiled);
         }
         plan
@@ -295,6 +300,59 @@ impl Plan {
         (text, starts)
     }
 
+    /// What the globals hold before the fonts. None of it says anything about
+    /// this workbook but the window and the base date; the grammar of the
+    /// substream (MS-XLS 2.1.7.20.3) makes every record obligatory, and Excel
+    /// 2024 offered to repair a file without them.
+    fn preamble(&self, book: &Spreadsheet, out: &mut Vec<u8>) {
+        const ZERO: &[u8] = &[0, 0];
+        const ONE: &[u8] = &[1, 0];
+        // The strings are Unicode, which is what this code page says.
+        const UNICODE: &[u8] = &0x04B0u16.to_le_bytes();
+        record(out, 0x00E1, UNICODE); // INTERFACEHDR
+        record(out, 0x00C1, ZERO); // MMS
+        record(out, 0x00E2, &[]); // INTERFACEEND
+        // WRITEACCESS: two spaces say no user is named, spaces to the end.
+        let mut user = vec![b' '; 112];
+        user[..3].copy_from_slice(&[2, 0, 0]);
+        record(out, 0x005C, &user);
+        record(out, 0x0042, UNICODE); // CODEPAGE
+        record(out, 0x0161, ZERO); // DSF
+        // RRTABID: the id of each sheet.
+        let ids = (1..=u16::MAX).take(book.sheets().len().min(MAX_PAYLOAD / 2));
+        record(
+            out,
+            0x013D,
+            &ids.flat_map(u16::to_le_bytes).collect::<Vec<u8>>(),
+        );
+        // WINDOWPROTECT, PROTECT, PASSWORD, PROT4REV, PROT4REVPASS.
+        for id in [0x0019, 0x0012, 0x0013, 0x01AF, 0x01BC] {
+            record(out, id, ZERO);
+        }
+        // WINDOW1: place and size in twips, scroll bars and tabs shown, the
+        // sheet on top, the first tab, one tab selected, the tabs' share.
+        let word = |n: usize| u16::try_from(n).unwrap_or(0);
+        let window = [
+            360,
+            315,
+            15360,
+            8250,
+            0x0038,
+            word(book.active_index()),
+            0,
+            word(self.selected.len()),
+            600,
+        ];
+        record(out, 0x003D, &window.map(u16::to_le_bytes).concat());
+        record(out, 0x0040, ZERO); // BACKUP
+        record(out, 0x008D, ZERO); // HIDEOBJ
+        let mode = u16::from(book.epoch == Epoch::Mac1904);
+        record(out, 0x0022, &mode.to_le_bytes()); // DATEMODE
+        record(out, 0x000E, ONE); // PRECISION, the full one
+        record(out, 0x01B7, ZERO); // REFRESHALL
+        record(out, 0x00DA, ZERO); // BOOKBOOL
+    }
+
     /// The globals substream, up to but not including its `EOF`.
     fn globals(&mut self, book: &Spreadsheet) -> Vec<u8> {
         let mut out = Vec::new();
@@ -304,19 +362,20 @@ impl Plan {
             &[
                 0x00, 0x06, // BIFF8
                 0x05, 0x00, // the globals substream
-                0xBB, 0x0D, 0xCC, 0x07, // build and year, as Excel writes them
-                0xC9, 0x80, 0x00, 0x00, 0x06, 0x06, 0x00, 0x00,
+                0xF2, 0x15, 0xCC, 0x07, // build and year, as Excel 2000 writes them
+                0xC9, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00,
             ],
         );
-        // The strings are Unicode, which is what this code page says.
-        record(&mut out, 0x0042, &0x04B0u16.to_le_bytes());
-        let mode = u16::from(book.epoch == Epoch::Mac1904);
-        record(&mut out, 0x0022, &mode.to_le_bytes());
+        self.preamble(book, &mut out);
 
         for font in &self.fonts {
             record(&mut out, 0x0031, &font_record(font, &self.palette));
         }
-        for (index, code) in &self.formats {
+        // The eight formats with a currency or a dash that Excel spells out in
+        // every file, in its order.
+        let fixed = [5, 6, 7, 8, 42, 41, 44, 43].map(|id| (id, builtin_code(id)));
+        let own = self.formats.iter().map(|(id, code)| (*id, code.as_str()));
+        for (index, code) in fixed.into_iter().chain(own) {
             let mut data = index.to_le_bytes().to_vec();
             data.extend_from_slice(&unicode_string(code));
             record(&mut out, 0x041E, &data);
@@ -349,15 +408,22 @@ impl Plan {
             }
             record(&mut out, 0x0092, &data);
         }
+        record(&mut out, 0x0160, &[0, 0]); // USESELFS
 
         for sheet in book.sheets() {
-            let mut data = vec![0, 0, 0, 0, 0, 0];
+            let state = match sheet.visibility {
+                SheetVisibility::Visible => 0,
+                SheetVisibility::Hidden => 1,
+                SheetVisibility::VeryHidden => 2,
+            };
+            let mut data = vec![0, 0, 0, 0, state, 0];
             data.extend_from_slice(&short_string(sheet.title()));
             // The position sits four bytes past the record's own header, and
             // is patched once the globals are complete.
             self.boundsheet_offsets.push(out.len() + 4);
             record(&mut out, 0x0085, &data);
         }
+        record(&mut out, 0x008C, &[1, 0, 1, 0]); // COUNTRY
         self.links_and_names(book, &mut out);
         self.art.group(book, &mut out);
         self.shared_strings(&mut out);
@@ -410,16 +476,34 @@ impl Plan {
             first.extend_from_slice(&self.string_uses.to_le_bytes());
             first.extend_from_slice(&unique.to_le_bytes());
         }
-        for (text, runs) in &self.strings {
-            write_sst_string(&mut chunks, text, runs);
+        let mut places = Vec::new();
+        // Excel finds a string through `EXTSST`, which says where each set of
+        // this many starts.
+        let set = (self.strings.len() / 128 + 1).max(8);
+        for (i, (text, runs)) in self.strings.iter().enumerate() {
+            let place = write_sst_string(&mut chunks, text, runs);
+            if i % set == 0 {
+                places.push(place);
+            }
         }
-        let mut chunks = chunks.into_iter();
-        if let Some(first) = chunks.next() {
-            record(out, 0x00FC, &first);
+        let mut starts = Vec::with_capacity(chunks.len());
+        for (i, chunk) in chunks.iter().enumerate() {
+            starts.push(out.len());
+            record(out, if i == 0 { 0x00FC } else { 0x003C }, chunk);
         }
-        for chunk in chunks {
-            record(out, 0x003C, &chunk);
+        let mut index = u16::try_from(set)
+            .unwrap_or(u16::MAX)
+            .to_le_bytes()
+            .to_vec();
+        for (chunk, offset) in places {
+            // From the start of the stream, then from the start of the record.
+            let offset = offset + 4;
+            let at = starts.get(chunk).map_or(0, |start| start + offset);
+            index.extend_from_slice(&u32::try_from(at).unwrap_or(0).to_le_bytes());
+            index.extend_from_slice(&u16::try_from(offset).unwrap_or(0).to_le_bytes());
+            index.extend_from_slice(&[0, 0]);
         }
+        record(out, 0x00FF, &index);
     }
 }
 
@@ -451,26 +535,6 @@ fn plan_format(formats: &mut Vec<(u16, String)>, style: &Style) -> u16 {
     }
 }
 
-/// One formula result as a cell value.
-fn from_formula(value: FormulaValue) -> CellValue {
-    match value {
-        FormulaValue::Number(n) => CellValue::Number(n),
-        FormulaValue::Text(t) => CellValue::Text(t.into()),
-        FormulaValue::Bool(b) => CellValue::Bool(b),
-        FormulaValue::Error(e) => CellValue::Error(e),
-        // A cell cannot hold a function; Excel shows `#CALC!`.
-        FormulaValue::Lambda(_) => CellValue::Error(crate::error::CellError::Calc),
-        // An array shows its top-left value, as everywhere else a cell holds
-        // one value and the format has no spill.
-        FormulaValue::Array(rows) => rows
-            .first()
-            .and_then(|line| line.first())
-            .cloned()
-            .map_or(CellValue::Empty, from_formula),
-        FormulaValue::Blank => CellValue::Empty,
-    }
-}
-
 /// The text a cell is stored as a shared string for. Rich text loses its runs
 /// on the way: the old format keeps them in the string table, and the model
 /// keeps them on the cell.
@@ -496,8 +560,10 @@ fn column_records(out: &mut Vec<u8>, sheet: &Worksheet) {
         )]
         let width = (run.width.unwrap_or(8.43) * 256.0).round().max(0.0) as u32;
         data.extend_from_slice(&u16::try_from(width).unwrap_or(u16::MAX).to_le_bytes());
-        data.extend_from_slice(&0u16.to_le_bytes());
+        // A cell format, which the first fifteen are not.
+        data.extend_from_slice(&15u16.to_le_bytes());
         let options = u16::from(run.hidden)
+            | (u16::from(run.width.is_some()) << 1)
             | (u16::from(run.outline_level.min(7)) << 8)
             | (u16::from(run.collapsed) << 12);
         data.extend_from_slice(&options.to_le_bytes());
@@ -522,6 +588,9 @@ fn outline_records(out: &mut Vec<u8>, sheet: &Worksheet) {
     guts[6..8]
         .copy_from_slice(&depth(&mut sheet.columns.iter().map(|c| c.outline_level)).to_le_bytes());
     record(out, 0x0080, &guts);
+    // DEFAULTROWHEIGHT, between the two.
+    let height = row_twips(sheet.default_row_height).to_le_bytes();
+    record(out, 0x0225, &[0, 0, height[0], height[1]]);
 
     // WSBOOL: automatic page breaks and the outline symbols shown, and where
     // group summaries sit.
@@ -547,7 +616,7 @@ fn substream(sheet: &Worksheet, index: usize, plan: &Plan) -> Vec<u8> {
         &[
             0x00, 0x06, // BIFF8
             0x10, 0x00, // a worksheet substream
-            0xBB, 0x0D, 0xCC, 0x07, 0xC9, 0x80, 0x00, 0x00, 0x06, 0x06, 0x00, 0x00,
+            0xF2, 0x15, 0xCC, 0x07, 0xC9, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00,
         ],
     );
 
@@ -566,39 +635,49 @@ fn substream(sheet: &Worksheet, index: usize, plan: &Plan) -> Vec<u8> {
     dimension.extend_from_slice(&u16::try_from(first_col).unwrap_or(0).to_le_bytes());
     dimension.extend_from_slice(&u16::try_from(last_col).unwrap_or(0).to_le_bytes());
     dimension.extend_from_slice(&0u16.to_le_bytes());
-    // The calculation settings, which Excel repeats in every sheet: only
-    // iteration is written, the rest is Excel's default when left out.
-    if let Some((count, delta)) = plan.iteration {
-        record(&mut out, 0x000C, &count.to_le_bytes()); // CALCCOUNT
-        record(&mut out, 0x0011, &1u16.to_le_bytes()); // ITERATION
-        record(&mut out, 0x0010, &delta.to_le_bytes()); // DELTA
-    }
+    // ponytail: no INDEX and no DBCELL, though the grammar lists them. They
+    // only speed up finding a row, and xlwt has never written an INDEX; add
+    // both if Excel turns out to want them.
+    //
+    calculation_records(&mut out, sheet, plan.iteration);
     outline_records(&mut out, sheet);
+    page_records(&mut out, sheet);
     // The background comes after the page setup, before the columns.
     if let Some(background) = &sheet.background {
         super::xls_background::write(background, &mut out);
     }
 
-    record(&mut out, 0x0200, &dimension);
-
+    // DEFCOLWIDTH in whole characters, 8 being Excel's own; the reader's
+    // `default_width` turned around.
+    let characters = sheet.default_column_width.map_or(8, |width| {
+        let characters = ((width * 7.0 - 5.0) / 7.0).floor().clamp(0.0, 255.0);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to a byte"
+        )]
+        let characters = characters as u16;
+        characters
+    });
+    record(&mut out, 0x0055, &characters.to_le_bytes());
     column_records(&mut out, sheet);
+
+    record(&mut out, 0x0200, &dimension);
 
     for (row, properties) in &sheet.rows {
         let mut data = Vec::with_capacity(16);
         data.extend_from_slice(&row.index_u16().to_le_bytes());
-        data.extend_from_slice(&0u16.to_le_bytes());
-        data.extend_from_slice(&0u16.to_le_bytes());
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "a row height in twips is a small positive number"
-        )]
-        let height = match properties.height {
-            Some(points) => ((points * 20.0).round().max(0.0) as u32).min(0x7FFF),
-            // Bit 15 says the row keeps the default height.
-            None => 0x8000,
-        };
-        data.extend_from_slice(&u16::try_from(height).unwrap_or(0x8000).to_le_bytes());
+        // The first column with a cell, and one past the last.
+        let columns = sheet
+            .row_cells(*row)
+            .map(|(col, _)| col.index_u16().min(255));
+        let (first, last) = columns.fold((255, 0), |(first, last), col| {
+            (col.min(first), (col + 1).max(last))
+        });
+        data.extend_from_slice(&first.min(last).to_le_bytes());
+        data.extend_from_slice(&last.to_le_bytes());
+        let height = properties.height.or(sheet.default_row_height);
+        data.extend_from_slice(&row_twips(height).to_le_bytes());
         data.extend_from_slice(&0u32.to_le_bytes());
         let mut flags = 0x0000_0100u32;
         if properties.hidden {
@@ -617,6 +696,7 @@ fn substream(sheet: &Worksheet, index: usize, plan: &Plan) -> Vec<u8> {
 
     cells(&mut out, sheet, index, plan);
     plan.art.sheet(index, sheet, &mut out);
+    window(&mut out, &sheet.view, plan.selected.contains(&index));
 
     // A record holds 1027 merges at most.
     for chunk in sheet.merges.chunks(1027) {
@@ -633,18 +713,119 @@ fn substream(sheet: &Worksheet, index: usize, plan: &Plan) -> Vec<u8> {
         record(&mut out, 0x00E5, &data);
     }
 
-    window(&mut out, &sheet.view);
-
     record(&mut out, 0x000A, &[]);
     out
+}
+
+/// A row height in twips, within what a record may say; 15 points when the
+/// model gives none.
+fn row_twips(points: Option<f64>) -> u16 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to the range the format allows"
+    )]
+    let twips = (points.unwrap_or(15.0) * 20.0).round().clamp(2.0, 8192.0) as u16;
+    twips
+}
+
+/// Whether a sheet's tab is selected: the one on top always is.
+fn is_selected(book: &Spreadsheet, index: usize, sheet: &Worksheet) -> bool {
+    index == book.active_index() || sheet.view.tab_selected
+}
+
+/// The calculation settings, which Excel repeats in every sheet, and what is
+/// printed around the cells.
+fn calculation_records(out: &mut Vec<u8>, sheet: &Worksheet, iteration: Option<(u16, f64)>) {
+    let (count, delta) = iteration.unwrap_or((100, 0.001));
+    let iterate = u16::from(iteration.is_some());
+    record(out, 0x000D, &1u16.to_le_bytes()); // CALCMODE, automatic
+    record(out, 0x000C, &count.to_le_bytes()); // CALCCOUNT
+    record(out, 0x000F, &1u16.to_le_bytes()); // REFMODE, A1
+    record(out, 0x0011, &iterate.to_le_bytes()); // ITERATION
+    record(out, 0x0010, &delta.to_le_bytes()); // DELTA
+    record(out, 0x005F, &1u16.to_le_bytes()); // SAVERECALC
+    let print = &sheet.print_options;
+    record(out, 0x002A, &u16::from(print.headings).to_le_bytes());
+    record(out, 0x002B, &u16::from(print.grid_lines).to_le_bytes());
+    record(out, 0x0082, &1u16.to_le_bytes()); // GRIDSET
+}
+
+/// From `HEADER` to `SETUP`: how the sheet is printed.
+fn page_records(out: &mut Vec<u8>, sheet: &Worksheet) {
+    let texts = &sheet.header_footer;
+    for (id, text) in [(0x0014, &texts.odd_header), (0x0015, &texts.odd_footer)] {
+        // An empty one is a record with nothing in it.
+        let text: String = text.chars().take(255).collect();
+        let data = if text.is_empty() {
+            Vec::new()
+        } else {
+            unicode_string(&text)
+        };
+        record(out, id, &data);
+    }
+    let print = &sheet.print_options;
+    for (id, on) in [
+        (0x0083, print.horizontal_centered),
+        (0x0084, print.vertical_centered),
+    ] {
+        record(out, id, &u16::from(on).to_le_bytes());
+    }
+    let margins = &sheet.margins;
+    for (id, inches) in [
+        (0x0026, margins.left),
+        (0x0027, margins.right),
+        (0x0028, margins.top),
+        (0x0029, margins.bottom),
+    ] {
+        record(out, id, &inches.to_le_bytes());
+    }
+    let setup = &sheet.page_setup;
+    let word = |value: Option<u32>, default: u16| {
+        value
+            .and_then(|v| u16::try_from(v).ok())
+            .unwrap_or(default)
+            .to_le_bytes()
+    };
+    let mut flags = 0u16;
+    // `fNoPls`: paper, scale and orientation mean nothing, the printer's hold.
+    let silent = setup.paper_size.is_none()
+        && setup.scale.is_none()
+        && setup.orientation == Orientation::Default;
+    for (on, bit) in [
+        (setup.over_then_down, 0x01),
+        (setup.orientation != Orientation::Landscape, 0x02),
+        (silent, 0x04),
+        (setup.black_and_white, 0x08),
+        (setup.draft, 0x10),
+        (setup.use_first_page_number, 0x80),
+    ] {
+        if on {
+            flags |= bit;
+        }
+    }
+    let mut data = Vec::with_capacity(34);
+    data.extend_from_slice(&word(setup.paper_size, 1));
+    data.extend_from_slice(&word(setup.scale, 100));
+    data.extend_from_slice(&word(setup.first_page_number, 1));
+    data.extend_from_slice(&word(setup.fit_to_width, 1));
+    data.extend_from_slice(&word(setup.fit_to_height, 1));
+    data.extend_from_slice(&flags.to_le_bytes());
+    data.extend_from_slice(&word(setup.horizontal_dpi, 600));
+    data.extend_from_slice(&word(setup.vertical_dpi, 600));
+    data.extend_from_slice(&margins.header.to_le_bytes());
+    data.extend_from_slice(&margins.footer.to_le_bytes());
+    data.extend_from_slice(&1u16.to_le_bytes()); // copies
+    record(out, 0x00A1, &data);
 }
 
 /// `WINDOW2`, and `PANE` after it when the sheet is split. Without the window
 /// record Excel opens the sheet with no gridlines and no headings, which is
 /// not what the model said.
-fn window(out: &mut Vec<u8>, view: &SheetView) {
-    // Selected, in page view off.
-    let mut flags = 0x0600u16;
+fn window(out: &mut Vec<u8>, view: &SheetView, selected: bool) {
+    // `fSelected` and `fPaged`: a sheet that says so when it is not the one
+    // shown is grouped with it, and typing changes both.
+    let mut flags = if selected { 0x0600u16 } else { 0 };
     for (on, bit) in [
         (view.show_formulas, 0x0001),
         (view.grid_color.is_none(), 0x0020),
@@ -1035,7 +1216,11 @@ fn font_record(font: &crate::style::Font, palette: &Colors) -> Vec<u8> {
     });
     let small = |value: Option<u32>| value.and_then(|v| u8::try_from(v).ok()).unwrap_or(0);
     data.extend_from_slice(&[small(font.family), small(font.charset), 0]);
-    data.extend_from_slice(&short_string(&font.name));
+    // The one string of the format that may not be stored a byte a character
+    // (MS-XLS 2.4.122).
+    let units: Vec<u16> = font.name.encode_utf16().take(31).collect();
+    data.extend_from_slice(&[u8::try_from(units.len()).unwrap_or(0), 1]);
+    push_units(&mut data, &units, true);
     data
 }
 
@@ -1286,8 +1471,7 @@ impl Colors {
     }
 }
 
-/// A string with a one-byte character count, as `BOUNDSHEET` and `FONT` write
-/// it.
+/// A string with a one-byte character count, as `BOUNDSHEET` writes it.
 fn short_string(text: &str) -> Vec<u8> {
     let units: Vec<u16> = text.encode_utf16().take(255).collect();
     let wide = units.iter().any(|&u| u > 0xFF);
@@ -1325,7 +1509,9 @@ fn push_units(out: &mut Vec<u8>, units: &[u16], wide: bool) {
 ///
 /// A record that runs out mid-string is continued by a `CONTINUE` whose first
 /// byte says the width of what follows - the same rule the reader takes apart.
-fn write_sst_string(chunks: &mut Vec<Vec<u8>>, text: &str, runs: &[(u16, u16)]) {
+///
+/// Returns where the string starts: which chunk, and how far into it.
+fn write_sst_string(chunks: &mut Vec<Vec<u8>>, text: &str, runs: &[(u16, u16)]) -> (usize, usize) {
     let units: Vec<u16> = text.encode_utf16().take(0xFFFF).collect();
     let wide = units.iter().any(|&u| u > 0xFF);
     let size = if wide { 2 } else { 1 };
@@ -1339,6 +1525,7 @@ fn write_sst_string(chunks: &mut Vec<Vec<u8>>, text: &str, runs: &[(u16, u16)]) 
     {
         chunks.push(Vec::new());
     }
+    let place = (chunks.len() - 1, chunks.last().map_or(0, Vec::len));
     if let Some(chunk) = chunks.last_mut() {
         chunk.extend_from_slice(&u16::try_from(units.len()).unwrap_or(0).to_le_bytes());
         chunk.push(u8::from(wide) | if runs.is_empty() { 0 } else { 0x08 });
@@ -1377,6 +1564,7 @@ fn write_sst_string(chunks: &mut Vec<Vec<u8>>, text: &str, runs: &[(u16, u16)]) 
             chunk.extend_from_slice(&font.to_le_bytes());
         }
     }
+    place
 }
 
 /// Appends one record: its number, its length, and its payload.
@@ -1400,5 +1588,100 @@ impl IndexU16 for Row {
 impl IndexU16 for Col {
     fn index_u16(self) -> u16 {
         u16::try_from(self.index()).unwrap_or(u16::MAX)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+
+    /// Every record of a stream: its place, id and data.
+    fn records(stream: &[u8]) -> Vec<(usize, u16, &[u8])> {
+        let word = |at: usize| u16::from_le_bytes([stream[at], stream[at + 1]]);
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at + 4 <= stream.len() {
+            let end = at + 4 + usize::from(word(at + 2));
+            out.push((at, word(at), &stream[at + 4..end]));
+            at = end;
+        }
+        out
+    }
+
+    /// The records MS-XLS 2.1.7.20.3 and 2.1.7.20.5 make obligatory, in their
+    /// order: Excel offers to repair a file that leaves them out.
+    #[test]
+    fn every_obligatory_record_is_there_and_in_its_place() {
+        const GLOBALS: [u16; 32] = [
+            0x0809, 0x00E1, 0x00C1, 0x00E2, 0x005C, 0x0042, 0x0161, 0x013D, 0x0019, 0x0012, 0x0013,
+            0x01AF, 0x01BC, 0x003D, 0x0040, 0x008D, 0x0022, 0x000E, 0x01B7, 0x00DA, 0x0031, 0x041E,
+            0x00E0, 0x0293, 0x0160, 0x0085, 0x0085, 0x008C, 0x00FC, 0x00FF, 0x000A, 0x0809,
+        ];
+        const SHEET: [u16; 30] = [
+            0x0809, 0x000D, 0x000C, 0x000F, 0x0011, 0x0010, 0x005F, 0x002A, 0x002B, 0x0082, 0x0080,
+            0x0225, 0x0081, 0x0014, 0x0015, 0x0083, 0x0084, 0x0026, 0x0027, 0x0028, 0x0029, 0x00A1,
+            0x0055, 0x007D, 0x0200, 0x0208, 0x00FD, 0x023E, 0x00E5, 0x000A,
+        ];
+        let mut book = Spreadsheet::new();
+        book.add_sheet(Worksheet::new("Second").unwrap()).unwrap();
+        let hidden = book.sheet_mut(1).unwrap();
+        hidden.visibility = SheetVisibility::Hidden;
+        let sheet = book.sheet_mut(0).unwrap();
+        for i in 0..20u32 {
+            let at = CellRef::new(
+                crate::coordinate::Col::new(2).unwrap(),
+                Row::new(i).unwrap(),
+            );
+            sheet.set(at, format!("text {i}"));
+        }
+        sheet.rows.entry(Row::new(3).unwrap()).or_default().hidden = true;
+        sheet.columns.push(crate::model::ColumnRun {
+            width: Some(12.0),
+            ..crate::model::ColumnRun::new(
+                crate::coordinate::Col::new(2).unwrap(),
+                crate::coordinate::Col::new(2).unwrap(),
+            )
+        });
+        sheet
+            .merges
+            .push(crate::coordinate::Range::parse("A5:B6").unwrap());
+
+        let stream = workbook_stream(&book).unwrap();
+        let records = records(&stream);
+        let mut ids = records.iter().map(|r| r.1);
+        for wanted in GLOBALS {
+            assert!(ids.any(|id| id == wanted), "globals: {wanted:04X}");
+        }
+        let sheet = records.iter().skip(1).position(|r| r.1 == 0x0809).unwrap() + 1;
+        let sheet = &records[sheet..];
+        let mut ids = sheet.iter().map(|r| r.1);
+        for wanted in SHEET {
+            assert!(ids.any(|id| id == wanted), "sheet: {wanted:04X}");
+        }
+
+        let data = |id: u16| records.iter().filter(move |r| r.1 == id).map(|r| r.2);
+        assert!(data(0x0031).all(|font| font[15] == 1), "wide font names");
+        let states: Vec<u8> = data(0x0085).map(|sheet| sheet[4]).collect();
+        assert_eq!(states, [0, 1]);
+        let selected: Vec<bool> = data(0x023E).map(|w| w[1] & 6 != 0).collect();
+        assert_eq!(selected, [true, false], "only the sheet on top");
+        let row = data(0x0208).next().unwrap();
+        assert_eq!(row[..8], [3, 0, 2, 0, 3, 0, 0x2C, 0x01]);
+        let column = data(0x007D).next().unwrap();
+        assert_eq!(column[6..8], [15, 0], "a cell format");
+
+        // EXTSST: every eighth string, by its place in the stream.
+        let table = records.iter().find(|r| r.1 == 0x00FC).unwrap().0;
+        let index = data(0x00FF).next().unwrap();
+        assert_eq!((index[0], index.len()), (8, 2 + 3 * 8));
+        for (i, entry) in index[2..].chunks(8).enumerate() {
+            let at = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]) as usize;
+            let text = format!("text {}", i * 8);
+            assert_eq!(usize::from(stream[at]), text.len());
+            assert!(stream[at + 3..].starts_with(text.as_bytes()));
+            assert_eq!(usize::from(entry[4]), at - table);
+        }
     }
 }

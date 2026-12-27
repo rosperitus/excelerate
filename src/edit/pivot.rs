@@ -1209,7 +1209,7 @@ fn same_item(item: &Item, text: &str, epoch: Epoch) -> bool {
 }
 
 /// The serial number of a date as a cache spells it, `2024-01-31T00:00:00`.
-fn iso_serial(text: &str, epoch: Epoch) -> Option<f64> {
+pub(crate) fn iso_serial(text: &str, epoch: Epoch) -> Option<f64> {
     let (day, time) = text.split_once('T')?;
     let mut ymd = day.splitn(3, '-');
     let mut hms = time.splitn(3, ':');
@@ -2601,24 +2601,95 @@ fn span_column(source: &[Item], range: &RangeGroup, other: &str) -> Vec<Item> {
                     order: u32::MAX,
                 };
             }
-            let at = ((*value - range.start) / range.interval).floor();
+            let last = span_count(range) - 1.0;
+            let at = ((*value - range.start) / range.interval).floor().min(last);
             #[expect(
                 clippy::cast_possible_truncation,
                 clippy::cast_sign_loss,
                 reason = "the floor is taken above and a negative span index cannot happen"
             )]
             let order = u32::try_from(at as u64).unwrap_or(u32::MAX - 1);
-            let lo = range.start + at * range.interval;
-            // Whole numbers end a span one short of the next, as Excel
-            // labels them: 32674-47673, 47674-62673.
-            // ponytail: a fractional start or step keeps the next span's
-            // start as the end; no Excel file with one was at hand.
-            let whole = range.start.fract() == 0.0 && range.interval.fract() == 0.0;
-            let hi = lo + range.interval - if whole { 1.0 } else { 0.0 };
-            let label = format!("{}-{}", general_number(lo), general_number(hi));
+            let label = span_label(range, at);
             Item::Level { label, order }
         })
         .collect()
+}
+
+/// How many spans a grouping has: at least one, and no more than a pivot
+/// field has room for.
+fn span_count(range: &RangeGroup) -> f64 {
+    ((range.end - range.start) / range.interval)
+        .ceil()
+        .clamp(1.0, 1_048_576.0)
+}
+
+/// The label of span `at`, counted from zero.
+fn span_label(range: &RangeGroup, at: f64) -> String {
+    let lo = range.start + at * range.interval;
+    let next = lo + range.interval;
+    // Whole numbers end a span one short of the next, as Excel labels them:
+    // 32674-47673, 47674-62673. The last one takes the end of the range in
+    // when it closes there: 0-19, 20-39, 40-60.
+    // ponytail: a fractional start or step keeps the next span's start as
+    // the end; no Excel file with one was at hand.
+    let whole = range.start.fract() == 0.0 && range.interval.fract() == 0.0;
+    let hi = if whole && (next - range.end).abs() > f64::EPSILON {
+        next - 1.0
+    } else {
+        next
+    };
+    format!("{}-{}", general_number(lo), general_number(hi))
+}
+
+/// The items of a grouped field as a cache lists them: what falls below the
+/// `bounds`, each part of a date or span of numbers in turn, what falls
+/// above. In English, like every caption by default; Excel spells them its
+/// own way when it refreshes. Empty for a grouping of chosen items.
+#[cfg(feature = "write")]
+pub(crate) fn group_labels(
+    grouping: &crate::model::pivot::Grouping,
+    (start, end): (f64, f64),
+    epoch: Epoch,
+) -> Vec<String> {
+    if let Some(range) = &grouping.range {
+        let mut out = vec![format!("<{}", general_number(range.start))];
+        let mut at = 0.0;
+        while at < span_count(range) {
+            out.push(span_label(range, at));
+            at += 1.0;
+        }
+        out.push(format!(">{}", general_number(range.end)));
+        return out;
+    }
+    let Some(part) = grouping.parts.iter().max() else {
+        return Vec::new();
+    };
+    let day =
+        |serial: f64| date::from_serial(serial, epoch).unwrap_or(date::DateTime::date(1900, 1, 1));
+    let edge = |serial| {
+        let d = day(serial);
+        format!("{}/{}/{}", d.month, d.day, d.year)
+    };
+    let captions = PivotCaptions::default();
+    let mut out = vec![format!("<{}", edge(start))];
+    match part {
+        // The end is the day after the last one.
+        DatePart::Years => {
+            out.extend((day(start).year..=day(end - 1.0).year).map(|y| y.to_string()));
+        }
+        DatePart::Quarters => {
+            out.extend((1..=4).map(|q| fill(&captions.quarter, &q.to_string())));
+        }
+        DatePart::Months => out.extend(captions.month_names),
+        DatePart::Days => {
+            for (month, days) in (1..).zip([31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]) {
+                let name = captions.month_name(month);
+                out.extend((1..=days).map(|d| format!("{d:02}-{name}")));
+            }
+        }
+    }
+    out.push(format!(">{}", edge(end)));
+    out
 }
 
 /// What `function` makes of `values`. An error among them is the answer, as

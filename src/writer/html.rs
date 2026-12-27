@@ -122,7 +122,11 @@ fn stylesheet(book: &Spreadsheet, indices: &[usize], theme: &[u32], out: &mut St
         css_font_family(&default_font.name),
         points(default_font.size)
     );
-    out.push_str("table { border-collapse: collapse; }\ntd, th { padding: 0 2px; }\n");
+    // Without the last rule Excel puts what follows a `<br>` in the next row.
+    out.push_str(
+        "table { border-collapse: collapse; }\ntd, th { padding: 0 2px; }\n\
+         br { mso-data-placement: same-cell; }\n",
+    );
 
     for (index, style) in book.styles.all().iter().enumerate() {
         let mut declarations = css_of(style, theme);
@@ -264,12 +268,9 @@ fn cell(
     let cell = sheet.get(at);
     let look = cf.map(|cf| cf.look(at)).filter(|look| !look.is_empty());
     let style_id = cell.map(|c| c.style).unwrap_or_default();
-    let _ = write!(
-        out,
-        "<td class=\"column{} style{}\"",
-        at.col.one_based(),
-        style_id.index()
-    );
+    // One class and no more: Excel 2024 read these rules and dressed no cell
+    // whose `class` named two.
+    let _ = write!(out, "<td class=\"style{}\"", style_id.index());
     let mut inline = String::new();
     if let Some(merge) = merge {
         if merge.width() > 1 {

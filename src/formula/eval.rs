@@ -285,6 +285,14 @@ impl<'a> Engine<'a> {
         self
     }
 
+    /// The same engine answering a cell met while it is being computed with
+    /// what it holds, 0 when that is nothing, rather than `#REF!`.
+    #[cfg(feature = "write")]
+    pub(crate) fn keeping_circular_values(mut self) -> Self {
+        self.keep_circular = true;
+        self
+    }
+
     /// An engine over a workbook.
     #[must_use]
     pub fn new(book: &'a Spreadsheet) -> Self {

@@ -230,6 +230,42 @@
 
 ### Fixed
 
+- xls: a written file has every record MS-XLS makes obligatory - Excel 2024
+  offered to repair each one of ours. The calculation, window and code page
+  settings, headers, footers, margins and the page setup are there, `EXTSST`
+  too; font names are always wide, a column points at a cell format, a row
+  carries its height and its columns, merges follow the window, only the
+  sheets the view selects are selected, and the references of a defined name
+  are of the reference class. A hidden sheet is written hidden. **Not yet
+  opened in Excel after the change.**
+- xls: a chart on a sheet no longer ends the reading of the sheet and no
+  longer leaves the cache of its series in the cells; what followed it -
+  merges, panes, drawings - was lost. A chart sheet reads as an empty one.
+  `Worksheet::visibility` is read.
+- xlsb: functions newer than Excel 2007 no longer open as `#NAME?`: they are
+  called through a name of the workbook, as Excel does, and `FILTER` and
+  `SORT` carry their `_xlfn._xlws.` prefix.
+- A pivot field grouped by dates or by spans of numbers is written, in xlsx
+  and xlsb, with its items as dates and numbers, the bounds of the grouping
+  and the list of its groups; Excel repaired an xlsb file without them. A
+  field nobody refreshed gets its items from the source. A second grouped
+  date field names its levels "Years2" and so on.
+- xlsb: the items Excel writes in runs (`BrtBeginPCDIRun`) are read into
+  `CacheField::shared_items`; a cache written by Excel read as having none.
+- The last span of a number grouping takes the end of the range in, as in
+  Excel: 0 to 60 by 20 gives 0-19, 20-39, 40-60, and 60 is no longer in a
+  span of its own.
+- Inserting and removing rows or columns moves the source range of pivot
+  caches and the place of the reports, and `rename_sheet` renames the source
+  sheet. A cache or report that only moved keeps its part.
+- xls, xlsb, ods: a circular formula without a stored result is written with
+  a number - iterated when the workbook iterates - and not with `#REF!`,
+  which went round the cycle in Excel for good.
+- ods: a formula without a stored result is written with its value; Excel
+  showed the cell empty.
+- html: a cell has one class, `styleN`, and no `columnN` beside it, and a
+  `<br>` stays in its cell in Excel. Excel ignored the styles and number
+  formats of cells with two classes.
 - xlsx: the panes, selection, margins, page setup, page breaks and filter of
   a custom view are no longer read as the sheet's own, which replaced them.
 

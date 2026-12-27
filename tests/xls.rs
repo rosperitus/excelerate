@@ -720,3 +720,40 @@ fn pictures_keep_their_stacking_order() {
     assert_eq!(names, ["back", "front"]);
     assert_eq!(sheet.drawing_order.len(), 2, "the reader fills the order");
 }
+
+/// A file opened by Excel is not computed: a circular reference written as
+/// `#REF!` would carry the error round its cycle for good.
+#[test]
+fn a_circular_formula_without_a_result_is_written_with_a_number() {
+    for iterate in [true, false] {
+        let mut book = Spreadsheet::new();
+        let cell = CellRef::parse("A1").unwrap();
+        let sheet = book.sheet_mut(0).unwrap();
+        sheet.set(cell, excelerate::model::CellValue::formula("(A1+10)/2"));
+        if iterate {
+            book.calculation_properties = vec![("iterate".to_owned(), "1".to_owned())];
+        }
+        let mut xlsb = std::io::Cursor::new(Vec::new());
+        excelerate::writer::write_xlsb_to(&book, &mut xlsb).unwrap();
+        let mut ods = std::io::Cursor::new(Vec::new());
+        excelerate::writer::write_ods_to(&book, &mut ods).unwrap();
+        for read in [
+            rewrite(&book),
+            excelerate::reader::xlsb::read_xlsb_from(xlsb).unwrap(),
+            excelerate::reader::ods::read_ods_from(ods).unwrap(),
+        ] {
+            let value = &read.sheet(0).unwrap().get(cell).unwrap().value;
+            let excelerate::model::CellValue::Formula {
+                cached: Some(cached),
+                ..
+            } = value
+            else {
+                panic!("{value:?}");
+            };
+            let excelerate::model::CellValue::Number(n) = **cached else {
+                panic!("{cached:?}");
+            };
+            assert!(!iterate || (n - 10.0).abs() < 0.01, "{n}");
+        }
+    }
+}

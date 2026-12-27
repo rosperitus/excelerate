@@ -126,7 +126,7 @@ impl Links {
 
     /// The `EXTERNSHEET` entry and the one-based `EXTERNNAME` number of a
     /// function stored by name.
-    fn add_in(&mut self, name: &str) -> Option<(u16, u16)> {
+    fn add_in(&mut self, name: &str) -> Option<(Option<u16>, u16)> {
         let position = self
             .add_ins
             .iter()
@@ -136,13 +136,12 @@ impl Links {
                 self.add_ins.len() - 1
             });
         if self.biff12 {
-            // The workbook's own book, as Excel writes it: the function is a
-            // name of the book, after its defined names.
-            let entry = self.extern_entry((OWN_BOOK, 0, 0))?;
-            return Some((entry, u16::try_from(self.names.len() + position + 1).ok()?));
+            // As Excel writes it, the function is a name of the book, after
+            // its defined names.
+            return Some((None, u16::try_from(self.names.len() + position + 1).ok()?));
         }
         let entry = self.extern_entry((ADD_IN_BOOK, NO_SHEET, NO_SHEET))?;
-        Some((entry, u16::try_from(position + 1).ok()?))
+        Some((Some(entry), u16::try_from(position + 1).ok()?))
     }
 
     /// The one-based `NAME` number a name has from a sheet: the sheet's own
@@ -209,6 +208,13 @@ pub fn compile_reference(expr: &Expr, place: Place, links: &mut Links) -> Option
     u16::try_from(compiler.out.tokens.len())
         .is_ok()
         .then_some(compiler.out)
+}
+
+/// Compiles the formula of a defined name, of `sheet` or of the workbook. Its
+/// references are of the reference class, as Excel keeps them: a print area
+/// of the value class is no area to it.
+pub fn compile_name(expr: &Expr, sheet: Option<usize>, links: &mut Links) -> Option<Compiled> {
+    compile_reference(expr, Place::Name(sheet), links)
 }
 
 /// Compiles the formula of a calculated column of the table with `idList`
@@ -631,14 +637,23 @@ impl Compiler<'_> {
             format!("_xlfn.{rest}")
         } else if biff_functions::ADD_IN.contains(&name) && !self.links.biff12 {
             name.to_owned()
+        } else if matches!(&*upper, "FILTER" | "SORT") {
+            format!("_xlfn._xlws.{name}")
         } else {
             format!("_xlfn.{name}")
         };
         let (entry, index) = self.links.add_in(&stored)?;
-        self.push(&[0x39]);
-        self.push(&entry.to_le_bytes());
-        self.push(&index.to_le_bytes());
-        self.push(&[0, 0]);
+        if let Some(entry) = entry {
+            self.push(&[0x39]);
+            self.push(&entry.to_le_bytes());
+            self.push(&index.to_le_bytes());
+            self.push(&[0, 0]);
+        } else {
+            // A hidden name of the workbook itself: through the extern sheet
+            // table Excel reads the same name as `#NAME?`.
+            self.push(&[0x23]);
+            self.push(&u32::from(index).to_le_bytes());
+        }
         for arg in args {
             self.argument(arg, Class::Reference)?;
         }

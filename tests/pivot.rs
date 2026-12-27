@@ -1138,3 +1138,36 @@ fn reports_with_unticked_items_and_chosen_groups_lay_out_as_excel_did() {
     }
     assert_eq!(seen, 5);
 }
+
+/// Rows inserted in a report's source widen it, as they widen a reference;
+/// the cache keeps its part, only the address in it changes.
+#[test]
+fn a_source_follows_inserted_rows_and_a_renamed_sheet() {
+    let mut book = read_xlsx_from(Cursor::new(fixture())).unwrap();
+    excelerate::edit::insert_rows(&mut book, 0, at("A3").row, 3).unwrap();
+    excelerate::edit::rename_sheet(&mut book, 0, "Q&A").unwrap();
+    let mut out = Cursor::new(Vec::new());
+    write_xlsx_to(&book, &mut out).unwrap();
+    let read = read_xlsx_from(out).unwrap();
+
+    let source = &read.pivot_caches[0].source;
+    assert_eq!(source.range.unwrap().to_string(), "A1:D10");
+    assert_eq!(source.sheet.as_deref(), Some("Q&A"));
+    let table = &read.sheet(0).unwrap().pivot_tables[0];
+    assert_eq!(table.location.unwrap().to_string(), "F1:J13");
+    let part = |book: &Spreadsheet, name: &str| {
+        let part = book.parts.iter().find(|p| p.path.contains(name)).unwrap();
+        String::from_utf8(part.data.clone()).unwrap()
+    };
+    let before = read_xlsx_from(Cursor::new(fixture())).unwrap();
+    for (name, old, new) in [
+        (
+            "pivotCacheDefinition1.xml",
+            r#"ref="A1:D7" sheet="Sheet1""#,
+            r#"ref="A1:D10" sheet="Q&amp;A""#,
+        ),
+        ("pivotTable1.xml", r#"ref="F1:J10""#, r#"ref="F1:J13""#),
+    ] {
+        assert_eq!(part(&read, name), part(&before, name).replace(old, new));
+    }
+}
