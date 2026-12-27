@@ -11,7 +11,7 @@ use crate::error::CellError;
 use crate::formula::custom::CustomFunctions;
 use crate::formula::functions;
 use crate::formula::parser::{BinaryOp, Expr, Structured, TablePart, UnaryOp, parse};
-pub use crate::formula::steps::{Step, steps};
+pub use crate::formula::steps::{Step, steps, steps_with};
 use crate::formula::value::{Value, compare};
 use crate::formula::what_if::SeekLimits;
 use crate::model::{CellValue, Spreadsheet};

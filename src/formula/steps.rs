@@ -30,6 +30,7 @@ use crate::coordinate::Range as CellRange;
 use crate::coordinate::{MAX_COL, MAX_ROW};
 use crate::error::CellError;
 use crate::model::{CellValue, Spreadsheet};
+use crate::progress::Options;
 use core::ops::Range;
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -54,6 +55,18 @@ pub struct Step {
 /// as Excel's window does.
 #[must_use]
 pub fn steps(book: &Spreadsheet, sheet: usize, at: CellRef) -> Vec<Step> {
+    steps_with(book, sheet, at, &Options::default())
+}
+
+/// The same, told which of the caller's functions to know about
+/// ([`Options::with_functions`]); the other options do not bear on it.
+#[must_use]
+pub fn steps_with(
+    book: &Spreadsheet,
+    sheet: usize,
+    at: CellRef,
+    options: &Options<'_>,
+) -> Vec<Step> {
     let Some(CellValue::Formula { formula, .. }) =
         book.sheet(sheet).and_then(|s| s.get(at)).map(|c| &c.value)
     else {
@@ -63,7 +76,11 @@ pub fn steps(book: &Spreadsheet, sheet: usize, at: CellRef) -> Vec<Step> {
         return Vec::new();
     };
     let mut walk = Walk {
-        engine: Engine::new(book).on_stored_results(),
+        engine: match options.functions() {
+            Some(custom) => Engine::with_functions(book, custom),
+            None => Engine::new(book),
+        }
+        .on_stored_results(),
         origin: Origin::new(sheet, at),
         root: &tree,
         done: HashMap::new(),
@@ -534,6 +551,27 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn the_callers_functions_are_known_to_the_steps() {
+        let book = book(&[
+            ("A1", CellValue::Number(4.0)),
+            ("B1", formula("TWICE(A1)+1")),
+        ]);
+        let mut custom = crate::formula::CustomFunctions::new();
+        custom.register("TWICE", |args: &[Value]| match args {
+            [Value::Number(n)] => Value::Number(n * 2.0),
+            _ => Value::Error(CellError::Value),
+        });
+        let options = Options::new().with_functions(&custom);
+        let got = shown(&steps_with(&book, 0, at!("B1"), &options));
+        assert_eq!(got.last(), Some(&("=[8+1]".to_owned(), Value::Number(9.0))));
+        // Without them the name is unknown.
+        assert_eq!(
+            steps(&book, 0, at!("B1")).last().map(|s| s.value.clone()),
+            Some(Value::Error(CellError::Name))
+        );
     }
 
     #[test]

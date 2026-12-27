@@ -13,6 +13,9 @@
   `LET`, `LAMBDA` and the other functions that evaluate their own arguments
   are one step. The text is printed from the parse tree (no spaces,
   upper-case names).
+- `formula::eval::steps_with(book, sheet, at, &Options)`: the same steps
+  with the caller's functions (`Options::with_functions`); `steps` is it
+  with `Options::default()`.
 - Custom views (`model::custom_view`): `Spreadsheet::custom_views`
   (`CustomWorkbookView`, `<customWorkbookViews>`: name, GUID, the active
   sheet as a tab index, the other attributes as written) and

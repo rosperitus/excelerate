@@ -173,6 +173,8 @@ fallback only when caught. `LET`, `LAMBDA` and the other functions that choose
 what to evaluate for themselves are one step each. Cells read are taken at
 their stored results. The text is the formula as the crate prints it from the
 parse tree: spaces are gone and function names are upper case.
+`steps_with(book, sheet, at, &options)` does the same with the caller's
+functions (`Options::with_functions`), which `steps` answers `#NAME?`.
 
 ## Parsing without evaluating
 
