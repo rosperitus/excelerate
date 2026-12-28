@@ -14,12 +14,12 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 /// An optional argument, `None` when left out.
-fn given(args: &[Arg], at: usize) -> Option<&Arg> {
+pub(super) fn given(args: &[Arg], at: usize) -> Option<&Arg> {
     args.get(at).filter(|a| !a.missing())
 }
 
 /// An optional flag, `false` when left out.
-fn flag(args: &[Arg], at: usize) -> Result<bool, CellError> {
+pub(super) fn flag(args: &[Arg], at: usize) -> Result<bool, CellError> {
     given(args, at).map_or(Ok(false), |a| a.number().map(|n| n != 0.0))
 }
 
@@ -137,7 +137,7 @@ pub fn bins(args: &[Arg]) -> Value {
 }
 
 /// A value as rows of cells.
-fn grid(value: &Value) -> Vec<Vec<Value>> {
+pub(super) fn grid(value: &Value) -> Vec<Vec<Value>> {
     match value {
         Value::Array(rows) => rows.as_ref().clone(),
         other => vec![vec![other.clone()]],

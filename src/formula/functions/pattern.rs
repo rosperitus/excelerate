@@ -34,7 +34,7 @@ fn compile(pattern: &Arg, case_sensitivity: Option<&Arg>) -> Result<Regex, CellE
 }
 
 /// Runs `f` over the text argument, element by element when it is an array.
-fn each(text: &Value, f: &impl Fn(&str) -> Value) -> Value {
+pub(super) fn each(text: &Value, f: &impl Fn(&str) -> Value) -> Value {
     match text {
         Value::Array(rows) => Value::array(
             rows.iter()

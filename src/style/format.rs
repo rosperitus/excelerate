@@ -24,7 +24,7 @@ use std::fmt::Write as _;
 /// `dd.mm.yyyy`, and `ТЕКСТ(A1;"ДД.ММ.ГГГГ")` is what a Russian workbook
 /// holds. Quoted text, escapes and `[...]` tags are left alone, so `"г."`
 /// after a year stays the letter it is.
-fn latin_codes(code: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn latin_codes(code: &str) -> std::borrow::Cow<'_, str> {
     const CODES: [(char, char); 10] = [
         ('Д', 'd'),
         ('д', 'd'),

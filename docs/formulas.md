@@ -8,7 +8,8 @@ information, database, engineering and web categories, `LAMBDA` and its kin,
 Ten more come from a 2026 specification ([Excel_2026.md](Excel_2026.md)):
 `FLATTEN`, `HAS`, `HASANY` and `HASALL` from Microsoft's Beta Channel, and
 `FILLDOWN`, `PARSEJSON`, `ROLLING`, `BINS`, `TABLEJOIN`, `FUZZYLOOKUP`, which
-Excel does not have.
+Excel does not have. Four more are this crate's own, described
+[below](#functions-excel-does-not-have).
 
 ## Recalculating a workbook
 
@@ -551,3 +552,52 @@ report out on a sheet is left to the caller.
 `save_model` keeps a model in the hidden `solver_*` names Excel's Solver
 add-in uses, and `saved_model` reads one back, so a model set up in Excel
 can be solved here and the other way round.
+
+## Functions Excel does not have
+
+| Function | Answer |
+|---|---|
+| `ALLOCATE(total, weights, [digits])` | `total` split in proportion to `weights`, each share rounded to `digits` places (2 by default), the shares adding up to the rounded total |
+| `DATEPARSE(text, format)` | the date or time `text` spells, read by `format` alone |
+| `UNPIVOT(table, key_columns, [name_header], [value_header], [keep_blanks])` | a wide table as a long one: a row per value, after the first `key_columns` columns |
+| `AMOUNTINWORDS(amount, currency, [language])` | a sum of money written out |
+
+```rust
+use excelerate::model::Spreadsheet;
+use excelerate::CellRef;
+use excelerate::formula::eval::{Engine, Origin};
+use excelerate::formula::value::Value;
+
+let book = Spreadsheet::new();
+let mut engine = Engine::new(&book);
+let at = Origin::new(0, CellRef::parse("A1")?);
+
+// Three rounded thirds of 100 add up to 99.99; these add up to 100.
+let shares = engine.eval(at, "ALLOCATE(100,{1,1,1})");
+assert_eq!(shares, engine.eval(at, "{33.34,33.33,33.33}"));
+
+let date = engine.eval(at, r#"DATEPARSE("03.04.2026","dd.mm.yyyy")"#);
+assert_eq!(date, engine.eval(at, "DATE(2026,4,3)"));
+
+let words = engine.eval(at, r#"AMOUNTINWORDS(2.5,"USD")"#);
+assert_eq!(words, Value::Text("Two US dollars and 50 cents".into()));
+# Ok::<(), excelerate::Error>(())
+```
+
+- `ALLOCATE` gives the units left over by rounding to the shares that lost the
+  most, the first of equals winning. A negative weight is `#NUM!`, weights that
+  sum to zero are `#DIV/0!`.
+- `DATEPARSE` reads `d`, `m`, `h` and `s` as one or two digits, `yy` as two,
+  `yyyy` as four, `mmm` as an English or Russian month name and `AM/PM`; the
+  Russian codes (`ДД.ММ.ГГГГ`) work too. Text that does not fit is `#VALUE!`. A
+  number is read by its digits, so a cell already holding a date is `#VALUE!`
+  under `dd.mm.yyyy`: test it with `ISNUMBER` first.
+- `UNPIVOT` names its columns `Attribute` and `Value` unless told otherwise, and
+  skips empty cells unless `keep_blanks` is `TRUE`.
+- `AMOUNTINWORDS` knows RUB, USD, EUR, GBP, BYN, KZT and UAH, in `"en"` (the
+  default) and `"ru"`. Ten trillion and up is `#NUM!`.
+
+Excel keeps the cached result of such a formula until it recalculates the cell,
+and then shows `#NAME?`. Write the value instead of the formula if the file is
+going to be edited there. A function you registered under one of these names is
+no longer called: the built-in one wins.

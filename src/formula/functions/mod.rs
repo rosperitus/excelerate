@@ -25,6 +25,7 @@ pub mod date;
 pub mod distributions;
 pub mod engineering;
 pub mod ets;
+pub mod extra;
 pub mod financial;
 pub mod group;
 pub mod info;
@@ -41,6 +42,7 @@ pub mod securities;
 pub mod stats;
 pub mod text;
 pub mod web;
+pub mod words;
 
 use crate::error::CellError;
 use crate::formula::eval::{Engine, Origin};
@@ -426,6 +428,8 @@ fn dated(name: &str) -> Option<Dated> {
         "AMORLINC" => financial::amorlinc,
         "DATE" => date::date,
         "DATEVALUE" => date::datevalue,
+        // Not in Excel.
+        "DATEPARSE" => extra::dateparse,
         "TIMEVALUE" => date::timevalue,
         "DATEDIF" => date::datedif,
         "DAY" => date::day,
@@ -907,6 +911,10 @@ fn eager_lookup(name: &str) -> Option<Eager> {
         "BINS" => data::bins,
         "TABLEJOIN" => data::tablejoin,
         "FUZZYLOOKUP" => data::fuzzylookup,
+        // Our own; not in Excel either.
+        "ALLOCATE" => extra::allocate,
+        "UNPIVOT" => extra::unpivot,
+        "AMOUNTINWORDS" => words::amountinwords,
         "PHONETIC" => text::phonetic,
         "REGEXTEST" => pattern::regextest,
         "REGEXEXTRACT" => pattern::regexextract,

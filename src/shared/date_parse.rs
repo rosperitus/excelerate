@@ -224,7 +224,7 @@ fn build(year: i32, month: u32, day: u32) -> Option<DateTime> {
 ///
 /// Two digits are this century up to 29 and the last one from 30, which is the
 /// window Excel uses and every spreadsheet has copied since.
-fn year_of(n: u32, digits: usize) -> i32 {
+pub(crate) fn year_of(n: u32, digits: usize) -> i32 {
     let n = i32::try_from(n).unwrap_or(0);
     if digits >= 3 || n > 99 {
         return n;
@@ -255,7 +255,7 @@ fn strip_ordinal(token: &str) -> &str {
 }
 
 /// The month a name stands for, full or shortened, in any case.
-fn month_of(name: &str) -> Option<u32> {
+pub(crate) fn month_of(name: &str) -> Option<u32> {
     const MONTHS: [&str; 12] = [
         "january",
         "february",

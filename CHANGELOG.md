@@ -4,6 +4,12 @@
 
 ### Added
 
+- Four functions Excel does not have: `ALLOCATE` (a total split by weights,
+  the rounded shares adding up to it), `DATEPARSE` (a date read by a stated
+  format), `UNPIVOT` (a wide table as a long one) and `AMOUNTINWORDS` (a sum
+  of money in words, English or Russian, seven currencies). Excel shows
+  `#NAME?` for them once it recalculates. A workbook that registered a custom
+  function under one of these names now gets the built-in one.
 - Trend lines of chart series (`c:trendline`): `Series::trendlines`
   (`Trendline`: `kind` as `TrendlineKind` - linear, exponential,
   logarithmic, polynomial of order 2 to 6, power, moving average with its

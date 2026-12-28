@@ -2109,6 +2109,114 @@ fn functions_of_the_2026_specification() {
     ]);
 }
 
+/// Functions of our own that Excel does not have, so the answers are the ones
+/// their documentation (`docs/formulas.md`) promises.
+#[test]
+fn functions_excel_does_not_have() {
+    let wide = r#"{"id","Jan","Feb";1,10,"";2,30,40}"#;
+    check(&[
+        // ALLOCATE: the odd cents go to the largest remainders.
+        ("ALLOCATE(100,{1;1;1})", "{33.34; 33.33; 33.33}"),
+        ("ALLOCATE(-100,{1,1,1})", "{-33.34 -33.33 -33.33}"),
+        ("ALLOCATE(0.05,{3,0,7})", "{0.02 0 0.03}"),
+        ("ALLOCATE(10,{1,2;3,4},0)", "{1 2; 3 4}"),
+        ("ALLOCATE(1000,{1,2},-2)", "{300 700}"),
+        ("ALLOCATE(1.005,1)", "1.01"),
+        ("SUM(ALLOCATE(0,{1,2}))", "0"),
+        ("ALLOCATE(100,{0,0})", "#DIV/0!"),
+        ("ALLOCATE(100,{1,-1})", "#NUM!"),
+        (r#"ALLOCATE(100,{1,"x"})"#, "#VALUE!"),
+        ("ALLOCATE(1E+15,{1,2})", "#NUM!"),
+        // DATEPARSE: the format decides which number is the month.
+        (
+            r#"DATEPARSE("03.04.2026","dd.mm.yyyy")=DATE(2026,4,3)"#,
+            "TRUE",
+        ),
+        (
+            r#"DATEPARSE("03.04.2026","mm.dd.yyyy")=DATE(2026,3,4)"#,
+            "TRUE",
+        ),
+        (r#"DATEPARSE("3.4.26","ДД.ММ.ГГ")=DATE(2026,4,3)"#, "TRUE"),
+        (r#"DATEPARSE(20260403,"yyyymmdd")=DATE(2026,4,3)"#, "TRUE"),
+        (
+            r#"DATEPARSE("3 апреля 2026 г.","d mmmm yyyy ""г.""")=DATE(2026,4,3)"#,
+            "TRUE",
+        ),
+        (
+            r#"DATEPARSE("3-May-2026","d-mmm-yyyy")=DATE(2026,5,3)"#,
+            "TRUE",
+        ),
+        (
+            r#"DATEPARSE("3 мая 2026","d mmm yyyy")=DATE(2026,5,3)"#,
+            "TRUE",
+        ),
+        (r#"DATEPARSE("04/2026","mm/yyyy")=DATE(2026,4,1)"#, "TRUE"),
+        (
+            r#"DATEPARSE("2026-04-03T18:30:00","yyyy-mm-ddThh:mm:ss")=DATE(2026,4,3)+0.7708333333333334"#,
+            "TRUE",
+        ),
+        (r#"DATEPARSE("12:15 AM","h:mm am/pm")=15/1440"#, "TRUE"),
+        (
+            r#"DATEPARSE({"01.02.2026";"31.02.2026"},"dd.mm.yyyy")"#,
+            "{46054; #VALUE!}",
+        ),
+        (r#"DATEPARSE("03.04.2026","dd.mm.yy")"#, "#VALUE!"),
+        (r#"DATEPARSE("03/04/2026","dd.mm.yyyy")"#, "#VALUE!"),
+        (r#"DATEPARSE("13:00 PM","h:mm am/pm")"#, "#VALUE!"),
+        (r#"DATEPARSE("25:00","hh:mm")"#, "#VALUE!"),
+        (r#"DATEPARSE("Fri 3.4.2026","ddd d.m.yyyy")"#, "#VALUE!"),
+        (r#"DATEPARSE("","dd.mm.yyyy")"#, "#VALUE!"),
+        // UNPIVOT.
+        (
+            &format!("UNPIVOT({wide},1)"),
+            r#"{"id" "Attribute" "Value"; 1 "Jan" 10; 2 "Jan" 30; 2 "Feb" 40}"#,
+        ),
+        (
+            &format!(r#"UNPIVOT({wide},1,"month","sum",TRUE)"#),
+            r#"{"id" "month" "sum"; 1 "Jan" 10; 1 "Feb" ""; 2 "Jan" 30; 2 "Feb" 40}"#,
+        ),
+        (
+            r#"UNPIVOT({"a","b";1,2},0)"#,
+            r#"{"Attribute" "Value"; "a" 1; "b" 2}"#,
+        ),
+        (&format!("UNPIVOT({wide},3)"), "#VALUE!"),
+        (&format!("UNPIVOT({wide},-1)"), "#VALUE!"),
+        // AMOUNTINWORDS.
+        (
+            r#"AMOUNTINWORDS(1234.56,"RUB","ru")"#,
+            r#""Одна тысяча двести тридцать четыре рубля 56 копеек""#,
+        ),
+        (
+            r#"AMOUNTINWORDS(2011001.01,"rub","ru")"#,
+            r#""Два миллиона одиннадцать тысяч один рубль 01 копейка""#,
+        ),
+        (
+            r#"AMOUNTINWORDS(22,"UAH","ru")"#,
+            r#""Двадцать две гривны 00 копеек""#,
+        ),
+        (
+            r#"AMOUNTINWORDS(0,"RUB","ru")"#,
+            r#""Ноль рублей 00 копеек""#,
+        ),
+        (
+            r#"AMOUNTINWORDS(-1,"USD","ru")"#,
+            r#""Минус один доллар США 00 центов""#,
+        ),
+        (
+            r#"AMOUNTINWORDS(1234.5,"USD")"#,
+            r#""One thousand two hundred thirty-four US dollars and 50 cents""#,
+        ),
+        (r#"AMOUNTINWORDS(1.005,"EUR")"#, r#""One euro and 01 cent""#),
+        (
+            r#"AMOUNTINWORDS({1;1000000},"GBP")"#,
+            r#"{"One pound sterling and 00 pence"; "One million pounds sterling and 00 pence"}"#,
+        ),
+        (r#"AMOUNTINWORDS(1,"XXX")"#, "#VALUE!"),
+        (r#"AMOUNTINWORDS(1,"USD","de")"#, "#VALUE!"),
+        (r#"AMOUNTINWORDS(10000000000000,"USD")"#, "#NUM!"),
+    ]);
+}
+
 #[test]
 fn a_formula_is_worked_out_one_part_at_a_time() {
     use excelerate::formula::eval::steps;
